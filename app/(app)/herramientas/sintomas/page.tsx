@@ -5,13 +5,13 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { db, notDeleted, softDelete, type JournalEntry, type Mood } from "@/lib/db";
 import { SYMPTOMS } from "@/lib/symptoms";
 import { SyncConflicts } from "@/components/SyncConflicts";
+import { useJournalNote } from "@/lib/journal/useJournalNote";
 import { useProfile } from "@/lib/useProfile";
 import {
   isPinSet,
   isUnlocked,
   unlock,
   encryptNote,
-  decryptNote,
 } from "@/lib/crypto";
 import { PrivacyLine } from "@/components/PrivacyLine";
 import { SymptomInsight } from "@/components/SymptomInsight";
@@ -313,35 +313,7 @@ function EntryCard({
   entry: JournalEntry;
   onRemove: (id?: number) => void;
 }) {
-  const [noteText, setNoteText] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      if (!entry.note) {
-        setNoteText("");
-        return;
-      }
-      if (entry.noteEncrypted) {
-        if (!isUnlocked()) {
-          setNoteText(null);
-          return;
-        }
-        try {
-          const plain = await decryptNote(entry.note);
-          if (active) setNoteText(plain);
-        } catch {
-          if (active) setNoteText(null);
-        }
-      } else {
-        setNoteText(entry.note);
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [entry.note, entry.noteEncrypted]);
+  const noteText = useJournalNote(entry);
 
   return (
     <article className="rounded-card bg-white p-4 shadow-soft">

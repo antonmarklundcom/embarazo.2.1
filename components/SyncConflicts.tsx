@@ -3,7 +3,7 @@
 import { useLiveQuery } from "dexie-react-hooks";
 
 import { db } from "@/lib/db";
-import { discardConflict, restoreConflict } from "@/lib/sync/client";
+import { canRestoreConflict, discardConflict, restoreConflict } from "@/lib/sync/client";
 
 // BUILD-PLAN A3. "Journal-note conflicts are kept as a `conflicts` row and
 // surfaced, never silently dropped" — this is the surfacing half. Without a
@@ -32,19 +32,15 @@ export function SyncConflicts() {
   return (
     <section className="rounded-card border border-terracotta/30 bg-white p-4 shadow-soft">
       <h2 className="text-sm font-extrabold text-ink">
-        Una nota tuya fue reemplazada
+        Una nota tuya cambió en otro dispositivo
       </h2>
       <p className="mt-1 text-xs text-muted">
-        Se guardó una versión más nueva desde otro dispositivo. Guardamos lo que
-        habías escrito acá para que decidas vos.
+        Si la nota se borró, recuperarla hará que vuelva a aparecer en tu diario.
       </p>
 
       <ul className="mt-3 space-y-3">
         {conflicts.map((conflict) => {
-          const note =
-            typeof conflict.localPayload?.note === "string"
-              ? conflict.localPayload.note
-              : "";
+          const available = canRestoreConflict(conflict);
           return (
             <li
               key={conflict.id}
@@ -54,22 +50,28 @@ export function SyncConflicts() {
                 Tu versión del {formatDate(conflict.localUpdatedAt)}
               </p>
               <p className="mt-1 whitespace-pre-wrap text-sm text-ink">
-                {note || "(sin texto)"}
+                {!available
+                  ? "Esta copia anterior no guardó el texto. No se puede recuperar desde acá."
+                  : conflict.localPayload.noteEncrypted
+                    ? "Nota protegida. Para leerla vas a necesitar el PIN con el que la guardaste."
+                    : conflict.localPayload.note}
               </p>
               <div className="mt-3 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void restoreConflict(conflict.id!)}
-                  className="min-h-[44px] flex-1 rounded-tile bg-petrol px-3 text-sm font-extrabold text-white"
-                >
-                  Recuperar la mía
-                </button>
+                {available && (
+                  <button
+                    type="button"
+                    onClick={() => void restoreConflict(conflict.id!)}
+                    className="min-h-[44px] flex-1 rounded-tile bg-petrol px-3 text-sm font-extrabold text-white"
+                  >
+                    Recuperar la mía
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void discardConflict(conflict.id!)}
                   className="min-h-[44px] flex-1 rounded-tile border border-black/10 px-3 text-sm font-extrabold text-ink"
                 >
-                  Dejar la nueva
+                  {available ? "Dejar el cambio" : "Cerrar aviso"}
                 </button>
               </div>
             </li>

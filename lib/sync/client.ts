@@ -9,6 +9,7 @@
 
 import { db, syncBookkeeping, type ConflictRow, type SyncStateRow } from "@/lib/db";
 import {
+  localBodyOf,
   mergeIncoming,
   toPayload,
   type LocalRow,
@@ -750,6 +751,14 @@ export async function discardConflict(id: number): Promise<void> {
   await db().conflicts.update(id, { resolved: 1 });
 }
 
+/** Older devices saved a withheld marker or null. Only explicit dismissal is safe there. */
+export function canRestoreConflict(conflict: ConflictRow): conflict is ConflictRow & {
+  localPayload: { note: string };
+} {
+  return conflict.store === "journalEntries" && conflict.resolved === 0 &&
+    typeof conflict.localPayload?.note === "string" && conflict.localPayload.note.length > 0;
+}
+
 /**
  * Restore the losing version as the current one.
  *
@@ -757,18 +766,31 @@ export async function discardConflict(id: number): Promise<void> {
  * restore itself wins the next comparison and propagates to the other device.
  */
 export async function restoreConflict(id: number): Promise<void> {
-  const conflict = await db().conflicts.get(id);
-  if (!conflict || !conflict.localPayload) return;
+  const instance = db();
+  const journal = instance.table<LocalRow, number>("journalEntries");
+  const restored = await instance.transaction("rw", journal, instance.conflicts, async () => {
+    const conflict = await instance.conflicts.get(id);
+    if (!conflict || !canRestoreConflict(conflict)) return false;
 
-  const table = db().table(conflict.store);
-  const row = (await table.where("uid").equals(conflict.recordId).first()) as
-    | LocalRow
-    | undefined;
-  if (row?.id !== undefined) {
-    await table.update(row.id, { ...conflict.localPayload });
-  }
-  await db().conflicts.update(id, { resolved: 1 });
-  scheduleSync(0);
+    const current = await journal.where("uid").equals(conflict.recordId).first();
+    // A remote clock may be ahead, and the winner may have changed again
+    // since the banner appeared. An exact tie would lose on the server.
+    const updatedAt = Math.max(Date.now(), conflict.remoteUpdatedAt + 1, (current?.updatedAt ?? 0) + 1);
+    // Replace the entire body so fields belonging only to the winner (e.g.
+    // noteEncrypted) cannot leak into the restored version. Without an id
+    // Dexie allocates a new primary key while preserving the cross-device uid.
+    await journal.put({
+      ...localBodyOf(conflict.localPayload),
+      id: current?.id,
+      uid: conflict.recordId,
+      updatedAt,
+      deletedAt: null,
+      dirty: 1,
+    });
+    await instance.conflicts.update(id, { resolved: 1 });
+    return true;
+  });
+  if (restored) scheduleSync(0);
 }
 
 /** Test seam: forget that the server said "not for you". */

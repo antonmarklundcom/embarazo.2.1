@@ -48,7 +48,7 @@ describe("an un-delete never destroys the body a device still holds", () => {
   });
 
   it("carries no sync bookkeeping across from the old row", () => {
-    // `bodyOf` must strip the engine's own fields, or a stale `deletedAt`
+    // `localBodyOf` must strip the engine's own fields, or a stale `deletedAt`
     // would ride along and un-delete nothing.
     const local: LocalRow = {
       uid: "w-1",
@@ -86,6 +86,14 @@ describe("an un-delete never destroys the body a device still holds", () => {
     expect(result.apply).toBe(false);
     expect(result.reason).toBe("nothing-to-restore");
     expect(result.row).toBeNull();
+  });
+
+  it("does not resurrect an empty row if this device only ever saw the delete", () => {
+    const deletion = { ...RESTORE, updatedAt: 2000, deletedAt: 2000 };
+    const tombstone = mergeIncoming("weightEntries", deletion, undefined).row!;
+    const result = mergeIncoming("weightEntries", RESTORE, tombstone);
+    expect(result.reason).toBe("nothing-to-restore");
+    expect(result.apply).toBe(false);
   });
 
   it("does not ask her to resolve a conflict against nothing", () => {

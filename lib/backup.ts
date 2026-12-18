@@ -1,4 +1,5 @@
-import { db, type SyncStateRow } from "./db";
+import { db } from "./db";
+import { isObject, needsPin, validPin, validRow } from "./backup/records";
 import { preserveLegacyPhotoDeletionOwner } from "./sync/photoDeletions";
 import { pauseSyncForDeviceWipe, resumeSyncAfterFailedWipe } from "./sync/client";
 import { pausePhotoSyncForDeviceWipe, resumePhotoSyncAfterFailedWipe } from "./photos/client";
@@ -15,23 +16,11 @@ import { dataUrlToBlob } from "./dataUrl";
 // gives users a way to save a copy themselves and restore it later, without
 // any of it ever touching a server.
 
-// v2 added `pin`: the salt + verifier for encrypted journal notes.
-// v3 adds the two v6 stores (`sleepEntries`, `favoriteNames`), which v2 never
-// exported, and `account`: which account this device's data was linked to when
-// the copy was taken (A6), so a restore can no longer silently re-link it.
-// v1 and v2 files are still accepted.
-export const BACKUP_VERSION = 3;
+export const BACKUP_VERSION = 4;
 
-/**
- * Every persisted user-data store, in one place.
- *
- * Export and import both iterate this list, and `test/db/backup.test.ts`
- * asserts it equals every Dexie table minus the sync bookkeeping. A store added
- * to lib/db.ts without being added here fails that test instead of being
- * silently left out of everyone's backups (which is what happened to the two
- * v6 stores).
- */
-export const BACKUP_TABLES = [
+// Backup versions are independent of Dexie versions. Both v1 and v2
+// enumerated all twelve Dexie v4 stores. V2 added only PIN metadata.
+const ORIGINAL_TABLES = [
   "profile",
   "pregnancy",
   "journalEntries",
@@ -44,11 +33,20 @@ export const BACKUP_TABLES = [
   "cycleSettings",
   "carnePhotos",
   "clinical",
-  "sleepEntries",
-  "favoriteNames",
 ] as const;
 
+// V3 added account binding and the two Dexie v6 stores missed by v2.
+// Keep the public user-store registry separate from sync bookkeeping.
+export const BACKUP_TABLES = [...ORIGINAL_TABLES, "sleepEntries", "favoriteNames"] as const;
 export type BackupTable = (typeof BACKUP_TABLES)[number];
+
+// V4 also carries the unresolved subset of conflicts. The sync cursor
+// is device-specific and is reset, never backed up.
+export const RESTORE_TABLES = [...BACKUP_TABLES, "conflicts"] as const;
+export type RestoreTable = (typeof RESTORE_TABLES)[number];
+const REQUIRED: Record<number, readonly RestoreTable[]> = {
+  1: ORIGINAL_TABLES, 2: ORIGINAL_TABLES, 3: BACKUP_TABLES, 4: RESTORE_TABLES,
+};
 
 /** Stores whose rows carry a photo `blob`, serialised as a data URL. */
 const PHOTO_TABLES: readonly BackupTable[] = ["photoEntries", "carnePhotos"];
@@ -65,10 +63,10 @@ interface BackupFile {
   pin?: PinMaterial | null;
   /** v3: the account the data was linked to, or null for local-only data. */
   account?: string | null;
-  tables: Partial<Record<BackupTable, unknown[]>>;
+  tables: Record<RestoreTable, unknown[]>;
 }
 
-/** A restore that was refused before anything on the device was touched. */
+/** Safe, user-facing rejection of a backup or a rolled-back restore. */
 export class BackupError extends Error {
   constructor(message: string) {
     super(message);
@@ -98,8 +96,7 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   return `data:${type};base64,${btoa(binary)}`;
 }
 
-async function serializeRows(table: BackupTable, rows: unknown[]): Promise<unknown[]> {
-  if (!PHOTO_TABLES.includes(table)) return rows;
+async function serializePhotos(rows: unknown[]): Promise<unknown[]> {
   return Promise.all(
     (rows as { blob: Blob }[]).map(async (row) => ({
       ...row,
@@ -111,21 +108,22 @@ async function serializeRows(table: BackupTable, rows: unknown[]): Promise<unkno
 /** Build a full backup of every local table as a downloadable JSON blob. */
 export async function exportBackup(): Promise<Blob> {
   const instance = db();
-  const tables: Partial<Record<BackupTable, unknown[]>> = {};
-  for (const name of BACKUP_TABLES) {
-    tables[name] = await serializeRows(name, await instance.table(name).toArray());
+  // Capture the account, notes and kept versions in one consistent read.
+  // Do Blob work afterwards: IndexedDB cannot wait for arrayBuffer().
+  const file = await instance.transaction("r", instance.tables, async (): Promise<BackupFile> => {
+    const tables = {} as BackupFile["tables"];
+    for (const name of BACKUP_TABLES) tables[name] = await instance.table(name).toArray();
+    tables.conflicts = await instance.conflicts.where("resolved").equals(0).toArray();
+    const sync = await instance.syncState.get("default");
+    return {
+      app: "mibebe", version: BACKUP_VERSION, exportedAt: Date.now(),
+      pin: exportPinMaterial(), account: sync?.accountId ?? null, tables,
+    };
+  });
+  for (const name of PHOTO_TABLES) {
+    file.tables[name] = await serializePhotos(file.tables[name]);
   }
-  const sync = (await instance.syncState.get("default")) as SyncStateRow | undefined;
-
-  const file: BackupFile = {
-    app: "mibebe",
-    version: BACKUP_VERSION,
-    exportedAt: Date.now(),
-    pin: exportPinMaterial(),
-    account: sync?.accountId ?? null,
-    tables,
-  };
-
+  validateBackup(file);
   return new Blob([JSON.stringify(file)], { type: "application/json" });
 }
 
@@ -138,38 +136,16 @@ export function backupFileName(): string {
 // Validation — all of it before the first write
 // ---------------------------------------------------------------------------
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function validPin(value: unknown): PinMaterial | null {
-  if (value === undefined || value === null) return null;
-  if (
-    isPlainObject(value) &&
-    typeof value.salt === "string" &&
-    typeof value.verifier === "string"
-  ) {
-    return { salt: value.salt, verifier: value.verifier };
-  }
-  throw new BackupError(NOT_A_BACKUP);
-}
-
 interface ValidBackup {
   version: number;
   pin: PinMaterial | null;
   account: string | null;
-  tables: Record<BackupTable, Record<string, unknown>[]>;
+  tables: Record<RestoreTable, Record<string, unknown>[]>;
 }
 
-/**
- * Check the whole file, and decode every photo, before anything is cleared.
- *
- * A missing table is an empty one (v1/v2 files predate the newer stores);
- * a table that is present must be an array of objects. Photos must be inline
- * image bytes — a URL is refused rather than fetched (lib/dataUrl.ts).
- */
+/** Check the version's complete set of stores before any device access. */
 export function validateBackup(parsed: unknown): ValidBackup {
-  if (!isPlainObject(parsed) || parsed.app !== "mibebe") {
+  if (!isObject(parsed) || parsed.app !== "mibebe") {
     throw new BackupError(NOT_A_BACKUP);
   }
   const version = parsed.version;
@@ -181,34 +157,48 @@ export function validateBackup(parsed: unknown): ValidBackup {
       "Esta copia se hizo con una versión más nueva de Mi Bebé. Actualizá la app y probá de nuevo.",
     );
   }
-  if (!isPlainObject(parsed.tables)) throw new BackupError(NOT_A_BACKUP);
+  if (!isObject(parsed.tables)) throw new BackupError(NOT_A_BACKUP);
 
   const source = parsed.tables;
-  const tables = {} as Record<BackupTable, Record<string, unknown>[]>;
-  for (const name of BACKUP_TABLES) {
+  const required = REQUIRED[version]!;
+  if (Object.keys(source).some((key) => !required.some((name) => name === key))) {
+    throw new BackupError(NOT_A_BACKUP);
+  }
+  const tables = {} as ValidBackup["tables"];
+  for (const name of RESTORE_TABLES) {
     const rows = source[name];
-    if (rows === undefined) {
+    if (!required.includes(name)) {
       tables[name] = [];
       continue;
     }
-    if (!Array.isArray(rows) || !rows.every(isPlainObject)) {
-      throw new BackupError(NOT_A_BACKUP);
+    if (!Array.isArray(rows)) {
+      throw new BackupError("La copia está incompleta. Elegí otro archivo. No cambiamos nada en este teléfono.");
     }
-    tables[name] = rows as Record<string, unknown>[];
+    if (!rows.every((row) => validRow(name, row))) {
+      throw new BackupError("La copia tiene un registro dañado. Elegí otro archivo. No cambiamos nada en este teléfono.");
+    }
+    tables[name] = rows;
   }
 
-  const account =
-    typeof parsed.account === "string" && parsed.account.length > 0
-      ? parsed.account
-      : null;
-
-  return { version, pin: validPin(parsed.pin), account, tables };
+  const encrypted = tables.journalEntries.some(needsPin) ||
+    tables.conflicts.some((row) => needsPin(row.localPayload));
+  const pin = validPin(parsed.pin) ? parsed.pin : null;
+  if (!pin && (encrypted || parsed.pin != null)) {
+    throw new BackupError("Faltan o están dañados los datos del PIN. No podrías leer tus notas protegidas. Elegí otra copia.");
+  }
+  const account = version >= 3 ? parsed.account : null;
+  if (account !== null && (typeof account !== "string" || !account.trim())) {
+    throw new BackupError("La copia está incompleta. Faltan los datos de la cuenta.");
+  }
+  return { version, pin, account, tables };
 }
 
 function decodePhotos(rows: Record<string, unknown>[]): Record<string, unknown>[] {
   return rows.map((row) => {
     try {
-      return { ...row, blob: dataUrlToBlob(row.blob) };
+      const blob = dataUrlToBlob(row.blob);
+      if (!blob.size) throw new Error();
+      return { ...row, blob };
     } catch {
       throw new BackupError(
         "Una de las fotos del archivo está dañada o no es una imagen. No cambiamos nada en este teléfono.",
@@ -221,15 +211,29 @@ function decodePhotos(rows: Record<string, unknown>[]): Record<string, unknown>[
 // Import
 // ---------------------------------------------------------------------------
 
+type Counts = Record<RestoreTable, number>;
+export interface RestoreSummary {
+  file: Counts;
+  phone: Counts;
+}
+export type RestoreStep = "replace" | "discard-conflicts";
+type ConfirmRestore = (summary: RestoreSummary, step: RestoreStep) => Promise<boolean>;
+
+async function deviceState() {
+  const instance = db();
+  const counts = {} as Counts;
+  for (const name of BACKUP_TABLES) counts[name] = await instance.table(name).count();
+  counts.conflicts = await instance.conflicts.where("resolved").equals(0).count();
+  const owner = (await instance.syncState.get("default"))?.accountId;
+  return { counts, owner };
+}
+
 /**
- * Restore a backup produced by exportBackup(). This REPLACES all current
- * local data (the caller is responsible for confirming with the user first).
- *
- * All-or-nothing: the file is validated and every photo decoded before the
- * transaction starts, and the clears and adds share one transaction, so a bad
- * file leaves the device exactly as it was.
+ * Hold the validated rows in memory while the user reviews counts. No sync
+ * pause, PIN change or write transaction until all confirmations are in.
+ * A caller without a confirmation UI can only populate a blank database.
  */
-export async function importBackup(file: File): Promise<void> {
+export async function importBackup(file: File, confirm?: ConfirmRestore): Promise<boolean> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(await file.text());
@@ -237,43 +241,44 @@ export async function importBackup(file: File): Promise<void> {
     throw new BackupError(NOT_A_BACKUP);
   }
   const backup = validateBackup(parsed);
-
-  const rows = { ...backup.tables };
+  const rows = backup.tables;
   for (const name of PHOTO_TABLES) rows[name] = decodePhotos(rows[name]);
 
   const instance = db();
-  const previousPin = exportPinMaterial();
-  await Promise.all([pauseSyncForDeviceWipe(), pausePhotoSyncForDeviceWipe()]);
-  let pinChanged = false;
-  try {
-  preserveLegacyPhotoDeletionOwner((await instance.syncState.get("default"))?.accountId);
-  await instance.transaction(
-    "rw",
-    [
-      ...BACKUP_TABLES.map((name) => instance.table(name)),
-      instance.syncState,
-      instance.conflicts,
-    ],
-    async () => {
-      // Every store is cleared, including ones an older file does not carry:
-      // a restore replaces the device's data, it does not merge into it. (Left
-      // alone, the v6 stores used to survive a restore and mix the old
-      // device's sleep log and names into the restored profile.)
-      for (const name of BACKUP_TABLES) await instance.table(name).clear();
-      await instance.conflicts.clear();
+  const before = await instance.transaction("r", instance.tables, deviceState);
+  const counts = {} as Counts;
+  for (const name of RESTORE_TABLES) counts[name] = rows[name].length;
+  const occupied = RESTORE_TABLES.some((name) => before.counts[name] > 0);
+  if (occupied && !RESTORE_TABLES.some((name) => counts[name] > 0)) {
+    throw new BackupError("Esta copia no tiene registros. No cambiamos nada en este teléfono.");
+  }
+  const summary = { file: counts, phone: { ...before.counts } };
+  if (confirm) {
+    if (!await confirm(summary, "replace")) return false;
+    if (backup.version < 4 && before.counts.conflicts > 0 &&
+        !await confirm(summary, "discard-conflicts")) return false;
+  } else if (occupied || before.owner || exportPinMaterial()) {
+    throw new BackupError("Confirmá la restauración desde Ajustes antes de reemplazar tus datos.");
+  }
 
-      // A3: the pull cursor described the OLD data, so it restarts at zero and
-      // the next sync reconciles the restored rows from scratch. Restored rows
-      // that predate v5 carry no `uid`; the creating hook in lib/db.ts stamps
-      // them on the way in and marks them dirty, so they upload rather than sit
-      // invisible.
-      //
-      // A6: the account link travels with the data. A v3 file restores the
-      // account its rows belonged to, so restoring somebody's copy on a phone
-      // signed in to a different account is refused by sync (the same
-      // "these are another account's data" rule) instead of being uploaded
-      // into it. A local-only copy — or a v1/v2 file, whose provenance is
-      // unknown — is linked the way any local data is: on the next sign-in.
+  let pinChanged = false;
+  let previousPin: PinMaterial | null = null;
+  try {
+    await Promise.all([pauseSyncForDeviceWipe(), pausePhotoSyncForDeviceWipe()]);
+    await instance.transaction("rw", [...RESTORE_TABLES, "syncState"], async () => {
+      // A sync or another tab can change the phone during confirmation.
+      // Recheck under the same write lock as the clears, including conflicts.
+      const current = await deviceState();
+      if (current.owner !== before.owner ||
+          RESTORE_TABLES.some((name) => current.counts[name] !== before.counts[name])) {
+        throw new BackupError("Los datos del teléfono cambiaron. Volvé a elegir el archivo para revisarlos.");
+      }
+      previousPin = exportPinMaterial();
+      preserveLegacyPhotoDeletionOwner(current.owner);
+      for (const name of RESTORE_TABLES) await instance.table(name).clear();
+
+      // Reset the old cursor. Preserve the account link from v3 onwards so a
+      // different signed-in account cannot upload the restored records.
       await instance.syncState.clear();
       if (backup.account) {
         await instance.syncState.put({
@@ -283,23 +288,20 @@ export async function importBackup(file: File): Promise<void> {
         });
       }
 
-      for (const name of BACKUP_TABLES) {
-        if (rows[name].length > 0) {
-          await instance.table(name).bulkAdd(rows[name] as never[]);
-        }
+      for (const name of RESTORE_TABLES) {
+        if (rows[name].length) await instance.table(name).bulkAdd(rows[name]);
       }
-      // localStorage failures abort this IndexedDB transaction, preserving the
-      // old rows. The PIN helper restores either partially changed key.
+      // The helper restores partially written localStorage keys on failure.
       importPinMaterial(backup.pin);
       pinChanged = true;
-    },
-  );
-
+    });
+    return true;
   } catch (error) {
-    // A database commit can fail after its callback completed. Restore the old
-    // PIN material as well, so the retained records stay readable.
+    // A failed commit after the callback must not strand the old notes.
     if (pinChanged) importPinMaterial(previousPin);
-    throw error;
+    if (error instanceof BackupError) throw error;
+    // Dexie errors can include record contents. Never surface them.
+    throw new BackupError("No pudimos restaurar la copia. Se conservaron los datos del teléfono.");
   } finally {
     resumeSyncAfterFailedWipe();
     resumePhotoSyncAfterFailedWipe();

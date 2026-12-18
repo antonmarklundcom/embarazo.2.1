@@ -5,25 +5,50 @@ import { db } from "@/lib/db";
 import { waitForBackupSync } from "@/lib/sync/export";
 import { exportCompleteness } from "@/lib/sync/status";
 import { APP_NAME } from "@/lib/brand";
-import { BackupError, exportBackup, backupFileName, importBackup } from "@/lib/backup";
+import {
+  BackupError, RESTORE_TABLES, exportBackup, backupFileName, importBackup,
+  type RestoreStep, type RestoreSummary, type RestoreTable,
+} from "@/lib/backup";
 import { syncNow } from "@/lib/sync/client";
 import { requestPersistentStorage } from "@/lib/storagePersist";
 
-// W4: "Copia de seguridad" (Phase 0 hardening — data never leaves the device),
-// moved verbatim out of AjustesClient with the file input, the restore
-// confirmation, the persistent-storage probe and the three handlers that only
-// this card uses.
+const labels: Record<RestoreTable, string> = {
+  profile: "Perfiles",
+  pregnancy: "Embarazos",
+  journalEntries: "Entradas del diario",
+  kickSessions: "Conteos de pataditas",
+  contractionEntries: "Contracciones",
+  weightEntries: "Registros de peso",
+  checklistState: "Tareas de tus listas",
+  photoEntries: "Fotos de la panza",
+  cycles: "Ciclos",
+  cycleSettings: "Ajustes del ciclo",
+  carnePhotos: "Fotos del carné",
+  clinical: "Fichas clínicas",
+  sleepEntries: "Registros de sueño",
+  favoriteNames: "Nombres favoritos",
+  conflicts: "Versiones de notas pendientes",
+};
+
 export function BackupSettings() {
   // Backup / restore (Phase 0 hardening — data never leaves the device).
   const fileInputRef = useRef<HTMLInputElement>(null);
   const active = useRef(true);
-  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  const answer = useRef<((ok: boolean) => void) | null>(null);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      answer.current?.(false);
+      answer.current = null;
+    };
+  }, []);
   const [backupMsg, setBackupMsg] = useState("");
   const [backupErr, setBackupErr] = useState("");
   const [exporting, setExporting] = useState(false);
   const [localOnlyOffer, setLocalOnlyOffer] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [confirmRestoreFile, setConfirmRestoreFile] = useState<File | null>(null);
+  const [review, setReview] = useState<{ summary: RestoreSummary; step: RestoreStep } | null>(null);
 
   // Persistent storage (Phase 0 hardening): ask the browser not to silently
   // evict IndexedDB under storage pressure, and show the resulting status.
@@ -66,34 +91,45 @@ export function BackupSettings() {
       setBackupMsg(localOnly
         ? "Copia local descargada. Puede faltar lo cargado desde otros aparatos."
         : "Copia descargada. Contiene los registros y fotos disponibles en este teléfono.");
-    } catch {
-      setBackupErr("No pudimos generar la copia. Probá de nuevo.");
+    } catch (error) {
+      setBackupErr(error instanceof BackupError
+        ? "No pudimos generar una copia que se pueda restaurar. Revisá tus registros y el PIN."
+        : "No pudimos generar la copia. Probá de nuevo.");
     } finally { setExporting(false); }
   }
 
-  function handlePickRestoreFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (file) setConfirmRestoreFile(file);
+  function ask(summary: RestoreSummary, step: RestoreStep) {
+    return new Promise<boolean>((resolve) => {
+      if (!active.current) return resolve(false);
+      answer.current = resolve;
+      setReview({ summary, step });
+    });
   }
 
-  async function handleRestore() {
-    if (!confirmRestoreFile) return;
+  function respond(ok: boolean) {
+    answer.current?.(ok);
+    answer.current = null;
+    setReview(null);
+  }
+
+  async function handlePickRestoreFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || restoring || exporting) return;
     setRestoring(true);
     setBackupErr("");
     setBackupMsg("");
     try {
-      await importBackup(confirmRestoreFile);
+      if (!await importBackup(file, ask)) {
+        setRestoring(false);
+        return;
+      }
       // Same reasoning as handleWipe: the restored file is the truth about this
       // device now, and a leftover onboarding draft is not part of it.
       clearOnboardingDraft();
-      setConfirmRestoreFile(null);
       // Force a full reload so every screen re-reads the restored data.
       window.location.href = "/";
     } catch (error) {
-      // A refused file says why (a newer version, a damaged photo); anything
-      // else is the generic answer. Either way nothing on the phone changed:
-      // `importBackup` validates the whole file before it clears anything.
       setBackupErr(
         error instanceof BackupError
           ? error.message
@@ -137,36 +173,68 @@ export function BackupSettings() {
         type="file"
         accept="application/json"
         onChange={handlePickRestoreFile}
+        disabled={restoring || exporting}
         className="hidden"
       />
       <button
         type="button"
         onClick={() => fileInputRef.current?.click()}
+        disabled={restoring || exporting}
         className="mt-2 min-h-[44px] w-full rounded-tile bg-cream px-4 py-2.5 text-sm font-medium text-petrol"
       >
-        Restaurar desde un archivo
+        {restoring && !review ? "Procesando copia…" : "Restaurar desde un archivo"}
       </button>
 
-      {confirmRestoreFile && (
-        <div className="mt-3 space-y-2 rounded-tile border border-terracotta/30 bg-terracotta/5 p-3">
-          <p className="text-sm text-ink">
-            Restaurar <strong>{confirmRestoreFile.name}</strong> reemplaza
-            todos los datos actuales de este teléfono por los del archivo.
-            Esta acción no se puede deshacer. ¿Confirmás?
-          </p>
+      {review && (
+        <div
+          key={review.step}
+          role="group"
+          aria-label="Confirmar restauración"
+          className="mt-3 space-y-3 rounded-tile border border-terracotta/30 bg-terracotta/5 p-3"
+        >
+          {review.step === "replace" ? (
+            <>
+              <p role="status" className="text-sm text-ink">
+                La copia va a reemplazar todos los registros de este teléfono.
+                Esta acción no se puede deshacer. Revisá las cantidades antes de confirmar.
+              </p>
+              <table className="w-full text-right text-sm tabular-nums text-ink">
+                <thead>
+                  <tr>
+                    <th scope="col" className="text-left">Registros</th>
+                    <th scope="col" className="px-2">Archivo</th>
+                    <th scope="col">Este teléfono</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {RESTORE_TABLES.map((name) => (
+                    <tr key={name} className="border-t border-line">
+                      <th scope="row" className="py-1 text-left font-normal">{labels[name]}</th>
+                      <td className="px-2">{review.summary.file[name]}</td>
+                      <td>{review.summary.phone[name]}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          ) : (
+            <p role="alert" className="text-sm text-ink">
+              Esta copia antigua no incluye las versiones de tus notas que guardamos
+              cuando hubo cambios en otro dispositivo. Tenés {review.summary.phone.conflicts} pendientes
+              en este teléfono. Si seguís, vas a perder esas versiones. ¿Querés continuar?
+            </p>
+          )}
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={handleRestore}
-              disabled={restoring}
+              onClick={() => respond(true)}
               className="min-h-[44px] flex-1 rounded-tile bg-terracotta px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60"
             >
-              {restoring ? "Restaurando…" : "Sí, restaurar"}
+              {review.step === "replace" ? "Sí, restaurar" : "Sí, perder esas versiones y restaurar"}
             </button>
             <button
               type="button"
-              onClick={() => setConfirmRestoreFile(null)}
-              disabled={restoring}
+              onClick={() => respond(false)}
               className="min-h-[44px] flex-1 rounded-tile bg-white px-4 py-2.5 text-sm font-medium text-petrol shadow-soft"
             >
               Cancelar

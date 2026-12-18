@@ -1,7 +1,7 @@
 "use client";
 
 import { db } from "@/lib/db";
-import { refreshReminders } from "@/lib/push/client";
+import { refreshReminders, type AppointmentSchedule } from "@/lib/push/client";
 import { publishCompanionSnapshot } from "@/lib/sharing/client";
 
 // K7 (§7) — one place that writes `profile.nextAppointment`.
@@ -34,6 +34,7 @@ import { publishCompanionSnapshot } from "@/lib/sharing/client";
 export async function saveNextAppointment(
   value: number | undefined,
   companionAppointmentAt: number | null = null,
+  onSchedule?: (schedule: AppointmentSchedule) => void,
 ): Promise<void> {
   const rows = await db().profile.toArray();
   const first = rows[0];
@@ -44,7 +45,7 @@ export async function saveNextAppointment(
   // The local save is complete. Worker installation and network recovery
   // must never hold the editor open or hide its saved confirmation.
   void Promise.allSettled([
-    refreshReminders(companionAppointmentAt),
+    refreshReminders(companionAppointmentAt, undefined, onSchedule).catch(() => onSchedule?.("error")),
     publishCompanionSnapshot(),
   ]);
 }

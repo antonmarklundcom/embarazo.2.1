@@ -9,12 +9,15 @@
 
 import { db, syncBookkeeping, type ConflictRow, type SyncStateRow } from "@/lib/db";
 import {
+  expiredDeletion,
   localBodyOf,
   mergeIncoming,
+  minimalTombstone,
   toPayload,
   type LocalRow,
   type SyncEnvelope,
 } from "./merge";
+import { pruneRecoveryData } from "./pruning";
 import {
   MAX_PUSH_RECORDS,
   pullSince,
@@ -115,6 +118,7 @@ async function writeSyncState(
     const current = await instance.syncState.get("default");
     if (current?.accountId !== expectedAccountId) throw new LocalAccountChanged();
     await instance.syncState.put({
+      ...current,
       key: "default",
       lastPulledAt: patch.lastPulledAt ?? current?.lastPulledAt ?? 0,
       lastSyncAt: patch.lastSyncAt ?? current?.lastSyncAt,
@@ -201,7 +205,9 @@ async function markClean(
   });
 }
 
-async function push(accountId: string, signal: AbortSignal): Promise<number> {
+type StaleNote = { recordId: string; updatedAt: number };
+
+async function push(accountId: string, signal: AbortSignal, staleNotes: StaleNote[]): Promise<number> {
   const dirty = await collectDirty(accountId);
   if (dirty.length === 0) return 0;
 
@@ -229,13 +235,16 @@ async function push(accountId: string, signal: AbortSignal): Promise<number> {
 
     for (const result of body.results) {
       signal.throwIfAborted();
-      // `stale` clears the flag too: the server holds something newer, the
-      // pull below brings it, and re-pushing a loser forever is how a sync
-      // engine burns a phone's battery.
       if (result.outcome === "rejected") continue;
       const updatedAt = sent.get(`${result.store} ${result.recordId}`);
       if (updatedAt === undefined) continue;
-      await markClean(result.store as SyncedStore, result.recordId, updatedAt, accountId);
+      // A stale journal edit never reached the server. Keep it dirty until
+      // pull can distinguish it from a clean note removed on another phone.
+      if (result.outcome === "stale" && result.store === "journalEntries") {
+        staleNotes.push({ recordId: result.recordId, updatedAt });
+      } else {
+        await markClean(result.store as SyncedStore, result.recordId, updatedAt, accountId);
+      }
       pushed += 1;
     }
   }
@@ -307,19 +316,22 @@ async function applyIncoming(
     }
 
     if (merged.conflict) {
-      const conflict: ConflictRow = {
+      const conflict: ConflictRow & { remoteDeleted?: boolean } = {
         store: merged.conflict.store,
         recordId: merged.conflict.recordId,
         detectedAt: Date.now(),
         localUpdatedAt: merged.conflict.localUpdatedAt,
         remoteUpdatedAt: merged.conflict.remoteUpdatedAt,
         localPayload: merged.conflict.localPayload,
+        ...(incoming.deletedAt ? { remoteDeleted: true } : {}),
         resolved: 0,
       };
       await db().conflicts.add(conflict);
     }
 
-    await table.put(merged.row as never);
+    // A long-offline phone may first see this delete after the daily sweep.
+    const row = expiredDeletion(merged.row, Date.now()) ? minimalTombstone(store, merged.row) : merged.row;
+    await table.put(row as never);
 
     return { applied: true, conflict: merged.conflict !== null };
   });
@@ -553,6 +565,7 @@ async function performSync(): Promise<SyncSummary> {
   let accountId: string | undefined;
   let observedOwner: string | undefined;
   try {
+    await pruneRecoveryData().catch(() => {});
     observedOwner = (await readSyncState())?.accountId;
     accountId = await fetchAccountId(operation.signal);
     const decision = await claimAccountLink(accountId, observedOwner);
@@ -574,8 +587,9 @@ async function performSync(): Promise<SyncSummary> {
     // then report the push failure.
     let pushed = 0;
     let pushError: unknown = null;
+    const staleNotes: StaleNote[] = [];
     try {
-      pushed = await push(accountId, operation.signal);
+      pushed = await push(accountId, operation.signal, staleNotes);
     } catch (err) {
       if (err instanceof LocalAccountChanged || operation.signal.aborted || (err instanceof SyncHttpError && (err.status === 401 || err.status === 404 || err.status === 409))) {
         throw err;
@@ -583,6 +597,9 @@ async function performSync(): Promise<SyncSummary> {
       pushError = err;
     }
     const { pulled, conflicts } = await pull(accountId, operation.signal);
+    for (const note of staleNotes) {
+      await markClean("journalEntries", note.recordId, note.updatedAt, accountId);
+    }
     if (pushError) throw pushError;
 
     if (decision === "adopt") {
@@ -699,6 +716,8 @@ export function startSync(): () => void {
   if (typeof window === "undefined") return () => {};
   if (started) return () => {};
   started = true;
+  // Local retention also applies to offline and signed-out phones.
+  void pruneRecoveryData().catch(() => {});
 
   const onOnline = () => void syncWhenSignedIn(true);
   // Focus is only a sign-in signal: with a confirmed session it does nothing.
@@ -748,7 +767,7 @@ export async function unresolvedConflicts(): Promise<ConflictRow[]> {
 
 /** Dismiss a conflict, keeping the version that won. */
 export async function discardConflict(id: number): Promise<void> {
-  await db().conflicts.update(id, { resolved: 1 });
+  await db().conflicts.update(id, { resolved: 1, localPayload: null });
 }
 
 /** Older devices saved a withheld marker or null. Only explicit dismissal is safe there. */

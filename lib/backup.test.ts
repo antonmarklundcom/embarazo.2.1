@@ -180,16 +180,29 @@ it("exports and restores a local deletion kept as a null conflict payload", asyn
   expect(await db().conflicts.toArray()).toEqual([deleted]);
 });
 
-it("exports a soft-deleted encrypted journal entry after PIN removal", async () => {
+it("round-trips minimal tombstones without exporting any deleted bodies", async () => {
   await setPin(randomPin());
   const id = await db().journalEntries.add({
-    week: 2, createdAt: 1, symptoms: [], note: await encryptNote("prueba"), noteEncrypted: true,
+    uid: "removed", week: 2, createdAt: 1, symptoms: [], note: await encryptNote("prueba"), noteEncrypted: true,
   });
   await softDelete("journalEntries", id, 2);
+  const weight = await db().weightEntries.add({ date: 3, kg: 60, uid: "weight", deletedAt: 4, updatedAt: 5, dirty: 0 });
+  const check = await db().checklistState.add({ key: "check", done: true, deletedAt: 6, updatedAt: 7, dirty: 1 });
+  await db().conflicts.add({ ...kept, resolved: 1 });
   clearPin();
-  const copy = JSON.parse(await (await exportBackup()).text());
-  expect(copy.tables.journalEntries).toEqual(await db().journalEntries.toArray());
-  expect(copy.tables.journalEntries[0].deletedAt).toBe(2);
+  const copy = new File([await exportBackup()], "deleted.json");
+  const { tables } = JSON.parse(await copy.text());
+  const original = await db().journalEntries.get(id);
+  expect(original?.noteEncrypted).toBe(true);
+  expect(tables.journalEntries).toEqual([{ id, uid: "removed", updatedAt: original!.updatedAt, deletedAt: 2, dirty: 1 }]);
+  expect(tables.weightEntries).toEqual([{ id: weight, uid: "weight", updatedAt: 5, deletedAt: 4, dirty: 0 }]);
+  expect(tables.checklistState).toEqual([{ id: check, key: "check", uid: "key:check", updatedAt: 7, deletedAt: 6, dirty: 1 }]);
+  expect(tables.conflicts).toEqual([]);
+  await wipeAllData();
+  await expect(importBackup(copy)).resolves.toBe(true);
+  expect(await db().journalEntries.toArray()).toEqual(tables.journalEntries);
+  expect(await db().weightEntries.toArray()).toEqual(tables.weightEntries);
+  expect(await db().checklistState.toArray()).toEqual(tables.checklistState);
 });
 
 it.each(["missing", "malformed"])("exports protected notes with %s PIN data and restores the rest only after consent", async (kind) => {

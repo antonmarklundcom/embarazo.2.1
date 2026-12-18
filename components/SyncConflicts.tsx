@@ -32,11 +32,13 @@ export function SyncConflicts() {
   return (
     <section className="rounded-card border border-terracotta/30 bg-white p-4 shadow-soft">
       <h2 className="text-sm font-extrabold text-ink">
-        Una nota tuya cambió en otro dispositivo
+        Una nota tuya cambió en otro teléfono
       </h2>
-      <p className="mt-1 text-xs text-muted">
-        Si la nota se borró, recuperarla hará que vuelva a aparecer en tu diario.
-      </p>
+      {conflicts.some(canRestoreConflict) && (
+        <p className="mt-1 text-xs text-muted">
+          Guardamos lo que habías escrito acá para que elijas.
+        </p>
+      )}
 
       <ul className="mt-3 space-y-3">
         {conflicts.map((conflict) => {
@@ -46,6 +48,11 @@ export function SyncConflicts() {
               key={conflict.id}
               className="rounded-tile border border-black/10 bg-cream p-3"
             >
+              {available && "remoteDeleted" in conflict && conflict.remoteDeleted === true && (
+                <p className="mb-2 text-xs text-muted">
+                  En el otro teléfono esta nota se borró. Si recuperás la tuya, vuelve a aparecer en todos tus teléfonos.
+                </p>
+              )}
               <p className="text-[11px] text-muted">
                 Tu versión del {formatDate(conflict.localUpdatedAt)}
               </p>
@@ -56,7 +63,7 @@ export function SyncConflicts() {
                     ? "Nota protegida. Para leerla vas a necesitar el PIN con el que la guardaste."
                     : conflict.localPayload.note}
               </p>
-              <div className="mt-3 flex gap-2">
+              <div className="mt-3 flex items-start gap-2">
                 {available && (
                   <button
                     type="button"
@@ -66,13 +73,16 @@ export function SyncConflicts() {
                     Recuperar la mía
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => void discardConflict(conflict.id!)}
-                  className="min-h-[44px] flex-1 rounded-tile border border-black/10 px-3 text-sm font-extrabold text-ink"
-                >
-                  {available ? "Dejar el cambio" : "Cerrar aviso"}
-                </button>
+                <div className="flex-1 text-center">
+                  <button
+                    type="button"
+                    onClick={() => void discardConflict(conflict.id!)}
+                    className="min-h-[44px] w-full rounded-tile border border-black/10 px-3 text-sm font-extrabold text-ink"
+                  >
+                    {available ? "Quedarme con la otra versión" : "Cerrar aviso"}
+                  </button>
+                  {available && <p className="mt-1 text-xs text-muted">Tu versión se descarta.</p>}
+                </div>
               </div>
             </li>
           );

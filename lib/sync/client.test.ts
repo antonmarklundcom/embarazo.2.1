@@ -4,13 +4,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { exportBackup, importBackup } from "../backup";
 import { clearPin, decryptNote, encryptNote, setPin, unlock } from "../crypto";
 import { db, notDeleted, softDelete, wipeAllData } from "../db";
+import { removePinSafely } from "../journal/pinRemoval";
 import { RESTORE_WINDOW_DAYS, restoreRecord } from "../server/support";
 import type { SupportBackend } from "../server/supportBackend";
 import {
   discardConflict, pauseSyncForDeviceWipe, restoreConflict, resumeSyncAfterFailedWipe,
   syncNow, unresolvedConflicts,
 } from "./client";
-import { WITHHELD_NOTE, type SyncEnvelope } from "./merge";
+import { RESTORE_WINDOW_MS, WITHHELD_NOTE, type SyncEnvelope } from "./merge";
+import { pruneRecoveryData } from "./pruning";
 
 const accountId = "synthetic";
 const entry = { week: 12, symptoms: ["a"], createdAt: 100 };
@@ -38,13 +40,13 @@ afterEach(async () => {
 });
 
 // Exercise the real push, pull and Dexie hooks. Only the HTTP peer is fake.
-async function sync(incoming?: SyncEnvelope) {
+async function sync(incoming?: SyncEnvelope, outcome: "accepted" | "stale" = "accepted") {
   const pushed: SyncEnvelope[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     if (init.method === "POST") {
       const records: SyncEnvelope[] = JSON.parse(String(init.body)).records;
       pushed.push(...records);
-      const results = records.map(({ store, recordId }) => ({ store, recordId, outcome: "accepted" }));
+      const results = records.map(({ store, recordId }) => ({ store, recordId, outcome }));
       return Response.json({ accountId, results });
     }
     const probe = new URL(url).searchParams.get("limit") === "1";
@@ -98,9 +100,10 @@ it("keeps encrypted text through a newer edit and v4 backup, withholding it on b
 it("recovers a readable encrypted note over a newer deletion even with a fast remote clock", async () => {
   const { id } = await encryptedEntry();
   const future = Date.now() + 60_000;
-  await sync({ ...remote, updatedAt: future, deletedAt: future, payload: null });
+  await sync({ ...remote, updatedAt: future, deletedAt: future, payload: null }, "stale");
   expect(notDeleted(await db().journalEntries.toArray())).toHaveLength(0);
   const [conflict] = await unresolvedConflicts();
+  expect(conflict).toMatchObject({ remoteDeleted: true });
   await recover(conflict!.id!);
   const visible = notDeleted(await db().journalEntries.toArray());
   expect(visible).toHaveLength(1);
@@ -110,11 +113,44 @@ it("recovers a readable encrypted note over a newer deletion even with a fast re
   expect(await unresolvedConflicts()).toHaveLength(0);
 });
 
-it("recreates a missing destination from a soft-deleted losing version only once", async () => {
+it("does not offer back a locally deleted note when a newer remote edit wins", async () => {
   const { id } = await encryptedEntry();
   await softDelete("journalEntries", id);
   const updatedAt = Date.now() + 60_000;
   expect((await sync({ ...remote, updatedAt }))[0]?.payload).toBeNull();
+  expect(await db().conflicts.count()).toBe(0);
+  expect((await db().journalEntries.get(id))?.note).toBe("otra");
+});
+
+it("never splices deleted text into a later withheld edit", async () => {
+  const { id } = await encryptedEntry();
+  await softDelete("journalEntries", id);
+  await sync({
+    ...remote, updatedAt: Date.now() + 60_000,
+    payload: { ...entry, noteEncrypted: true, [WITHHELD_NOTE]: true },
+  });
+  expect(await db().conflicts.count()).toBe(0);
+  expect(await db().journalEntries.get(id)).toMatchObject({ note: "", [WITHHELD_NOTE]: true });
+});
+
+it("sweeps expired local deletes on sync and strips already expired incoming deletes immediately", async () => {
+  const old = Date.now() - RESTORE_WINDOW_MS - 1;
+  const id = await db().journalEntries.add({ ...entry, note: "deleted" });
+  await softDelete("journalEntries", id, old);
+  const b = await db().journalEntries.add({ ...entry, uid: remote.recordId, note: "clean", dirty: 0, updatedAt: 1000 });
+  await sync({ ...remote, updatedAt: old, deletedAt: old, payload: null });
+  expect(await db().journalEntries.get(id)).not.toHaveProperty("note");
+  expect(await db().journalEntries.get(b)).not.toHaveProperty("note");
+  const later = await db().journalEntries.add({ ...entry, note: "next sweep" });
+  await softDelete("journalEntries", later, old);
+  await sync();
+  expect((await db().journalEntries.get(later))?.note).toBe("next sweep");
+});
+
+it("recreates a missing destination from a live losing version only once", async () => {
+  const { id } = await encryptedEntry();
+  const updatedAt = Date.now() + 60_000;
+  await sync({ ...remote, updatedAt });
   const [conflict] = await unresolvedConflicts();
   await db().journalEntries.delete(id);
   await recover(conflict!.id!);
@@ -150,9 +186,67 @@ it("leaves legacy stripped and null copies for explicit dismissal without damagi
     await recover(id);
     expect(await unresolvedConflicts()).toHaveLength(1);
     await discardConflict(id);
+    expect((await db().conflicts.get(id))?.localPayload).toBeNull();
     expect(await unresolvedConflicts()).toHaveLength(0);
     expect(await db().journalEntries.toArray()).toEqual(before);
   }
+});
+
+it.each([false, true])("a clean note follows A's delete, support restore and expiry on B (PIN %s)", async (encrypted) => {
+  const a = await db().journalEntries.add({ ...entry, uid: remote.recordId, note: "A" });
+  await softDelete("journalEntries", a);
+  const [deletion] = await sync();
+  expect(deletion?.payload).toBeNull();
+  await wipeAllData();
+  const b = encrypted ? (await encryptedEntry()).id : await db().journalEntries.add({
+    ...entry, uid: remote.recordId, note: "versión local", updatedAt: 1000,
+  });
+  await sync(); // B's version was already accepted.
+  await sync(deletion);
+  expect(await db().conflicts.count()).toBe(0);
+  expect(notDeleted(await db().journalEntries.toArray())).toHaveLength(0);
+  expect(await sync()).toEqual([]);
+  // Even if B queues the tombstone for re-delivery, its body stays here.
+  await db().journalEntries.update(b, { dirty: 1 });
+  const [resent] = await sync();
+  expect(resent?.payload).toBeNull();
+  const at = resent!.updatedAt + 1000;
+  await sync({ ...resent!, updatedAt: at, deletedAt: null });
+  const [restored] = notDeleted(await db().journalEntries.toArray());
+  expect(encrypted ? await decryptNote(restored!.note) : restored!.note).toBe("versión local");
+  await sync({ ...deletion!, updatedAt: at + 1, deletedAt: at + 1 });
+  expect(await db().conflicts.count()).toBe(0);
+  await pruneRecoveryData(at + RESTORE_WINDOW_MS + 2);
+  expect(await db().journalEntries.get(b)).toEqual({
+    id: b, uid: remote.recordId, updatedAt: at + 1, deletedAt: at + 1, dirty: 0,
+  });
+});
+
+it("keeps a live phone's note on a bodyless support restore", async () => {
+  const { id, note } = await encryptedEntry();
+  await sync({ ...remote, payload: null });
+  const [live] = notDeleted(await db().journalEntries.toArray());
+  expect(live?.id).toBe(id);
+  expect(live?.note === note).toBe(true);
+  expect(await db().conflicts.count()).toBe(0);
+});
+
+it("PIN removal drops encrypted recovery copies and preserves live notes and delete stamps", async () => {
+  const { pin, id, note } = await encryptedEntry();
+  await sync({ ...remote, deletedAt: Date.now(), updatedAt: Date.now(), payload: null }, "stale");
+  const before = await db().journalEntries.get(id);
+  const [conflict] = await unresolvedConflicts();
+  await db().conflicts.add({ ...conflict!, id: undefined, resolved: 1 });
+  const live = await db().journalEntries.add({ ...entry, note, noteEncrypted: true, dirty: 0 });
+  expect(await removePinSafely(pin)).toEqual({ ok: true, decrypted: 1 });
+  expect(await db().journalEntries.get(live)).toMatchObject({ note: "versión local", noteEncrypted: false, dirty: 1 });
+  expect(await db().journalEntries.get(id)).toEqual({
+    id, uid: remote.recordId, updatedAt: before!.updatedAt, deletedAt: before!.deletedAt, dirty: 0,
+  });
+  expect((await db().conflicts.toArray()).map((row) => row.localPayload)).toEqual([null, null]);
+  await recover(conflict!.id!);
+  await sync({ ...remote, updatedAt: before!.updatedAt! + 1, payload: null });
+  expect(notDeleted(await db().journalEntries.toArray()).map((row) => row.id)).toEqual([live]);
 });
 
 it("pulls A's delete on B and restores B's own body at the end of the support window", async () => {

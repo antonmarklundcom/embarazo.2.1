@@ -19,7 +19,12 @@
 //   * Losing a journal note is the one case where silence would hurt, so the
 //     loser is kept as a `conflicts` row and surfaced. Nothing else conflicts.
 
-import type { SyncedStore } from "./stores";
+import { NATURAL_KEY_FIELDS, type SyncedStore } from "./stores";
+
+// support.ts is server-only. A parity test pins this client window to the
+// period during which support can undo a deletion.
+export const RESTORE_WINDOW_DAYS = 30;
+export const RESTORE_WINDOW_MS = RESTORE_WINDOW_DAYS * 86_400_000;
 
 /** Fields the sync engine owns on every synced Dexie row. */
 export interface SyncMeta {
@@ -149,11 +154,25 @@ export function localBodyOf(local: Record<string, unknown>): Record<string, unkn
   ));
 }
 
+/** Preserve Dexie's key, the sync stamp (including pending deletes) and unique indexes only. */
+export function minimalTombstone(store: SyncedStore, row: LocalRow): LocalRow {
+  const { id, uid, updatedAt, deletedAt, dirty } = row;
+  const key = NATURAL_KEY_FIELDS[store];
+  return {
+    id, uid, updatedAt, deletedAt, dirty,
+    ...(key && row[key] !== undefined ? { [key]: row[key] } : {}),
+  };
+}
+
+export function expiredDeletion(row: LocalRow, now: number): boolean {
+  return !!row.deletedAt && row.deletedAt < now - RESTORE_WINDOW_MS;
+}
+
 /**
  * Build the local row to write from an incoming envelope.
  *
  * Deletes retain the device's body through support's RESTORE_WINDOW_DAYS
- * (30 days, lib/server/support.ts). No local pruning runs today. The tombstone
+ * (30 days, lib/server/support.ts). See pruning.ts for expiry. The tombstone
  * hides it via notDeleted and toPayload always sends null for it. A later
  * bodyless restore reuses the same fields. Withheld notes work similarly.
  */
@@ -177,7 +196,9 @@ export function applyPayload(
   if (local?.id !== undefined) row.id = local.id;
 
   if (!incoming.deletedAt && store === "journalEntries" && incoming.payload?.[WITHHELD_NOTE] === true) {
-    const localNote = local?.note;
+    // A new withheld edit is not a support restore. Never splice text from
+    // a deleted version into the new, visible entry.
+    const localNote = local?.deletedAt ? undefined : local?.note;
     if (typeof localNote === "string" && localNote.length > 0) {
       row.note = localNote;
       row.noteEncrypted = local?.noteEncrypted ?? true;
@@ -234,10 +255,13 @@ export function mergeIncoming(
   incoming: SyncEnvelope,
   local: LocalRow | undefined,
 ): MergeResult {
-  // Seeing a tombstone first (or having an old, stripped tombstone) does
-  // not give this device a body it can bring back.
-  if (isBodylessRestore(incoming) && (!local || !Object.keys(localBodyOf(local)).length)) {
-    return { apply: false, reason: "nothing-to-restore", row: null, conflict: null };
+  // A unique index key alone isn't a body. Enforce the support deadline
+  // even between sweeps, using the time support issued the restore.
+  if (isBodylessRestore(incoming)) {
+    const hasBody = local && Object.keys(localBodyOf(local)).some((key) => key !== NATURAL_KEY_FIELDS[store]);
+    if (!local || (local.deletedAt && (!hasBody || expiredDeletion(local, incoming.updatedAt)))) {
+      return { apply: false, reason: "nothing-to-restore", row: null, conflict: null };
+    }
   }
   if (!local) {
     return {
@@ -269,8 +293,7 @@ export function mergeIncoming(
  * by 40ms is not worth a banner, and a note is the one thing a user writes in
  * their own words and would mourn.
  *
- * Note the test this does NOT apply: `dirty`. The obvious rule — "conflict
- * only if we had unpushed changes" — misses the common case. Device A writes
+ * For competing edits a clean note can still lose. Device A writes
  * a note and syncs (clean); device B, still holding yesterday's version,
  * writes its own and syncs later; B wins on timestamp and A's text disappears
  * with A never having been dirty at the moment of the overwrite. Only the
@@ -286,7 +309,10 @@ function conflictFor(
   incoming: SyncEnvelope,
   local: LocalRow,
 ): ConflictDraft | null {
-  if (store !== "journalEntries") return null;
+  // Never offer back a local deletion. A remote deletion is final too,
+  // except for work on this phone that the server never accepted.
+  if (store !== "journalEntries" || local.deletedAt) return null;
+  if (incoming.deletedAt && local.dirty !== 1) return null;
 
   const localNote = typeof local.note === "string" ? local.note : "";
   const remoteNote =

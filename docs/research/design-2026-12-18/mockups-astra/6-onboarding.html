@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="es-PY">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bienvenida a Mi Bebé · Mi Bebé</title>
+<style>
+* { box-sizing: border-box }
+:root {
+  --color-cream: #FCFBF9;
+  --color-petrol: #2F5D50;
+  --color-petrol-dark: #24463D;
+  --color-terracotta: #B5553A;
+  --color-terracotta-deep: #8E3B24;
+  --color-rose: #E0A4A0;
+  --color-sage: #6F8A66;
+  --color-ink: #322E29;
+  --color-muted: #655F56;
+  --color-line: #EEEDE8;
+  --color-sand-bg: #F8E2CB;
+  --color-sand-text: #8A5A2E;
+  --color-pastel-rosa: #F3DAD4;
+  --color-pastel-celeste: #D9E5EC;
+  --color-pastel-salvia: #DFE8D8;
+  --color-pastel-lavanda: #E6E0F0;
+  --color-pastel-arena: #F8E2CB;
+  --color-blush: #E9899D;
+  --color-peach: #FCE7DA;
+  --color-whatsapp: #0F7F43;
+  --radius-card: 24px;
+  --radius-tile: 20px;
+  --font-sans: "Nunito Sans", system-ui, sans-serif;
+  color-scheme: light;
+  scroll-padding: 76px 0 88px;
+}
+body {
+  margin: auto; max-width: 360px; color: var(--color-ink);
+  background: var(--color-cream); font: 600 14px/1.45 var(--font-sans);
+}
+h1,h2,h3,p,figure { margin: 0 }
+h1,h2,h3,strong { font-weight: 900 }
+h1 { font-size: 28px; line-height: 1.18; letter-spacing: -.045em }
+h2 { font-size: 18px; line-height: 1.25; letter-spacing: -.025em }
+main { padding: 18px 16px calc(92px + env(safe-area-inset-bottom)) }
+button,summary { font: inherit; color: inherit; font-weight: 800; min-height: 44px; min-width: 44px }
+button { border: 0; background: none; padding: 0; letter-spacing: -.015em }
+:focus-visible { outline: 3px solid var(--color-petrol-dark); outline-offset: 3px }
+.lead { margin-top: 6px; color: var(--color-muted) }
+.card { border-radius: var(--radius-card); border: 1px solid var(--color-line); background: white }
+.primary { background: var(--color-petrol); color: white; padding: 0 16px; border-radius: 99px }
+.chev { display: inline-block; width: 8px; height: 8px; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); margin-right: 4px; flex: none }
+.row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; text-align: left; padding: 10px 16px; min-height: 54px; font-size: 15px }
+.row + .row { border-top: 1px solid var(--color-line) }
+.row .chev { color: var(--color-petrol) }
+.top { height: 64px; display: flex; align-items: center; gap: 9px; padding: 0 16px; position: sticky; top: 0; z-index: 2; background: white; border-bottom: 1px solid var(--color-line) }
+.brand { margin-right: auto; display: flex; align-items: center; gap: 9px; font-size: 20px; letter-spacing: -.04em; font-weight: 900 }
+.mark,.settings { display: grid; place-items: center; border-radius: 50% }
+.mark { background: var(--color-petrol); width: 34px; height: 34px; color: var(--color-cream); position: relative }
+.mark::before,.mark::after { content: ""; position: absolute; border: 1.7px solid }
+.mark::before { height: 8px; width: 13px; border-radius: 55% 55% 48% 48% / 80% 80% 30% 30%; top: 13px }
+.mark::after { width: 3px; height: 3px; border-radius: 50%; top: 8px }
+.sos { background: var(--color-terracotta); color: white; border-radius: 99px; padding: 0 17px; font-weight: 900; letter-spacing: .04em }
+.settings { position: relative; width: 44px; border: 1px solid var(--color-line) }
+.sun,.sun::before,.sun::after,.sun i,.sun i::before { display: block; position: absolute; border-radius: 2px }
+.sun { width: 9px; height: 9px; border: 2px solid; border-radius: 50% }
+.sun::before,.sun::after,.sun i,.sun i::before { content: ""; width: 2px; height: 15px; border-block: 3px solid; box-sizing: content-box; top: -8px; left: 1.5px }
+.sun::after { transform: rotate(90deg) }
+.sun i { transform: rotate(45deg) }
+.sun i::before { top: -3px; left: 0; transform: rotate(90deg) }
+.tabs { display: grid; grid-template-columns: .84fr .88fr 1fr 1.32fr; position: fixed; bottom: 0; inset-inline: 0; margin: auto; max-width: 360px; padding: 5px 4px calc(6px + env(safe-area-inset-bottom)); background: white; border-top: 1px solid var(--color-line); z-index: 3 }
+.tabs button { display: grid; place-items: center; align-content: center; gap: 3px; font-size: 12px; line-height: 16px; min-height: 56px; color: var(--color-muted); font-weight: 700 }
+.tabs [aria-current] { color: var(--color-petrol-dark); font-weight: 900 }
+.tabs span { display: grid; place-items: center; width: 48px; height: 30px; border-radius: 99px }
+.tabs [aria-current] span { background: var(--color-pastel-salvia) }
+.tabs i,.tabs i::before,.tabs i::after { display: block; position: relative; box-sizing: border-box; border: 2px solid; border-radius: 2px }
+.tabs i::before,.tabs i::after { content: ""; position: absolute }
+.tabs .home { width: 16px; height: 12px; border-top: 0; top: 3px }
+.home::before { transform: rotate(45deg); width: 14px; height: 14px; border-width: 2px 0 0 2px !important; left: -1px; top: -6px }
+.home::after { height: 7px; width: 6px; bottom: -2px; left: 3px; border-bottom: none !important; background: white }
+[aria-current] .home::after { background: var(--color-pastel-salvia) }
+.tabs .book { width: 19px; height: 16px }
+.book::before { height: 15px; border-width: 0 0 0 2px !important; left: 6.5px; top: -1px }
+.book::after { display: none !important }
+.tabs .list { width: 18px; height: 17px; border-radius: 4px }
+.tabs .list::before,.tabs .list::after { width: 10px; height: 2px; border-width: 0 6px 0 2px; top: 3px; left: 2px }
+.tabs .list::after { top: 8px }
+.tabs .wrench { transform: rotate(45deg); width: 7px; height: 13px; top: 3px; left: -2px; border-top: none }
+.tabs .wrench::before { left: -5px; top: -9px; width: 13px; height: 11px; border-top: none; border-radius: 0 0 50% 50% }
+.tabs .wrench::after { top: -10px; left: -2px; width: 7px; height: 6px; border-top: none }
+/* Ñandutí, a single small rosette made from overlapping loops. */
+.lace { position: relative; display: block; width: 36px; aspect-ratio: 1; color: var(--color-rose); flex: none; pointer-events: none }
+.lace i { position: absolute; inset: 0 36%; border: 1px solid; border-radius: 50%; transform: rotate(var(--a)) }
+.lace::before,.lace::after { content: ""; position: absolute; inset: 12%; border: 1px dotted; border-radius: 50% }
+.lace::after { inset: 40%; border-style: solid; background: var(--color-cream) }
+.heading { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+
+
+main { padding-top: 16px }
+.welcome { text-align: center }
+.welcome h1 { font-size: 26px; margin-top: 9px }
+.welcome p { max-width: 295px; margin-inline: auto; text-wrap: balance }
+.trim { display: flex; justify-content: center; gap: 10px; align-items: center }
+.trim::before,.trim::after { content: ""; width: 45px; border-top: 1px solid var(--color-rose) }
+.trim .lace { width: 40px; color: var(--color-terracotta) }
+.steps { display: flex; justify-content: center; align-items: center; gap: 10px; margin: 15px 0; font-size: 13px; font-weight: 800; color: var(--color-muted) }
+.steps span { display: inline-flex; align-items: center; gap: 6px }
+.steps span::before { content: ""; box-sizing: border-box; width: 10px; height: 10px; border: 1.5px solid; border-radius: 50% }
+.steps [aria-current] { color: var(--color-petrol-dark) }
+.steps [aria-current]::before { background: var(--color-petrol); outline: 1px solid var(--color-petrol); outline-offset: 2px }
+.steps i { width: 25px; height: 1px; background: var(--color-sage) }
+.permission { padding: 15px 15px 0 }
+.permission h2 { color: var(--color-petrol-dark) }
+label { position: relative; display: block; padding-left: 32px; margin: 10px 0 8px; min-height: 44px; line-height: 1.46 }
+input { appearance: none; position: absolute; top: -10px; left: -11px; width: 44px; height: 44px; margin: 0; display: grid; place-content: center }
+input::before { content: ""; width: 19px; height: 19px; border-radius: 5px; border: 2px solid var(--color-petrol) }
+input:checked::before { background: var(--color-petrol) }
+input:checked::after { content: ""; position: absolute; top: 14px; left: 19px; width: 6px; height: 11px; border: solid white; border-width: 0 2px 2px 0; transform: rotate(45deg) }
+details { border-top: 1px solid var(--color-line); font-size: 13px }
+summary { display: flex; align-items: center; justify-content: space-between; color: var(--color-petrol-dark); list-style: none }
+summary::-webkit-details-marker { display: none }
+summary .chev { transform: rotate(135deg) }
+details[open] .chev { transform: rotate(-45deg) }
+details p { margin: 8px 0 }
+.legal { display: flex; justify-content: space-between; gap: 10px }
+.legal button { font-size: 12px; text-decoration: underline; color: var(--color-petrol) }
+.sign { margin: 14px 0 12px; text-align: center }
+.sign button { width: 100%; min-height: 48px; border-radius: 99px; font-size: 15px }
+.sign .provider { background: var(--color-pastel-salvia); color: var(--color-petrol-dark); font-size: 16px; min-height: 52px; opacity: 1 }
+.hint { color: var(--color-muted); font-size: 12px; margin: 7px auto 6px; max-width: 280px }
+.sign .email { color: var(--color-petrol); text-decoration: underline; text-underline-offset: 4px; font-size: 14px }
+.alternatives .row { font-size: 14px; min-height: 50px }
+.alternatives .row:first-child { border-radius: var(--radius-tile) var(--radius-tile) 0 0; background: var(--color-pastel-celeste) }
+
+</style>
+</head>
+<body>
+<header class="top">
+  <button class="brand"><span class="mark" aria-hidden="true"></span>Mi Bebé</button>
+  <button class="sos">SOS</button>
+  <button class="settings" aria-label="Ajustes"><span class="sun" aria-hidden="true"><i></i></span></button>
+</header>
+<main>
+  <div class="welcome">
+    <div class="trim"><span class="lace" aria-hidden="true"><i style="--a:0deg"></i><i style="--a:22.5deg"></i><i style="--a:45deg"></i><i style="--a:67.5deg"></i><i style="--a:90deg"></i><i style="--a:112.5deg"></i><i style="--a:135deg"></i><i style="--a:157.5deg"></i></span></div>
+    <h1>Bienvenida a Mi Bebé</h1>
+    <p class="lead">Tu embarazo y tu familia, en una sola app — hecha para Paraguay.</p>
+  </div>
+  <div class="steps">
+    <span aria-current="step">Entrá</span><i></i>
+    <!-- Luego del ingreso: última regla o fecha probable de parto. No sé abre los otros métodos. -->
+    <span data-new-copy>Tu fecha</span><i></i>
+    <span>Hoy</span>
+  </div>
+  <section class="card permission">
+    <h2>Tu permiso</h2>
+    <label>
+      <input type="checkbox">
+      <span>Acepto que Mi Bebé guarde en su servidor mis datos de salud del embarazo (semanas, síntomas, ánimo, controles, peso) para sincronizarlos entre mis dispositivos.</span>
+    </label>
+    <details>
+      <summary><span data-new-copy>Más sobre tus datos</span><i class="chev" aria-hidden="true"></i></summary>
+      <p>De Google recibimos solo tu nombre, tu correo y tu foto de perfil. Con correo y contraseña, solo eso: tu correo y una contraseña que nunca guardamos en texto plano.</p>
+      <p>Tus fotos de la panza y del carné <strong>no</strong> se suben con esto: quedan en tu teléfono salvo que después actives «Copia de tus fotos» en Ajustes.</p>
+      <p>Podés borrar tu cuenta y todos tus datos del servidor cuando quieras, desde Ajustes.</p>
+      <p>Nunca vendemos ni compartimos tus datos de salud.</p>
+      <div class="legal"><button>Política de privacidad</button><button>Términos de uso</button></div>
+    </details>
+  </section>
+  <div class="sign">
+    <button class="provider" disabled>Empezar con Google</button>
+    <p class="hint">Marcá la casilla de arriba para poder continuar.</p>
+    <button class="email">Ya tengo una cuenta con correo</button>
+  </div>
+  <div class="card alternatives">
+  <button class="row">Usar mi código<i class="chev" aria-hidden="true"></i></button>
+  <button class="row">Estoy planeando / buscando<i class="chev" aria-hidden="true"></i></button>
+  <button class="row">Leer las guías<i class="chev" aria-hidden="true"></i></button>
+  </div>
+</main>
+<nav class="tabs" aria-label="Navegación principal">
+  <button aria-current="page"><span aria-hidden="true"><i class="home"></i></span>Hoy</button>
+  <button><span aria-hidden="true"><i class="book"></i></span>Guías</button>
+  <button><span aria-hidden="true"><i class="list"></i></span>Checklist</button>
+  <button><span aria-hidden="true"><i class="wrench"></i></span>Herramientas</button>
+</nav>
+</body>
+</html>

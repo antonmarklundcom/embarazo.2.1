@@ -2,7 +2,8 @@ import "../../test/db/setup";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { exportBackup, importBackup } from "../backup";
-import { clearPin, decryptNote, encryptNote, setPin, unlock } from "../crypto";
+import * as cryptoNotes from "../crypto";
+import { clearPin, decryptNote, encryptNote, isPinSet, setPin, unlock } from "../crypto";
 import { db, notDeleted, softDelete, wipeAllData } from "../db";
 import { removePinSafely } from "../journal/pinRemoval";
 import { RESTORE_WINDOW_DAYS, restoreRecord } from "../server/support";
@@ -57,9 +58,14 @@ async function sync(incoming?: SyncEnvelope, outcome: "accepted" | "stale" = "ac
   return pushed;
 }
 
-async function encryptedEntry() {
+async function setTestPin() {
   const pin = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, "0");
   await setPin(pin);
+  return pin;
+}
+
+async function encryptedEntry() {
+  const pin = await setTestPin();
   const note = await encryptNote("versión local");
   const id = await db().journalEntries.add({
     ...entry, uid: remote.recordId, updatedAt: 1000, note, noteEncrypted: true,
@@ -231,22 +237,79 @@ it("keeps a live phone's note on a bodyless support restore", async () => {
   expect(await db().conflicts.count()).toBe(0);
 });
 
-it("PIN removal drops encrypted recovery copies and preserves live notes and delete stamps", async () => {
-  const { pin, id, note } = await encryptedEntry();
-  await sync({ ...remote, deletedAt: Date.now(), updatedAt: Date.now(), payload: null }, "stale");
+it("PIN removal strips an encrypted tombstone without changing its delete stamp", async () => {
+  const { pin, id } = await encryptedEntry();
+  await sync();
+  await sync({ ...remote, deletedAt: Date.now(), updatedAt: Date.now(), payload: null });
   const before = await db().journalEntries.get(id);
-  const [conflict] = await unresolvedConflicts();
-  await db().conflicts.add({ ...conflict!, id: undefined, resolved: 1 });
-  const live = await db().journalEntries.add({ ...entry, note, noteEncrypted: true, dirty: 0 });
-  expect(await removePinSafely(pin)).toEqual({ ok: true, decrypted: 1 });
-  expect(await db().journalEntries.get(live)).toMatchObject({ note: "versión local", noteEncrypted: false, dirty: 1 });
+  expect(before?.noteEncrypted).toBe(true);
+  expect(await removePinSafely(pin)).toEqual({ ok: true, decrypted: 0 });
   expect(await db().journalEntries.get(id)).toEqual({
     id, uid: remote.recordId, updatedAt: before!.updatedAt, deletedAt: before!.deletedAt, dirty: 0,
   });
-  expect((await db().conflicts.toArray()).map((row) => row.localPayload)).toEqual([null, null]);
-  await recover(conflict!.id!);
   await sync({ ...remote, updatedAt: before!.updatedAt! + 1, payload: null });
-  expect(notDeleted(await db().journalEntries.toArray()).map((row) => row.id)).toEqual([live]);
+  expect(notDeleted(await db().journalEntries.toArray())).toHaveLength(0);
+});
+
+it("PIN removal clears resolved copies without trying to decrypt discarded ciphertext", async () => {
+  const { note } = await encryptedEntry();
+  await sync(remote);
+  const [conflict] = await unresolvedConflicts();
+  await db().conflicts.update(conflict!.id!, { resolved: 1 });
+  await db().conflicts.add({ ...conflict!, id: undefined, resolved: 1, localPayload: { note: "discarded" } });
+  expect(conflict!.localPayload?.note === note).toBe(true);
+  const pin = await setTestPin();
+  expect(await removePinSafely(pin)).toEqual({ ok: true, decrypted: 0 });
+  expect((await db().conflicts.toArray()).map((row) => row.localPayload)).toEqual([null, null]);
+});
+
+it("PIN removal keeps an unresolved version readable and recoverable as plaintext", async () => {
+  const { pin, id, note } = await encryptedEntry();
+  await sync({ ...remote, deletedAt: Date.now(), updatedAt: Date.now(), payload: null }, "stale");
+  const [conflict] = await unresolvedConflicts();
+  const live = await db().journalEntries.add({ ...entry, note, noteEncrypted: true, dirty: 0 });
+  expect(await removePinSafely(pin)).toEqual({ ok: true, decrypted: 1 });
+  expect(isPinSet()).toBe(false);
+  expect(await db().journalEntries.get(live)).toMatchObject({ note: "versión local", noteEncrypted: false, dirty: 1 });
+  expect((await unresolvedConflicts())[0]?.localPayload).toEqual({
+    ...entry, note: "versión local", noteEncrypted: false,
+  });
+  await recover(conflict!.id!);
+  expect(await db().journalEntries.get(id)).toMatchObject({
+    ...entry, note: "versión local", noteEncrypted: false, uid: remote.recordId, deletedAt: null, dirty: 1,
+  });
+  expect(await unresolvedConflicts()).toHaveLength(0);
+});
+
+it("keeps the PIN and live notes intact if an unresolved version cannot be decrypted", async () => {
+  const { note } = await encryptedEntry();
+  await sync(remote);
+  const pin = await setTestPin();
+  const live = await encryptNote("live");
+  const id = await db().journalEntries.add({ ...entry, note: live, noteEncrypted: true });
+  expect(await removePinSafely(pin)).toEqual({ ok: false, reason: "decrypt-failed" });
+  expect(isPinSet()).toBe(true);
+  expect((await db().journalEntries.get(id))?.note === live).toBe(true);
+  expect((await unresolvedConflicts())[0]?.localPayload?.note === note).toBe(true);
+});
+
+it("refuses a changed conflict and rolls back the live note conversion", async () => {
+  const { pin, note } = await encryptedEntry();
+  await sync(remote);
+  const [conflict] = await unresolvedConflicts();
+  const live = await db().journalEntries.add({ ...entry, note, noteEncrypted: true, dirty: 0 });
+  const replacement = await encryptNote("replacement");
+  const decrypt = cryptoNotes.decryptNote;
+  vi.spyOn(cryptoNotes, "decryptNote").mockImplementationOnce(async (value) => {
+    await db().conflicts.update(conflict!.id!, {
+      localPayload: { ...entry, note: replacement, noteEncrypted: true },
+    });
+    return decrypt(value);
+  });
+  expect(await removePinSafely(pin)).toEqual({ ok: false, reason: "changed" });
+  expect(isPinSet()).toBe(true);
+  expect(await db().journalEntries.get(live)).toMatchObject({ noteEncrypted: true, dirty: 0 });
+  expect((await unresolvedConflicts())[0]?.localPayload?.note === replacement).toBe(true);
 });
 
 it("pulls A's delete on B and restores B's own body at the end of the support window", async () => {

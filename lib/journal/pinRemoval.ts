@@ -1,4 +1,4 @@
-import { db, syncBookkeeping, type JournalEntry } from "@/lib/db";
+import { db, syncBookkeeping, type ConflictRow, type JournalEntry } from "@/lib/db";
 import { clearPin, decryptNote, unlock } from "@/lib/crypto";
 import { minimalTombstone, type LocalRow } from "@/lib/sync/merge";
 
@@ -13,10 +13,10 @@ import { minimalTombstone, type LocalRow } from "@/lib/sync/merge";
 // The order here is the whole fix:
 //
 //   1. unlock (the PIN is checked against the stored verifier);
-//   2. decrypt every live encrypted note
+//   2. decrypt every live encrypted note and unresolved encrypted version
 //      into memory — any failure stops here with the PIN and the notes intact;
-//   3. write the plaintext and drop encrypted recovery copies in one Dexie
-//      transaction, refusing if a live note changed since step 2;
+//   3. write the plaintext and strip deleted and resolved copies in one Dexie
+//      transaction, refusing if a note or kept version changed since step 2;
 //   4. only after that commits, remove the key material.
 //
 // Step 2 cannot happen inside the transaction: WebCrypto promises are not
@@ -34,6 +34,16 @@ export type RemovePinOutcome =
 
 class NoteChanged extends Error {}
 
+async function encryptedConflicts() {
+  const pending = await db().conflicts.where("resolved").equals(0).toArray();
+  return pending.filter(
+    (row): row is ConflictRow & { id: number; localPayload: { note: string } } =>
+      row.store === "journalEntries" && row.id !== undefined &&
+      row.localPayload?.noteEncrypted === true &&
+      typeof row.localPayload.note === "string" && row.localPayload.note.length > 0,
+  );
+}
+
 export async function removePinSafely(pin: string): Promise<RemovePinOutcome> {
   // Always asked for, even when the diary is already unlocked: this turns
   // private text into ordinary records, so the person holding the phone has
@@ -42,16 +52,23 @@ export async function removePinSafely(pin: string): Promise<RemovePinOutcome> {
     return { ok: false, reason: "wrong-pin" };
   }
 
-  // Only live notes become plaintext. Tombstones can hold recoverable data
-  // during the support window, but removing the PIN retires that key.
+  // Live notes and unresolved versions become plaintext. Tombstones can hold
+  // recoverable data during the support window, but removing the PIN retires
+  // that key, so strip their encrypted bodies without making them readable.
   const entries = (await db().journalEntries.toArray()).filter(
     (row): row is JournalEntry & { id: number } =>
       row.noteEncrypted === true && row.id !== undefined && !row.deletedAt,
   );
+  const conflicts = await encryptedConflicts();
   const plainEntries = new Map<number, string>();
+  const plainConflicts = new Map<number, { recordId: string; ciphertext: string; text: string }>();
   try {
     for (const row of entries) {
       plainEntries.set(row.id, await decryptNote(row.note));
+    }
+    for (const row of conflicts) {
+      const ciphertext = row.localPayload.note;
+      plainConflicts.set(row.id, { recordId: row.recordId, ciphertext, text: await decryptNote(ciphertext) });
     }
   } catch {
     return { ok: false, reason: "decrypt-failed" };
@@ -72,9 +89,24 @@ export async function removePinSafely(pin: string): Promise<RemovePinOutcome> {
           noteEncrypted: false,
         });
       }
+      // Re-read the entire pending set under the write lock. A version may
+      // have been added, replaced or discarded while WebCrypto was running.
+      const currentConflicts = await encryptedConflicts();
+      if (currentConflicts.length !== plainConflicts.size) throw new NoteChanged();
+      for (const row of currentConflicts) {
+        const kept = plainConflicts.get(row.id);
+        if (!kept || kept.recordId !== row.recordId || kept.ciphertext !== row.localPayload.note) {
+          throw new NoteChanged();
+        }
+        await db().conflicts.update(row.id, {
+          localPayload: { ...row.localPayload, note: kept.text, noteEncrypted: false },
+        });
+      }
+      await db().conflicts.where("resolved").equals(1).modify({ localPayload: null });
+
       // Nested bookkeeping shares this transaction's commit, but stripping a
       // tombstone must never restamp the delete or make it dirty.
-      await syncBookkeeping(["journalEntries", "conflicts"], async () => {
+      await syncBookkeeping(["journalEntries"], async () => {
         await db().table<LocalRow, number>("journalEntries")
           .filter((row) => row.noteEncrypted === true)
           .modify((row, context) => {
@@ -82,8 +114,6 @@ export async function removePinSafely(pin: string): Promise<RemovePinOutcome> {
             if (!row.deletedAt) throw new NoteChanged();
             context.value = minimalTombstone("journalEntries", row);
           });
-        await db().conflicts.filter((row) => row.localPayload?.noteEncrypted === true)
-          .modify({ localPayload: null });
       });
     });
   } catch (error) {

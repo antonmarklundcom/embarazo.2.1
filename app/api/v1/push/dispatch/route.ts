@@ -12,7 +12,7 @@ import { runMaintenance } from "@/lib/server/maintenance";
 // BUILD-PLAN B5 — the thing a scheduler calls.
 //
 // Hostinger's cron (or any uptime pinger) hits this every few minutes with the
-// shared secret. It sends every reminder whose `fireAt` has passed, which is
+// shared secret. It sends a bounded batch of due reminders, which is
 // how "a control reminder fires the day before" actually happens: the device
 // scheduled the time, this route notices it has arrived, and the service
 // worker writes the sentence.
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
   // F02/F19 housekeeping; a failure here must not fail the dispatch.
   const maintenance = await runMaintenance(database, now).catch(() => null);
 
-  // Counts only — how many were due, sent, expired, failed. Nothing here
+  // Counts only — how many were due, sent, expired, failed or left. Nothing here
   // identifies a device or says what any notification was about.
   return NextResponse.json({ ...result, maintenance }, {
     headers: { "Cache-Control": "no-store" },

@@ -24,10 +24,22 @@ const labels: Record<RestoreTable, string> = {
   cycles: "Ciclos",
   cycleSettings: "Ajustes del ciclo",
   carnePhotos: "Fotos del carné",
-  clinical: "Fichas clínicas",
+  clinical: "Datos del carné",
   sleepEntries: "Registros de sueño",
   favoriteNames: "Nombres favoritos",
-  conflicts: "Versiones de notas pendientes",
+  conflicts: "Notas guardadas por un cambio en otro teléfono",
+};
+
+const accountText: Record<RestoreSummary["accountLink"], string> = {
+  same: "Tus datos van a seguir vinculados a la misma cuenta.",
+  other: "Los datos van a quedar vinculados a otra cuenta, la que se usó para hacer la copia.",
+  none: "Los datos van a quedar sin una cuenta vinculada.",
+};
+
+const confirmText: Record<RestoreStep, string> = {
+  replace: "Sí, restaurar",
+  "discard-conflicts": "Sí, perder esas versiones y continuar",
+  "unreadable-notes": "Sí, restaurar aunque no pueda leer esas notas",
 };
 
 export function BackupSettings() {
@@ -49,6 +61,17 @@ export function BackupSettings() {
   const [localOnlyOffer, setLocalOnlyOffer] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [review, setReview] = useState<{ summary: RestoreSummary; step: RestoreStep } | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!review || !dialog) return;
+    dialog.showModal();
+    cancelRef.current?.focus({ preventScroll: true });
+    dialog.scrollIntoView({ block: "center" });
+    return () => dialog.close();
+  }, [review]);
 
   // Persistent storage (Phase 0 hardening): ask the browser not to silently
   // evict IndexedDB under storage pressure, and show the resulting status.
@@ -91,10 +114,8 @@ export function BackupSettings() {
       setBackupMsg(localOnly
         ? "Copia local descargada. Puede faltar lo cargado desde otros aparatos."
         : "Copia descargada. Contiene los registros y fotos disponibles en este teléfono.");
-    } catch (error) {
-      setBackupErr(error instanceof BackupError
-        ? "No pudimos generar una copia que se pueda restaurar. Revisá tus registros y el PIN."
-        : "No pudimos generar la copia. Probá de nuevo.");
+    } catch {
+      setBackupErr("No pudimos generar la copia. Probá de nuevo.");
     } finally { setExporting(false); }
   }
 
@@ -186,18 +207,27 @@ export function BackupSettings() {
       </button>
 
       {review && (
-        <div
+        <dialog
           key={review.step}
-          role="group"
+          ref={dialogRef}
+          role="alertdialog"
           aria-label="Confirmar restauración"
-          className="mt-3 space-y-3 rounded-tile border border-terracotta/30 bg-terracotta/5 p-3"
+          aria-describedby="restore-explanation"
+          onCancel={(event) => {
+            event.preventDefault();
+            respond(false);
+          }}
+          className="m-auto max-h-[85dvh] w-[92vw] max-w-md space-y-3 overflow-y-auto rounded-card bg-white p-4 text-sm text-ink shadow-soft backdrop:bg-black/40"
         >
           {review.step === "replace" ? (
             <>
-              <p role="status" className="text-sm text-ink">
-                La copia va a reemplazar todos los registros de este teléfono.
-                Esta acción no se puede deshacer. Revisá las cantidades antes de confirmar.
-              </p>
+              <div id="restore-explanation" className="space-y-2">
+                <p className="font-bold">Los datos del archivo van a reemplazar todos los registros de este teléfono.</p>
+                <p>Esta acción no se puede deshacer. {accountText[review.summary.accountLink]}</p>
+                {review.summary.removesPin && (
+                  <p className="font-bold text-terracotta">Esta copia no tiene PIN: tu PIN actual se va a quitar.</p>
+                )}
+              </div>
               <table className="w-full text-right text-sm tabular-nums text-ink">
                 <thead>
                   <tr>
@@ -207,7 +237,7 @@ export function BackupSettings() {
                   </tr>
                 </thead>
                 <tbody>
-                  {RESTORE_TABLES.map((name) => (
+                  {RESTORE_TABLES.filter((name) => review.summary.file[name] || review.summary.phone[name]).map((name) => (
                     <tr key={name} className="border-t border-line">
                       <th scope="row" className="py-1 text-left font-normal">{labels[name]}</th>
                       <td className="px-2">{review.summary.file[name]}</td>
@@ -217,30 +247,39 @@ export function BackupSettings() {
                 </tbody>
               </table>
             </>
-          ) : (
-            <p role="alert" className="text-sm text-ink">
+          ) : review.step === "discard-conflicts" ? (
+            <p id="restore-explanation">
               Esta copia antigua no incluye las versiones de tus notas que guardamos
               cuando hubo cambios en otro dispositivo. Tenés {review.summary.phone.conflicts} pendientes
               en este teléfono. Si seguís, vas a perder esas versiones. ¿Querés continuar?
             </p>
+          ) : (
+            <p id="restore-explanation">
+              {review.summary.unreadableNotes === 1
+                ? "Hay 1 nota protegida en esta copia que no vas a poder leer en este teléfono."
+                : `Hay ${review.summary.unreadableNotes} notas protegidas en esta copia que no vas a poder leer en este teléfono.`}
+              {" "}Faltan los datos del PIN o están dañados. Podés restaurar el resto de tus datos
+              o cancelar y elegir otra copia.
+            </p>
           )}
-          <div className="flex gap-2">
+          <div className="sticky bottom-0 flex gap-2 bg-white py-2">
             <button
-              type="button"
-              onClick={() => respond(true)}
-              className="min-h-[44px] flex-1 rounded-tile bg-terracotta px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60"
-            >
-              {review.step === "replace" ? "Sí, restaurar" : "Sí, perder esas versiones y restaurar"}
-            </button>
-            <button
+              ref={cancelRef}
               type="button"
               onClick={() => respond(false)}
               className="min-h-[44px] flex-1 rounded-tile bg-white px-4 py-2.5 text-sm font-medium text-petrol shadow-soft"
             >
               Cancelar
             </button>
+            <button
+              type="button"
+              onClick={() => respond(true)}
+              className="min-h-[44px] flex-1 rounded-tile bg-terracotta px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60"
+            >
+              {confirmText[review.step]}
+            </button>
           </div>
-        </div>
+        </dialog>
       )}
 
       {backupMsg && <p role="status" aria-live="polite" className="mt-2 text-sm text-sage">{backupMsg}</p>}

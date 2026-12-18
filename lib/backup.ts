@@ -6,6 +6,7 @@ import { pausePhotoSyncForDeviceWipe, resumePhotoSyncAfterFailedWipe } from "./p
 import {
   exportPinMaterial,
   importPinMaterial,
+  isPinSet,
   type PinMaterial,
 } from "./crypto";
 import { dataUrlToBlob } from "./dataUrl";
@@ -115,15 +116,18 @@ export async function exportBackup(): Promise<Blob> {
     for (const name of BACKUP_TABLES) tables[name] = await instance.table(name).toArray();
     tables.conflicts = await instance.conflicts.where("resolved").equals(0).toArray();
     const sync = await instance.syncState.get("default");
+    // A missing or inaccessible localStorage must not strand IndexedDB data.
+    // Keep even malformed material in the copy. Only import decides usability.
+    let pin: PinMaterial | null = null;
+    try { pin = exportPinMaterial(); } catch { /* storage unavailable */ }
     return {
       app: "mibebe", version: BACKUP_VERSION, exportedAt: Date.now(),
-      pin: exportPinMaterial(), account: sync?.accountId ?? null, tables,
+      pin, account: sync?.accountId ?? null, tables,
     };
   });
   for (const name of PHOTO_TABLES) {
     file.tables[name] = await serializePhotos(file.tables[name]);
   }
-  validateBackup(file);
   return new Blob([JSON.stringify(file)], { type: "application/json" });
 }
 
@@ -180,12 +184,7 @@ export function validateBackup(parsed: unknown): ValidBackup {
     tables[name] = rows;
   }
 
-  const encrypted = tables.journalEntries.some(needsPin) ||
-    tables.conflicts.some((row) => needsPin(row.localPayload));
   const pin = validPin(parsed.pin) ? parsed.pin : null;
-  if (!pin && (encrypted || parsed.pin != null)) {
-    throw new BackupError("Faltan o están dañados los datos del PIN. No podrías leer tus notas protegidas. Elegí otra copia.");
-  }
   const account = version >= 3 ? parsed.account : null;
   if (account !== null && (typeof account !== "string" || !account.trim())) {
     throw new BackupError("La copia está incompleta. Faltan los datos de la cuenta.");
@@ -215,8 +214,11 @@ type Counts = Record<RestoreTable, number>;
 export interface RestoreSummary {
   file: Counts;
   phone: Counts;
+  accountLink: "same" | "other" | "none";
+  removesPin: boolean;
+  unreadableNotes: number;
 }
-export type RestoreStep = "replace" | "discard-conflicts";
+export type RestoreStep = "replace" | "discard-conflicts" | "unreadable-notes";
 type ConfirmRestore = (summary: RestoreSummary, step: RestoreStep) => Promise<boolean>;
 
 async function deviceState() {
@@ -225,13 +227,13 @@ async function deviceState() {
   for (const name of BACKUP_TABLES) counts[name] = await instance.table(name).count();
   counts.conflicts = await instance.conflicts.where("resolved").equals(0).count();
   const owner = (await instance.syncState.get("default"))?.accountId;
-  return { counts, owner };
+  return { counts, owner, hasPin: isPinSet() };
 }
 
 /**
- * Hold the validated rows in memory while the user reviews counts. No sync
- * pause, PIN change or write transaction until all confirmations are in.
- * A caller without a confirmation UI can only populate a blank database.
+ * Pause both writers before the preview and hold no write transaction while
+ * the user decides. Preserve unreadable ciphertext, never install a broken PIN.
+ * Without a confirmation UI only a lossless restore to a blank phone is safe.
  */
 export async function importBackup(file: File, confirm?: ConfirmRestore): Promise<boolean> {
   let parsed: unknown;
@@ -245,31 +247,44 @@ export async function importBackup(file: File, confirm?: ConfirmRestore): Promis
   for (const name of PHOTO_TABLES) rows[name] = decodePhotos(rows[name]);
 
   const instance = db();
-  const before = await instance.transaction("r", instance.tables, deviceState);
   const counts = {} as Counts;
   for (const name of RESTORE_TABLES) counts[name] = rows[name].length;
-  const occupied = RESTORE_TABLES.some((name) => before.counts[name] > 0);
-  if (occupied && !RESTORE_TABLES.some((name) => counts[name] > 0)) {
-    throw new BackupError("Esta copia no tiene registros. No cambiamos nada en este teléfono.");
-  }
-  const summary = { file: counts, phone: { ...before.counts } };
-  if (confirm) {
-    if (!await confirm(summary, "replace")) return false;
-    if (backup.version < 4 && before.counts.conflicts > 0 &&
-        !await confirm(summary, "discard-conflicts")) return false;
-  } else if (occupied || before.owner || exportPinMaterial()) {
-    throw new BackupError("Confirmá la restauración desde Ajustes antes de reemplazar tus datos.");
-  }
+  const unreadableNotes = backup.pin ? 0 :
+    rows.journalEntries.filter(needsPin).length +
+    rows.conflicts.filter((row) => needsPin(row.localPayload)).length;
 
   let pinChanged = false;
   let previousPin: PinMaterial | null = null;
   try {
     await Promise.all([pauseSyncForDeviceWipe(), pausePhotoSyncForDeviceWipe()]);
+    const before = await instance.transaction("r", instance.tables, deviceState);
+    const occupied = RESTORE_TABLES.some((name) => before.counts[name] > 0);
+    if (occupied && !RESTORE_TABLES.some((name) => counts[name] > 0)) {
+      throw new BackupError("Esta copia no tiene registros. No cambiamos nada en este teléfono.");
+    }
+    const summary: RestoreSummary = {
+      file: counts,
+      phone: { ...before.counts },
+      accountLink: !backup.account ? "none" : backup.account === before.owner ? "same" : "other",
+      removesPin: before.hasPin && !backup.pin,
+      unreadableNotes,
+    };
+    if (confirm) {
+      if (!await confirm(summary, "replace")) return false;
+      if (backup.version < 4 && before.counts.conflicts > 0 &&
+          !await confirm(summary, "discard-conflicts")) return false;
+      if (unreadableNotes && !await confirm(summary, "unreadable-notes")) return false;
+    } else if (unreadableNotes) {
+      throw new BackupError("Confirmá en Ajustes que querés restaurar la copia sin los datos del PIN.");
+    } else if (occupied || before.owner || before.hasPin) {
+      throw new BackupError("Confirmá la restauración desde Ajustes antes de reemplazar tus datos.");
+    }
+
     await instance.transaction("rw", [...RESTORE_TABLES, "syncState"], async () => {
-      // A sync or another tab can change the phone during confirmation.
+      // Another tab can still change the phone during confirmation.
       // Recheck under the same write lock as the clears, including conflicts.
       const current = await deviceState();
-      if (current.owner !== before.owner ||
+      if (current.owner !== before.owner || current.hasPin !== before.hasPin ||
           RESTORE_TABLES.some((name) => current.counts[name] !== before.counts[name])) {
         throw new BackupError("Los datos del teléfono cambiaron. Volvé a elegir el archivo para revisarlos.");
       }

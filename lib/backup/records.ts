@@ -29,19 +29,19 @@ function noteFields(row: Row) {
     (typeof row.note === "string" || (row.noteWithheld === true && row.note === undefined));
 }
 
-// All exporters read persisted rows (including Dexie's ++id). The optional
-// sync fields did not exist in early backups. Never regenerate a lost local id.
+// Dexie can assign an absent ++id. Preserve and check any supplied identity.
 export function validRow(table: RestoreTable, row: unknown): row is Row {
-  if (!isObject(row) || typeof row.id !== "number" || !Number.isSafeInteger(row.id) || row.id <= 0 ||
+  if (!isObject(row) ||
+    (row.id !== undefined && (typeof row.id !== "number" || !Number.isSafeInteger(row.id) || row.id <= 0)) ||
     (row.uid !== undefined && !text(row.uid)) ||
     !optionalNumbers(row, "updatedAt", "uploadedAt", "remoteDeletedAt") ||
     (row.dirty !== undefined && row.dirty !== 0 && row.dirty !== 1) ||
     (row.deletedAt != null && !Number.isFinite(row.deletedAt))) return false;
 
   // A pulled tombstone can have only identity and sync metadata, no body.
-  if (row.deletedAt && table !== "conflicts" && table !== "photoEntries" && table !== "carnePhotos") {
-    return text(row.uid) && numbers(row, "updatedAt") &&
-      (row.deletedAt as number) > 0;
+  if (typeof row.deletedAt === "number" && row.deletedAt > 0 && text(row.uid) &&
+      numbers(row, "updatedAt") && table !== "conflicts" && table !== "photoEntries" && table !== "carnePhotos") {
+    return true;
   }
 
   switch (table) {
@@ -76,11 +76,12 @@ export function validRow(table: RestoreTable, row: unknown): row is Row {
       return numbers(row, "startDate", "createdAt") && optionalNumbers(row, "endDate");
     case "cycleSettings":
       return numbers(row, "avgCycleLength", "avgPeriodLength");
-    case "clinical":
+    case "clinical": {
       // Even an emptied clinical form can leave the singleton with only its id.
-      return ["bloodType", "allergies", "notes"].every(
-        (key) => row[key] === undefined || typeof row[key] === "string",
-      );
+      const fields = ["bloodType", "allergies", "notes"];
+      return (row.id !== undefined || row.uid !== undefined || fields.some((key) => key in row)) &&
+        fields.every((key) => row[key] === undefined || typeof row[key] === "string");
+    }
     case "sleepEntries":
       return numbers(row, "date", "minutes", "quality") &&
         (row.reasons === undefined || strings(row.reasons));
@@ -90,9 +91,10 @@ export function validRow(table: RestoreTable, row: unknown): row is Row {
       const payload = row.localPayload;
       return row.store === "journalEntries" && text(row.recordId) && row.resolved === 0 &&
         numbers(row, "detectedAt", "localUpdatedAt", "remoteUpdatedAt") &&
-        isObject(payload) && noteFields(payload) &&
-        optionalNumbers(payload, "week", "createdAt") &&
-        (payload.symptoms === undefined || strings(payload.symptoms));
+        // A local deletion has no body. Keep its conflict identity intact.
+        (payload === null || (isObject(payload) && noteFields(payload) &&
+          optionalNumbers(payload, "week", "createdAt") &&
+          (payload.symptoms === undefined || strings(payload.symptoms))));
     }
   }
 }

@@ -369,8 +369,15 @@ describe("queued erasure keeps its original account", () => {
     await setPhotoBackup(false);
 
     await importBackup(new File([JSON.stringify({
-      app: "mibebe", version: 3, account: B, tables: {},
-    })], "account-b.json"));
+      app: "mibebe", version: 3, exportedAt: 1, pin: null, account: B,
+      tables: {
+        profile: [{ id: 1, createdAt: 1, photoBackup: false }], pregnancy: [],
+        journalEntries: [], kickSessions: [], contractionEntries: [], weightEntries: [],
+        checklistState: [], photoEntries: [], cycles: [], cycleSettings: [],
+        carnePhotos: [], clinical: [], sleepEntries: [], favoriteNames: [],
+      },
+    })], "account-b.json"), async () => true);
+    expect((await db().syncState.get("default"))?.accountId).toBe(B);
     session = B;
     bucketDeleteFails = false;
     await syncPhotos();

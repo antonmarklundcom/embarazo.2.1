@@ -82,11 +82,20 @@ async function restoreOnNewPhone(browser: Browser, source: Page, savedPath: stri
     await expect(target.locator(picker)).toBeAttached();
     expect(Object.values(await records(target)).flat()).toHaveLength(0);
     await target.setInputFiles(picker, savedPath);
-    const review = target.getByRole("group", { name: "Confirmar restauración" });
+    const review = target.getByRole("alertdialog", { name: "Confirmar restauración" });
+    const cancel = review.getByRole("button", { name: "Cancelar", exact: true });
+    await expect(cancel).toBeFocused();
+    await expect(review.getByText("Los datos van a quedar sin una cuenta vinculada.", { exact: false })).toBeVisible();
+    await expect(review.getByText("Registros de sueño")).toHaveCount(0);
     await expect(review.getByRole("row").filter({ hasText: "Perfiles" }).getByRole("cell"))
       .toHaveText(["1", "0"]);
     if (!photos) {
-      await review.getByRole("button", { name: "Cancelar", exact: true }).click();
+      await target.keyboard.press("Escape");
+      await expect(review).toHaveCount(0);
+      expect(Object.values(await records(target)).flat()).toHaveLength(0);
+      await target.setInputFiles(picker, savedPath);
+      await expect(cancel).toBeFocused();
+      await cancel.click();
       await expect(review).toHaveCount(0);
       expect(Object.values(await records(target)).flat()).toHaveLength(0);
       await target.setInputFiles(picker, savedPath);

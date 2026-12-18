@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useCalendarClock } from "@/lib/useCalendarClock";
-import { db, notDeleted, type JournalEntry, type Mood } from "@/lib/db";
+import { db, notDeleted, type Mood } from "@/lib/db";
 import {
   getCurrentWeek,
   getCompletedGestation,
@@ -14,8 +14,9 @@ import {
   isPinSet,
   isUnlocked,
   unlock,
-  decryptNote,
 } from "@/lib/crypto";
+import { Notes } from "@/components/resumen/Notes";
+import { defaults, isPicked, toggleNote, type DiaryNote, type Sections } from "@/lib/resumen/selection";
 import { PrivacyLine } from "@/components/PrivacyLine";
 import {
   ControlPrepPanel,
@@ -60,7 +61,21 @@ export default function ResumenPage() {
   const [pinNeeded, setPinNeeded] = useState(false);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
-  const [unlockedNonce, setUnlockedNonce] = useState(0);
+  const [sections, setSections] = useState(defaults);
+  const [pickedNotes, setPickedNotes] = useState<DiaryNote[]>([]);
+
+  function option(key: keyof Sections, label: string) {
+    return (
+      <Choice label={label} checked={sections[key]} onChange={(checked) => {
+        setSections((current) => ({ ...current, [key]: checked }));
+        if (key === "notes" && !checked) {
+          setPickedNotes([]);
+          setPinInput("");
+          setPinError("");
+        }
+      }} />
+    );
+  }
   // "Preparar mi control": what she picked to ask, and her own questions.
   const [picks, setPicks] = useState<ControlPicks>({ picked: [], own: [] });
 
@@ -111,18 +126,21 @@ export default function ResumenPage() {
 
   const recent = useMemo(
     () =>
-      data
+      data && sections.recent
         ? summarizeRecent(
             {
-              weights: data.weights,
-              journal: data.journal,
-              kicks: data.kicks,
-              contractions: data.contractions,
+              weights: sections.recentWeight ? data.weights : [],
+              journal: sections.recentSymptoms
+                ? data.journal.filter((e) => e.mood || e.symptoms.length)
+                    .map((e) => ({ ...e, note: "" }))
+                : [],
+              kicks: sections.recentKicks ? data.kicks : [],
+              contractions: sections.recentContractions ? data.contractions : [],
             },
             generatedAt,
           )
         : null,
-    [data, generatedAt],
+    [data, generatedAt, sections],
   );
 
   const moodCounts = useMemo(() => {
@@ -138,7 +156,6 @@ export default function ResumenPage() {
       setPinNeeded(false);
       setPinInput("");
       setPinError("");
-      setUnlockedNonce((n) => n + 1);
     } else {
       setPinError("PIN incorrecto.");
     }
@@ -167,6 +184,8 @@ export default function ResumenPage() {
       : null;
 
   const notesWithText = journal.filter((e) => e.note);
+  const symptomEntries = journal.filter((e) => e.mood || e.symptoms.length);
+  const needsPin = pinNeeded && notesWithText.some((entry) => entry.noteEncrypted);
 
   return (
     <div className="space-y-5 print:space-y-3">
@@ -193,39 +212,78 @@ export default function ResumenPage() {
         </p>
       </div>
 
-      <ControlPrepPanel
-        week={week}
-        nextAppointment={profile?.nextAppointment}
-        picks={picks}
-        onChange={changePicks}
-      />
+      <div className="no-print space-y-4">
+        <ControlPrepPanel
+          week={week}
+          nextAppointment={profile?.nextAppointment}
+          picks={picks}
+          onChange={changePicks}
+        />
 
-      {/* PIN prompt to include encrypted notes */}
-      {pinNeeded && (
-        <section className="no-print rounded-card border border-sage/30 bg-sage/5 p-4">
-          <p className="text-sm text-ink">
-            Tenés notas cifradas. Ingresá tu PIN para incluirlas en el resumen.
-          </p>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={pinInput}
-            onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ""))}
-            placeholder="PIN"
-            className="mt-2 min-h-[44px] w-full rounded-tile border border-black/10 bg-white px-3 focus:border-petrol focus:outline-none"
-          />
-          <button
-            type="button"
-            onClick={tryUnlock}
-            className="mt-2 min-h-[44px] w-full rounded-tile bg-petrol px-4 py-2.5 text-sm font-medium text-white"
-          >
-            Desbloquear
-          </button>
-          {pinError && <p className="mt-2 text-sm text-terracotta">{pinError}</p>}
-        </section>
-      )}
+        <fieldset className="rounded-card bg-white p-4 shadow-soft">
+          <legend className="text-base font-bold text-ink">Elegí qué incluir</legend>
+          {option("recent", "Observaciones de las últimas 4 semanas")}
+          {sections.recent && (
+            <div className="ml-3 border-l border-sage/30 pl-3">
+              {option("recentWeight", "Peso reciente")}
+              {option("recentSymptoms", "Síntomas y ánimo recientes")}
+              {option("recentKicks", "Pataditas recientes")}
+              {option("recentContractions", "Contracciones recientes")}
+            </div>
+          )}
+          <p className="mt-3 text-sm font-bold text-ink">Datos e historial adicional</p>
+          {option("pregnancy", "Fechas del embarazo y edad gestacional")}
+          {option("location", "Departamento y ciudad")}
+          {option("weight", "Historial completo de peso")}
+          {option("symptoms", "Totales de síntomas y ánimo")}
+          {option("kicks", "Últimos 10 registros de pataditas")}
+          {option("contractions", "Total y última sesión de contracciones")}
+          {option("notes", "Notas del diario")}
+          {sections.notes && (
+            <div className="ml-3 border-l border-sage/30 pl-3">
+              <p className="text-sm text-muted">
+                {notesWithText.length ? "Marcá cada nota que querés mostrar. Revisá el texto en la vista previa." : "No tenés notas."}
+              </p>
+              {needsPin && (
+                <section className="no-print rounded-card border border-sage/30 bg-sage/5 p-4">
+                  <p className="text-sm text-ink">
+                    Ingresá tu PIN para poder elegir las notas cifradas.
+                  </p>
+                  <input
+                    aria-label="PIN del diario"
+                    type="password"
+                    inputMode="numeric"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ""))}
+                    placeholder="PIN"
+                    className="mt-2 min-h-[44px] w-full rounded-tile border border-black/10 bg-white px-3 focus:border-petrol focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={tryUnlock}
+                    className="mt-2 min-h-[44px] w-full rounded-tile bg-petrol px-4 py-2.5 text-sm font-medium text-white"
+                  >
+                    Desbloquear
+                  </button>
+                  {pinError && <p className="mt-2 text-sm text-terracotta">{pinError}</p>}
+                </section>
+              )}
+              {notesWithText.map((entry, index) => (
+                <Choice
+                  key={entry.id}
+                  label={`Nota ${index + 1} · ${fmtDateTime(entry.createdAt)} · Semana ${entry.week}${entry.noteEncrypted ? " · Cifrada" : ""}`}
+                  disabled={Boolean(entry.noteEncrypted && needsPin)}
+                  checked={isPicked(entry, pickedNotes)}
+                  onChange={() => setPickedNotes((current) => toggleNote(entry, current))}
+                />
+              ))}
+            </div>
+          )}
+        </fieldset>
+        <h2 className="text-lg font-black text-ink">Esto es lo que va a ver</h2>
+      </div>
 
-      {/* ===== Printable report ===== */}
+      {/* This single preview is also the print document. */}
       <article className="space-y-5 rounded-card bg-white p-5 shadow-soft print:rounded-none print:p-0 print:shadow-none">
         <header className="border-b border-black/10 pb-3">
           <h2 className="text-lg font-black text-ink">
@@ -240,118 +298,121 @@ export default function ResumenPage() {
           </p>
         </header>
 
-        {/* Datos del embarazo */}
-        <ReportSection title="Datos del embarazo">
-          <Field label="FUM (última regla)" value={lmp ? fmtDate(lmp) : "—"} />
-          <Field
-            label="FPP (fecha probable de parto)"
-            value={pregnancy?.dueDate ? fmtDate(pregnancy.dueDate) : "—"}
-          />
-          <Field
-            label="Edad gestacional"
-            value={
-              week !== undefined
-                ? `Semana ${week} · ${completed} (completas)`
-                : "—"
-            }
-          />
-          <Field
-            label="Departamento"
-            value={
-              profile?.department
-                ? `${departmentName(profile.department)}${profile.city ? ` · ${profile.city}` : ""}`
-                : "—"
-            }
-          />
-        </ReportSection>
-
-        {/* Preparar mi control: her questions first — they are why she is
-            showing this page — then the last four weeks at a glance, before
-            the full history below. */}
         <ControlQuestionsReport picks={picks} />
         {recent && <RecentReport summary={recent} />}
 
-        {/* Peso */}
-        <ReportSection title="Peso registrado">
-          {weights.length === 0 ? (
-            <Empty />
-          ) : (
-            <>
+        {(sections.pregnancy || sections.location) && (
+          <ReportSection title="Datos del embarazo">
+            {sections.pregnancy && <>
+              <Field label="FUM (última regla)" value={lmp ? fmtDate(lmp) : "—"} />
               <Field
-                label="Tendencia"
+                label="FPP (fecha probable de parto)"
+                value={pregnancy?.dueDate ? fmtDate(pregnancy.dueDate) : "—"}
+              />
+              <Field
+                label="Edad gestacional"
                 value={
-                  weightDiff !== null
-                    ? `${firstWeight!.kg} kg → ${lastWeight!.kg} kg (${weightDiff >= 0 ? "+" : ""}${weightDiff} kg)`
-                    : `${lastWeight!.kg} kg`
+                  week !== undefined
+                    ? `Semana ${week} · ${completed} (completas)`
+                    : "—"
                 }
               />
-              <ul className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-sm text-ink">
-                {weights.map((w) => (
-                  <li key={w.id} className="flex justify-between">
-                    <span className="text-muted">{fmtDate(w.date)}</span>
-                    <span>{w.kg} kg</span>
-                  </li>
-                ))}
+            </>}
+            {sections.location && <Field
+              label="Departamento"
+              value={
+                profile?.department
+                  ? `${departmentName(profile.department)}${profile.city ? ` · ${profile.city}` : ""}`
+                  : "—"
+              }
+            />}
+          </ReportSection>
+        )}
+
+        {sections.weight && (
+          <ReportSection title="Peso registrado">
+            {weights.length === 0 ? (
+              <Empty />
+            ) : (
+              <>
+                <Field
+                  label="Tendencia"
+                  value={
+                    weightDiff !== null
+                      ? `${firstWeight!.kg} kg → ${lastWeight!.kg} kg (${weightDiff >= 0 ? "+" : ""}${weightDiff} kg)`
+                      : `${lastWeight!.kg} kg`
+                  }
+                />
+                <ul className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-sm text-ink">
+                  {weights.map((w) => (
+                    <li key={w.id} className="flex justify-between">
+                      <span className="text-muted">{fmtDate(w.date)}</span>
+                      <span>{w.kg} kg</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </ReportSection>
+        )}
+
+        {sections.symptoms && (
+          <ReportSection title="Controles registrados (síntomas y ánimo)">
+            {symptomEntries.length === 0 ? (
+              <Empty />
+            ) : (
+              <>
+                <Field label="Registros en total" value={String(symptomEntries.length)} />
+                {symptomCounts.length > 0 && (
+                  <div className="mt-1">
+                    <p className="text-xs font-medium text-muted">Síntomas más frecuentes</p>
+                    <p className="text-sm text-ink">
+                      {symptomCounts
+                        .map(([s, n]) => `${s} (${n})`)
+                        .join(", ")}
+                    </p>
+                  </div>
+                )}
+                {moodCounts.size > 0 && (
+                  <div className="mt-1">
+                    <p className="text-xs font-medium text-muted">Ánimo</p>
+                    <p className="text-sm text-ink">
+                      {[...moodCounts.entries()]
+                        .map(([m, n]) => `${MOOD_LABELS[m]} (${n})`)
+                        .join(", ")}
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+          </ReportSection>
+        )}
+
+        {sections.kicks && (
+          <ReportSection title="Movimientos fetales (pataditas)">
+            {kicks.length === 0 ? (
+              <Empty />
+            ) : (
+              <ul className="space-y-1 text-sm text-ink">
+                {kicks
+                  .slice()
+                  .reverse()
+                  .slice(0, 10)
+                  .map((k) => (
+                    <li key={k.id} className="flex justify-between">
+                      <span className="text-muted">{fmtDateTime(k.startedAt)}</span>
+                      <span>
+                        {k.count} {k.count === 1 ? "movimiento" : "movimientos"}
+                      </span>
+                    </li>
+                  ))}
               </ul>
-            </>
-          )}
-        </ReportSection>
-
-        {/* Síntomas y ánimo */}
-        <ReportSection title="Controles registrados (síntomas y ánimo)">
-          {journal.length === 0 ? (
-            <Empty />
-          ) : (
-            <>
-              <Field label="Registros en total" value={String(journal.length)} />
-              {symptomCounts.length > 0 && (
-                <div className="mt-1">
-                  <p className="text-xs font-medium text-muted">Síntomas más frecuentes</p>
-                  <p className="text-sm text-ink">
-                    {symptomCounts
-                      .map(([s, n]) => `${s} (${n})`)
-                      .join(", ")}
-                  </p>
-                </div>
-              )}
-              {moodCounts.size > 0 && (
-                <div className="mt-1">
-                  <p className="text-xs font-medium text-muted">Ánimo</p>
-                  <p className="text-sm text-ink">
-                    {[...moodCounts.entries()]
-                      .map(([m, n]) => `${MOOD_LABELS[m]} (${n})`)
-                      .join(", ")}
-                  </p>
-                </div>
-              )}
-            </>
-          )}
-        </ReportSection>
-
-        {/* Movimientos fetales */}
-        <ReportSection title="Movimientos fetales (pataditas)">
-          {kicks.length === 0 ? (
-            <Empty />
-          ) : (
-            <ul className="space-y-1 text-sm text-ink">
-              {kicks
-                .slice()
-                .reverse()
-                .slice(0, 10)
-                .map((k) => (
-                  <li key={k.id} className="flex justify-between">
-                    <span className="text-muted">{fmtDateTime(k.startedAt)}</span>
-                    <span>
-                      {k.count} {k.count === 1 ? "movimiento" : "movimientos"}
-                    </span>
-                  </li>
-                ))}
-            </ul>
-          )}
-        </ReportSection>
+            )}
+          </ReportSection>
+        )}
 
         {/* Contracciones */}
-        {contractions.length > 0 && (
+        {sections.contractions && contractions.length > 0 && (
           <ReportSection title="Contracciones registradas">
             <Field
               label="Sesiones registradas"
@@ -363,16 +424,7 @@ export default function ResumenPage() {
           </ReportSection>
         )}
 
-        {/* Notas */}
-        {notesWithText.length > 0 && (
-          <ReportSection title="Notas">
-            <ul className="space-y-2">
-              {notesWithText.map((e) => (
-                <NoteRow key={`${e.id}-${unlockedNonce}`} entry={e} />
-              ))}
-            </ul>
-          </ReportSection>
-        )}
+        <Notes enabled={sections.notes} entries={notesWithText} picked={pickedNotes} />
 
         <footer className="border-t border-black/10 pt-3 text-[11px] leading-relaxed text-muted">
           Generado por la app — para uso informativo, no reemplaza la evaluación
@@ -414,41 +466,22 @@ function Empty() {
   return <p className="text-sm text-muted">Sin registros.</p>;
 }
 
-function NoteRow({ entry }: { entry: JournalEntry }) {
-  const [text, setText] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      if (!entry.note) return setText("");
-      if (entry.noteEncrypted) {
-        if (!isUnlocked()) return setText(null);
-        try {
-          const plain = await decryptNote(entry.note);
-          if (active) setText(plain);
-        } catch {
-          if (active) setText(null);
-        }
-      } else {
-        setText(entry.note);
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [entry.note, entry.noteEncrypted]);
-
+function Choice({ label, checked, onChange, disabled }: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
   return (
-    <li className="text-sm">
-      <span className="text-xs text-muted">
-        {fmtDate(entry.createdAt)} · Semana {entry.week}
-      </span>
-      <p className="text-ink">
-        {entry.noteEncrypted && text === null
-          ? "🔒 Nota cifrada (ingresá tu PIN para incluirla)."
-          : text}
-      </p>
-    </li>
+    <label className="flex min-h-[44px] items-center gap-3 py-2 text-sm text-ink">
+      <input
+        type="checkbox"
+        className="h-5 w-5 shrink-0 accent-petrol"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      {label}
+    </label>
   );
 }

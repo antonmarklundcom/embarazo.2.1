@@ -123,8 +123,9 @@ test("a different account cannot open the device's existing pregnancy", async ({
   const before = await counts();
   expect(before.every(count => count > 0)).toBe(true);
   await reset.click();
-  await expect(page.getByRole("alert")).toContainText("no llegó a guardarse en la otra cuenta");
-  await expect(page.getByRole("alert")).toContainText("ninguna cuenta en el servidor");
+  const warning = page.getByText("no llegó a guardarse en la otra cuenta");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("ninguna cuenta en el servidor");
   await page.getByRole("button", { name: "Cancelar" }).click();
   expect(await counts()).toEqual(before);
   await reset.click();

@@ -253,7 +253,7 @@ function ResetPhone({ onConfirm }: { onConfirm: () => void }) {
   );
   return (
     <div className="mt-3 rounded-tile border border-line p-3 text-sm">
-      <p role="alert" className="text-ink">{resetTelefono.warning}</p>
+      <p className="text-sm font-extrabold text-ink">{resetTelefono.warning}</p>
       <div className="mt-2 flex flex-wrap gap-x-4">
         <button type="button" className="min-h-11 font-bold text-petrol" onClick={() => setConfirming(false)}>{resetTelefono.cancel}</button>
         <button type="button" className="min-h-11 font-bold text-terracotta underline" onClick={onConfirm}>{resetTelefono.confirm}</button>

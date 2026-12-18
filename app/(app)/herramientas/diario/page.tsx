@@ -4,8 +4,9 @@ import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 
 import { db, notDeleted, softDelete, type JournalEntry } from "@/lib/db";
+import { useJournalNote } from "@/lib/journal/useJournalNote";
 import { useProfile } from "@/lib/useProfile";
-import { decryptNote, encryptNote, isPinSet, isUnlocked, unlock } from "@/lib/crypto";
+import { encryptNote, isPinSet, isUnlocked, unlock } from "@/lib/crypto";
 import { SyncConflicts } from "@/components/SyncConflicts";
 
 // BUILD-PLAN D2 — the diary (feature map #21).
@@ -173,31 +174,7 @@ export default function DiarioPage() {
 }
 
 function DiaryEntry({ entry }: { entry: JournalEntry }) {
-  const [text, setText] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      if (!entry.noteEncrypted) {
-        setText(entry.note);
-        return;
-      }
-      if (!isUnlocked()) {
-        setText(null);
-        return;
-      }
-      try {
-        const plain = await decryptNote(entry.note);
-        if (active) setText(plain);
-      } catch {
-        if (active) setText(null);
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [entry.note, entry.noteEncrypted]);
+  const text = useJournalNote(entry);
 
   return (
     <article className="rounded-card border border-line bg-white p-4">

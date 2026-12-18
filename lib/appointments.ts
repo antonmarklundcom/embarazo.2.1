@@ -1,7 +1,7 @@
 // BUILD-PLAN K8 — the prenatal control as a shared object
 // (docs/archive/FABLE-PLAN-2026-08.md §3).
 //
-// Two things live here, both pure:
+// Local appointment handling, reminder scheduling and wording are pure here.
 //
 //   1. **A control can now have a time.** It was date-only, which was fine
 //      while only the mamá read it and useless the moment somebody else has to
@@ -30,6 +30,34 @@
 export function hasTimeOfDay(ts: number): boolean {
   const date = new Date(ts);
   return date.getHours() !== 0 || date.getMinutes() !== 0;
+}
+
+export const REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
+export const CONTROL_DAY_BEFORE_HOUR = 18;
+export const CONTROL_MORNING_HOUR = 8;
+const MINUTE_MS = 60_000;
+
+/** Replacement schedule for one control. Midnight represents the entire local day. */
+export function appointmentReminderTimes(
+  appointmentAt: number | null | undefined,
+  now: number,
+): number[] {
+  if (typeof appointmentAt !== "number" || !Number.isFinite(new Date(appointmentAt).getTime())) {
+    return [];
+  }
+
+  if (!hasTimeOfDay(appointmentAt)) {
+    const day = new Date(appointmentAt);
+    const morning = day.setHours(CONTROL_MORNING_HOUR, 0, 0, 0);
+    day.setDate(day.getDate() - 1);
+    const evening = day.setHours(CONTROL_DAY_BEFORE_HOUR, 0, 0, 0);
+    return [evening, morning].filter((time) => time > now);
+  }
+
+  // First whole minute strictly beyond the five-minute buffer.
+  const earliest = (Math.floor(now / MINUTE_MS) + 6) * MINUTE_MS;
+  const fireAt = Math.max(appointmentAt - REMINDER_LEAD_MS, earliest);
+  return fireAt < appointmentAt ? [fireAt] : [];
 }
 
 /** `<input type="date">` value for a timestamp, in local time. */
@@ -146,7 +174,7 @@ export function ownReminderSentence(
   appointmentAt: number | null,
   now: number,
 ): ReminderSentence | null {
-  if (appointmentAt === null) return null;
+  if (appointmentAt === null || (hasTimeOfDay(appointmentAt) && appointmentAt <= now)) return null;
   const days = daysUntil(appointmentAt, now);
   if (days < 0 || days > 1) return null;
 
@@ -170,7 +198,7 @@ export function companionReminderSentence(
   appointmentAt: number | null,
   now: number,
 ): ReminderSentence | null {
-  if (appointmentAt === null) return null;
+  if (appointmentAt === null || (hasTimeOfDay(appointmentAt) && appointmentAt <= now)) return null;
   const days = daysUntil(appointmentAt, now);
   if (days < 0 || days > 1) return null;
 

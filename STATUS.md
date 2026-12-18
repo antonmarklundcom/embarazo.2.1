@@ -20,6 +20,9 @@ All merged to `main` and deployed on 26 November 2026 unless a line says otherwi
 ## Running now
 Nothing.
 
+## Review, 17 December 2026 (not built)
+Full review and build plan by Claude Fable 5.2 with two blind Astra 6.3 reviews: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). No code changed. Astra advises no promotion and no Play submission until the plan's wave 0 is merged (privacy after sign-out, backup and restore, journal recovery, the control report, pause, reminders). The plan's section 6 has 10 questions for Anton.
+
 ## Needs Anton
 For a soft launch on the web:
 1. One real-phone test: sign in on a cheap Android, open Hoy, a week and pataditas, switch to airplane mode, open them again. Also: Ajustes → Avisos → test notification with the app closed. The Play short description says "Funciona sin internet"; it must be true before the listing is pasted.

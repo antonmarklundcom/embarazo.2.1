@@ -14,10 +14,8 @@ import { localDay } from "./streak";
 // counts days rather than taps. The journal is something she reads back; it
 // should say what she meant, not what she pressed.
 //
-// It also deliberately writes onto an entry that already has symptoms or a
-// note on it, rather than beside it. If she logged headaches this morning on
-// /herramientas/sintomas and taps a face on the home screen tonight, she has
-// told us how *this day* went — she has not started a second day.
+// Reuse a mood or symptom log. Adding a mood to a standalone note would
+// remove it from Diario, including when the note is encrypted.
 
 export interface MoodWriteResult {
   ok: boolean;
@@ -40,7 +38,10 @@ export async function recordMoodToday(
   try {
     const today = localDay(now);
     const rows = notDeleted(await db().journalEntries.toArray());
-    const existing = rows.find((row) => localDay(row.createdAt) === today);
+    const todaysRows = rows.filter((row) => localDay(row.createdAt) === today);
+    const existing =
+      todaysRows.find((row) => row.mood !== undefined) ??
+      todaysRows.find((row) => row.symptoms.length > 0);
 
     if (existing?.id) {
       const replaced = existing.mood !== undefined;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  appointmentReminderTimes,
   combineDateTime,
   companionReminderSentence,
   daysUntil,
@@ -22,6 +23,35 @@ const at = (
   h = 0,
   min = 0,
 ): number => new Date(y, m - 1, d, h, min).getTime();
+
+describe("appointmentReminderTimes", () => {
+  const day = (d: number, h = 0, m = 0) => at(2026, 8, d, h, m);
+  it.each([
+    ["date only", day(22), day(20), [day(21, 18), day(22, 8)]],
+    ["tomorrow entered late today", day(22), day(21, 21), [day(22, 8)]],
+    ["today before the morning slot", day(21), day(21, 7), [day(21, 8)]],
+    ["morning slot already passed", day(21), day(21, 9), []],
+    ["timed", day(23, 11, 30), day(21), [day(22, 11, 30)]],
+    ["later today", day(21, 17), day(21, 15) + 30000, [day(21, 15, 6)]],
+    ["timed tomorrow entered late", day(22, 9), day(21, 22), [day(21, 22, 6)]],
+    ["lead exactly five minutes away", day(22, 9, 5), day(21, 9), [day(21, 9, 6)]],
+    ["too close", day(21, 9, 5), day(21, 9), []],
+    ["cleared", undefined, day(21), []],
+    ["past date", day(20), day(21), []],
+    ["past time today", day(21, 8), day(21, 9), []],
+    ["invalid", NaN, day(21), []],
+  ] as const)("%s", (_, appointment, now, expected) => {
+    expect(appointmentReminderTimes(appointment, now)).toEqual(expected);
+  });
+
+  it("replaces both slots when moved", () => {
+    const now = day(20);
+    expect([day(22), day(24)].map((value) => appointmentReminderTimes(value, now))).toEqual([
+      [day(21, 18), day(22, 8)],
+      [day(23, 18), day(24, 8)],
+    ]);
+  });
+});
 
 describe("date-only is local midnight", () => {
   it("reports a midnight appointment as having no time", () => {
@@ -151,6 +181,7 @@ describe("the two reminder sentences", () => {
     // something.
     for (const fn of [ownReminderSentence, companionReminderSentence]) {
       expect(fn(null, now)).toBeNull();
+      expect(fn(at(2026, 8, 21, 11), now)).toBeNull();
       expect(fn(at(2026, 8, 20), now)).toBeNull();
       expect(fn(at(2026, 9, 1), now)).toBeNull();
     }

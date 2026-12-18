@@ -31,3 +31,26 @@ test("she picks questions for her week, adds her own, and both reach the printed
     page.getByRole("region", { name: "Preparar mi control" }).getByLabel(/ecografía morfológica/),
   ).toBeChecked();
 });
+
+test("a diary note appears on the sheet only while individually selected", async ({ page }) => {
+  await completeOnboarding(page, { daysAgo: 150 });
+  await page.goto("/herramientas/diario");
+  const sentence = "Hoy escribí sobre los lapachos violetas del patio.";
+  await page.getByPlaceholder("Hoy sentí…").fill(sentence);
+  await page.getByRole("button", { name: "Guardar", exact: true }).click();
+  await expect(page.getByText("Guardado.", { exact: true })).toBeVisible();
+
+  await page.goto("/herramientas/resumen");
+  const sheet = page.locator("article");
+  await expect(sheet).toBeVisible();
+  await expect(sheet).not.toContainText(sentence);
+
+  await page.getByRole("checkbox", { name: "Notas que escribiste" }).check();
+  const note = page.getByRole("checkbox", { name: /^Nota 1 ·/ });
+  await expect(note).toBeVisible();
+  await expect(sheet).not.toContainText(sentence);
+  await note.check();
+  await expect(sheet).toContainText(sentence);
+  await note.uncheck();
+  await expect(sheet).not.toContainText(sentence);
+});

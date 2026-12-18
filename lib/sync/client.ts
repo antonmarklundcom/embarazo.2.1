@@ -9,11 +9,16 @@
 
 import { db, syncBookkeeping, type ConflictRow, type SyncStateRow } from "@/lib/db";
 import {
+  expiredDeletion,
+  localBodyOf,
   mergeIncoming,
+  minimalTombstone,
   toPayload,
+  WITHHELD_NOTE,
   type LocalRow,
   type SyncEnvelope,
 } from "./merge";
+import { discardSupersededConflicts, laterDeletion, pruneRecoveryData } from "./pruning";
 import {
   MAX_PUSH_RECORDS,
   pullSince,
@@ -114,6 +119,7 @@ async function writeSyncState(
     const current = await instance.syncState.get("default");
     if (current?.accountId !== expectedAccountId) throw new LocalAccountChanged();
     await instance.syncState.put({
+      ...current,
       key: "default",
       lastPulledAt: patch.lastPulledAt ?? current?.lastPulledAt ?? 0,
       lastSyncAt: patch.lastSyncAt ?? current?.lastSyncAt,
@@ -146,11 +152,13 @@ async function claimAccountLink(accountId: string, observedOwner: string | undef
 // Push
 // ---------------------------------------------------------------------------
 
-async function collectDirty(accountId: string): Promise<{store:SyncedStore; row:LocalRow}[]> {
+type DirtyRecord = { store: SyncedStore; row: LocalRow };
+
+async function collectDirty(accountId: string): Promise<DirtyRecord[]> {
   const instance = db();
   return instance.transaction("r", [...SYNCED_STORES, "syncState"], async () => {
     await assertLocalAccountOwner(instance, accountId);
-    const out: {store:SyncedStore; row:LocalRow}[] = [];
+    const out: DirtyRecord[] = [];
     for (const store of SYNCED_STORES) {
       const rows = await instance.table(store).where("dirty").equals(1).toArray() as LocalRow[];
       for (const row of rows) out.push({store,row});
@@ -196,12 +204,20 @@ async function markClean(
       | undefined;
     if (!row || row.id === undefined) return;
     if (row.updatedAt !== pushedUpdatedAt) return;
-    await table.update(row.id, { dirty: 0 });
+    await table.update(row.id, { dirty: 0, ...(row.pinConversion ? { pinConversion: undefined } : {}) });
   });
 }
 
-async function push(accountId: string, signal: AbortSignal): Promise<number> {
-  const dirty = await collectDirty(accountId);
+type StaleNote = { recordId: string; updatedAt: number };
+
+function pendingConversion(row: LocalRow) {
+  // A subsequent user edit or delete has its own stamp and follows ordinary LWW.
+  const stamp = row.pinConversion;
+  if (!stamp || row.deletedAt || row.dirty !== 1) return;
+  if (row.updatedAt === Math.max(stamp.at, stamp.previousUpdatedAt + 1)) return stamp;
+}
+
+async function push(accountId: string, signal: AbortSignal, staleNotes: StaleNote[], dirty: DirtyRecord[]): Promise<number> {
   if (dirty.length === 0) return 0;
 
   let pushed = 0;
@@ -228,13 +244,16 @@ async function push(accountId: string, signal: AbortSignal): Promise<number> {
 
     for (const result of body.results) {
       signal.throwIfAborted();
-      // `stale` clears the flag too: the server holds something newer, the
-      // pull below brings it, and re-pushing a loser forever is how a sync
-      // engine burns a phone's battery.
       if (result.outcome === "rejected") continue;
       const updatedAt = sent.get(`${result.store} ${result.recordId}`);
       if (updatedAt === undefined) continue;
-      await markClean(result.store as SyncedStore, result.recordId, updatedAt, accountId);
+      // A stale journal edit never reached the server. Keep it dirty until
+      // pull can distinguish it from a clean note removed on another phone.
+      if (result.outcome === "stale" && result.store === "journalEntries") {
+        staleNotes.push({ recordId: result.recordId, updatedAt });
+      } else {
+        await markClean(result.store as SyncedStore, result.recordId, updatedAt, accountId);
+      }
       pushed += 1;
     }
   }
@@ -285,6 +304,7 @@ async function observeEpoch(epoch: number | undefined, accountId: string): Promi
 async function applyIncoming(
   incoming: SyncEnvelope,
   accountId: string,
+  recoveryTime: number,
 ): Promise<{ applied: boolean; conflict: boolean }> {
   const store = incoming.store;
 
@@ -300,25 +320,44 @@ async function applyIncoming(
       | LocalRow
       | undefined;
 
-    const merged = mergeIncoming(store, incoming, local);
+    const conversion = store === "journalEntries" && local && pendingConversion(local);
+    // PIN removal is not an edit. A delete that beat the original note
+    // must still win, and only a genuine unsent edit merits a conflict.
+    const compared = conversion && local
+      ? { ...local, updatedAt: conversion.previousUpdatedAt, dirty: conversion.wasDirty ? 1 : 0 }
+      : local;
+    const merged = mergeIncoming(store, incoming, compared);
     if (!merged.apply || !merged.row) {
       return { applied: false, conflict: false };
     }
 
     if (merged.conflict) {
-      const conflict: ConflictRow = {
+      const conflict: ConflictRow & { remoteDeleted?: boolean } = {
         store: merged.conflict.store,
         recordId: merged.conflict.recordId,
         detectedAt: Date.now(),
         localUpdatedAt: merged.conflict.localUpdatedAt,
         remoteUpdatedAt: merged.conflict.remoteUpdatedAt,
         localPayload: merged.conflict.localPayload,
+        ...(incoming.deletedAt ? { remoteDeleted: true } : {}),
         resolved: 0,
       };
       await db().conflicts.add(conflict);
     }
 
-    await table.put(merged.row as never);
+    // A withheld update or a support restore supplies no replacement text.
+    // Keep the new metadata AND queue the surviving text for this pull's push.
+    if (conversion && !incoming.deletedAt &&
+        (incoming.payload === null || incoming.payload[WITHHELD_NOTE] === true)) {
+      merged.row.updatedAt = Math.max(conversion.at, incoming.updatedAt + 1);
+      merged.row.dirty = 1;
+      merged.row.pinConversion = { ...conversion, previousUpdatedAt: incoming.updatedAt };
+    }
+    // A long-offline phone may first see this delete after the daily sweep.
+    const discarded = store === "journalEntries" && await discardSupersededConflicts(merged.row);
+    const row = discarded || expiredDeletion(merged.row, recoveryTime)
+      ? minimalTombstone(store, merged.row) : merged.row;
+    await table.put(row as never);
 
     return { applied: true, conflict: merged.conflict !== null };
   });
@@ -371,6 +410,10 @@ async function pull(accountId: string, signal: AbortSignal): Promise<{ pulled: n
       continue;
     }
 
+    // The server's wall clock advances even if the account has no new rows.
+    // It bounds retention only. Never advance the pull cursor from serverTime.
+    const recoveryTime = Math.min(Date.now(), body.serverTime ?? (stored || Date.now()));
+    if (!cursor && body.serverTime) await pruneRecoveryData(recoveryTime, accountId).catch(() => {});
     for (const record of body.records) {
       signal.throwIfAborted();
       highWater = Math.max(highWater, record.serverUpdatedAt);
@@ -380,7 +423,7 @@ async function pull(accountId: string, signal: AbortSignal): Promise<{ pulled: n
         updatedAt: record.updatedAt,
         deletedAt: record.deletedAt ?? null,
         payload: record.payload ?? null,
-      }, accountId);
+      }, accountId, recoveryTime);
       if (result.applied) pulled += 1;
       if (result.conflict) conflicts += 1;
     }
@@ -552,6 +595,7 @@ async function performSync(): Promise<SyncSummary> {
   let accountId: string | undefined;
   let observedOwner: string | undefined;
   try {
+    await pruneRecoveryData().catch(() => {});
     observedOwner = (await readSyncState())?.accountId;
     accountId = await fetchAccountId(operation.signal);
     const decision = await claimAccountLink(accountId, observedOwner);
@@ -573,8 +617,16 @@ async function performSync(): Promise<SyncSummary> {
     // then report the push failure.
     let pushed = 0;
     let pushError: unknown = null;
+    const staleNotes: StaleNote[] = [];
+    const conversions = new Map<string, number>();
     try {
-      pushed = await push(accountId, operation.signal);
+      const ordinary = (await collectDirty(accountId)).filter(({ store, row }) => {
+        const conversion = store === "journalEntries" && pendingConversion(row);
+        if (!conversion) return true;
+        conversions.set(row.uid, conversion.at);
+        return false;
+      });
+      pushed = await push(accountId, operation.signal, staleNotes, ordinary);
     } catch (err) {
       if (err instanceof LocalAccountChanged || operation.signal.aborted || (err instanceof SyncHttpError && (err.status === 401 || err.status === 404 || err.status === 409))) {
         throw err;
@@ -582,6 +634,19 @@ async function performSync(): Promise<SyncSummary> {
       pushError = err;
     }
     const { pulled, conflicts } = await pull(accountId, operation.signal);
+    for (const note of staleNotes) {
+      await markClean("journalEntries", note.recordId, note.updatedAt, accountId);
+    }
+    // Never send the pre-pull snapshot. Recheck ownership and only send
+    // unchanged conversions covered by this complete, successful pull.
+    if (conversions.size) {
+      const surviving = (await collectDirty(accountId)).filter(({ store, row }) => {
+        const conversion = store === "journalEntries" && pendingConversion(row);
+        return conversion && conversions.get(row.uid) === conversion.at;
+      });
+      pushed += await push(accountId, operation.signal, [], surviving);
+    }
+    // A failed ordinary batch must not starve conversions after a successful pull.
     if (pushError) throw pushError;
 
     if (decision === "adopt") {
@@ -698,6 +763,8 @@ export function startSync(): () => void {
   if (typeof window === "undefined") return () => {};
   if (started) return () => {};
   started = true;
+  // Local retention also applies to offline and signed-out phones.
+  void pruneRecoveryData().catch(() => {});
 
   const onOnline = () => void syncWhenSignedIn(true);
   // Focus is only a sign-in signal: with a confirmed session it does nothing.
@@ -742,12 +809,35 @@ export function startSync(): () => void {
 // ---------------------------------------------------------------------------
 
 export async function unresolvedConflicts(): Promise<ConflictRow[]> {
-  return db().conflicts.where("resolved").equals(0).toArray();
+  const instance = db();
+  const journal = instance.table<LocalRow, number>("journalEntries");
+  return instance.transaction("r", journal, instance.conflicts, async () => {
+    const pending = await instance.conflicts.where("resolved").equals(0).toArray();
+    if (!pending.length) return [];
+    const rows = await journal.where("uid").anyOf(pending.map((item) => item.recordId)).toArray();
+    const current = new Map(rows.map((row) => [row.uid, row]));
+    return pending.filter((item) => !laterDeletion(item, current.get(item.recordId)));
+  });
 }
 
-/** Dismiss a conflict, keeping the version that won. */
+/** Discard both copies atomically. Support must not revive the discarded text. */
 export async function discardConflict(id: number): Promise<void> {
-  await db().conflicts.update(id, { resolved: 1 });
+  await syncBookkeeping(["journalEntries", "conflicts"], async () => {
+    const conflict = await db().conflicts.get(id);
+    if (!conflict || conflict.resolved !== 0 || conflict.store !== "journalEntries") return;
+    const journal = db().table<LocalRow, number>("journalEntries");
+    const current = await journal.where("uid").equals(conflict.recordId).first();
+    if (current?.deletedAt) await journal.put(minimalTombstone("journalEntries", current));
+    await db().conflicts.update(id, { resolved: 1, localPayload: null });
+  });
+}
+
+/** Older devices saved a withheld marker or null. Only explicit dismissal is safe there. */
+export function canRestoreConflict(conflict: ConflictRow): conflict is ConflictRow & {
+  localPayload: { note: string };
+} {
+  return conflict.store === "journalEntries" && conflict.resolved === 0 &&
+    typeof conflict.localPayload?.note === "string" && conflict.localPayload.note.length > 0;
 }
 
 /**
@@ -757,18 +847,37 @@ export async function discardConflict(id: number): Promise<void> {
  * restore itself wins the next comparison and propagates to the other device.
  */
 export async function restoreConflict(id: number): Promise<void> {
-  const conflict = await db().conflicts.get(id);
-  if (!conflict || !conflict.localPayload) return;
-
-  const table = db().table(conflict.store);
-  const row = (await table.where("uid").equals(conflict.recordId).first()) as
-    | LocalRow
-    | undefined;
-  if (row?.id !== undefined) {
-    await table.update(row.id, { ...conflict.localPayload });
-  }
-  await db().conflicts.update(id, { resolved: 1 });
-  scheduleSync(0);
+  const instance = db();
+  const journal = instance.table<LocalRow, number>("journalEntries");
+  const restored = await instance.transaction("rw", journal, instance.conflicts, async () => {
+    const conflict = await instance.conflicts.get(id);
+    if (!conflict || conflict.resolved !== 0 || conflict.store !== "journalEntries") return false;
+    const current = await journal.where("uid").equals(conflict.recordId).first();
+    // The banner may have been open in another tab when the deletion arrived.
+    // Equality is the deletion that caused the conflict and remains recoverable.
+    if (laterDeletion(conflict, current)) {
+      await discardConflict(id);
+      return false;
+    }
+    if (!canRestoreConflict(conflict)) return false;
+    // A remote clock may be ahead, and the winner may have changed again
+    // since the banner appeared. An exact tie would lose on the server.
+    const updatedAt = Math.max(Date.now(), conflict.remoteUpdatedAt + 1, (current?.updatedAt ?? 0) + 1);
+    // Replace the entire body so fields belonging only to the winner (e.g.
+    // noteEncrypted) cannot leak into the restored version. Without an id
+    // Dexie allocates a new primary key while preserving the cross-device uid.
+    await journal.put({
+      ...localBodyOf(conflict.localPayload),
+      id: current?.id,
+      uid: conflict.recordId,
+      updatedAt,
+      deletedAt: null,
+      dirty: 1,
+    });
+    await instance.conflicts.update(id, { resolved: 1 });
+    return true;
+  });
+  if (restored) scheduleSync(0);
 }
 
 /** Test seam: forget that the server said "not for you". */

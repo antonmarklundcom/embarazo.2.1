@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { db } from "@/lib/db";
+import { db, notDeleted, wipeAllData } from "@/lib/db";
+import { encryptNote, setPin } from "@/lib/crypto";
+import { removePinSafely } from "@/lib/journal/pinRemoval";
 import { resetSyncAvailability, syncNow } from "@/lib/sync/client";
 import { exportCompleteness } from "@/lib/sync/status";
 import { pullRecords, pushRecords, type StoredRecord, type SyncBackend } from "@/lib/server/sync";
@@ -78,6 +80,146 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("PIN removal across phones", () => {
+  async function convertOnA() {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    });
+    const pin = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, "0");
+    await setPin(pin);
+    const at = Date.now() - 100_000;
+    for (const uid of ["gone", "live"]) {
+      await db().journalEntries.add({
+        uid, updatedAt: at, week: 10, symptoms: [], createdAt: at,
+        note: await encryptNote(uid), noteEncrypted: true,
+      });
+    }
+    expect((await syncNow()).outcome).toBe("ok");
+    // B deletes one note while A is offline. The server has never seen its text.
+    await pushRecords(backend, USER, [{
+      store: "journalEntries", recordId: "gone", updatedAt: at + 1000, deletedAt: at + 1000, payload: null,
+    }], Date.now());
+    expect(await removePinSafely(pin)).toEqual({ ok: true, decrypted: 2 });
+    const posted: { recordId: string; payload: Record<string, unknown> | null }[] = [];
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") posted.push(...JSON.parse(String(init.body)).records);
+      return server(url, init);
+    });
+    return { at, posted };
+  }
+
+  it("ordinary push failure still sends conversions", async () => {
+    const { posted } = await convertOnA();
+    const weight = await db().weightEntries.add({ date: 1, kg: 60 });
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const { records } = JSON.parse(String(init.body));
+        if (records.some((row: { store: string }) => row.store === "weightEntries")) {
+          return new Response(null, { status: 503 });
+        }
+      }
+      return server(url, init);
+    });
+    expect((await syncNow()).outcome).toBe("error");
+    expect((await db().syncState.get("default"))?.lastError).toContain("503");
+    expect((await db().weightEntries.get(weight))?.dirty).toBe(1);
+    expect(posted.map((row) => row.recordId)).toEqual(["live"]);
+    expect(backend.rows.get(`${USER}|journalEntries|live`)?.payload?.note).toBe("live");
+    expect((await db().journalEntries.get({ uid: "live" }))?.dirty).toBe(0);
+    expect((await syncNow()).outcome).toBe("error");
+    expect(posted).toHaveLength(1);
+  });
+
+  it("newer remote text keeps the converted plaintext as a conflict", async () => {
+    const { posted, at } = await convertOnA();
+    const remoteAt = at + 2000;
+    expect(remoteAt).toBeLessThan((await db().journalEntries.get({ uid: "live" }))!.updatedAt!);
+    await pushRecords(backend, USER, [{
+      store: "journalEntries", recordId: "live", updatedAt: remoteAt, deletedAt: null,
+      payload: { week: 11, symptoms: [], createdAt: at, note: "other phone" },
+    }], Date.now());
+    expect(await syncNow()).toMatchObject({ outcome: "ok", conflicts: 1 });
+    expect(posted).toHaveLength(0);
+    expect(backend.rows.get(`${USER}|journalEntries|live`)?.payload?.note).toBe("other phone");
+    expect(await db().journalEntries.get({ uid: "live" })).toMatchObject({ note: "other phone", dirty: 0 });
+    const [conflict] = await db().conflicts.toArray();
+    expect(conflict).toMatchObject({ recordId: "live", resolved: 0, localUpdatedAt: at, remoteUpdatedAt: remoteAt });
+    expect(conflict?.localPayload).toEqual({
+      week: 10, symptoms: [], createdAt: at, note: "live", noteEncrypted: false,
+    });
+  });
+
+  it("a user edit after conversion follows ordinary last-write-wins", async () => {
+    const { posted } = await convertOnA();
+    // B deleted this entry, then A edited it herself after removing the PIN.
+    const row = await db().journalEntries.get({ uid: "gone" });
+    const editedAt = row!.updatedAt! + 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(editedAt);
+    try {
+      await db().journalEntries.update(row!.id!, { note: "edited on A" });
+      expect((await syncNow()).outcome).toBe("ok");
+      expect(posted.map((item) => item.recordId)).toEqual(["gone", "live"]);
+      expect(backend.rows.get(`${USER}|journalEntries|gone`)).toMatchObject({
+        updatedAt: editedAt, deletedAt: null, payload: { note: "edited on A" },
+      });
+      expect(await db().conflicts.count()).toBe(0);
+      expect(await db().journalEntries.get(row!.id!)).not.toHaveProperty("pinConversion");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("PIN removal respects B's deletion", async () => {
+    const { posted, at } = await convertOnA();
+    expect((await syncNow()).outcome).toBe("ok");
+    expect.soft(posted.some((row) => row.recordId === "gone" && row.payload !== null)).toBe(false);
+    expect.soft(backend.rows.get(`${USER}|journalEntries|gone`)?.deletedAt).toBe(at + 1000);
+    expect.soft(notDeleted(await db().journalEntries.toArray()).map((row) => row.uid)).toEqual(["live"]);
+    expect(await db().conflicts.count()).toBe(0);
+    expect(posted.find((row) => row.recordId === "live")?.payload).toEqual({
+      week: 10, symptoms: [], createdAt: at, note: "live", noteEncrypted: false,
+    });
+    // Read the same account into a separate, empty IndexedDB on B.
+    await wipeAllData();
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(notDeleted(await db().journalEntries.toArray()).map((row) => row.note)).toEqual(["live"]);
+  });
+
+  it("failed pull leaves PIN conversions private until retry", async () => {
+    const { posted } = await convertOnA();
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST" && !new URL(url, "http://app.test").searchParams.has("limit")) {
+        return new Response(null, { status: 503 });
+      }
+      return server(url, init);
+    });
+    expect((await syncNow()).outcome).toBe("error");
+    expect(posted).toHaveLength(0);
+    expect(await db().journalEntries.where("dirty").equals(1).count()).toBe(2);
+    vi.stubGlobal("fetch", server);
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(posted.map((row) => row.recordId)).toEqual(["live"]);
+  });
+
+  it("a newer withheld update still receives the surviving text", async () => {
+    const { posted, at } = await convertOnA();
+    await pushRecords(backend, USER, [{
+      store: "journalEntries", recordId: "live", updatedAt: at + 2000, deletedAt: null,
+      payload: { week: 11, symptoms: [], createdAt: at, noteEncrypted: true, noteWithheld: true },
+    }], Date.now());
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(posted.find((row) => row.recordId === "live")?.payload).toEqual({
+      week: 11, symptoms: [], createdAt: at, note: "live", noteEncrypted: false,
+    });
+  });
 });
 
 /** What another phone does: push its own edit with its own timestamp. */

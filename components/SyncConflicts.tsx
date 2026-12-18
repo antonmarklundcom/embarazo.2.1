@@ -2,8 +2,7 @@
 
 import { useLiveQuery } from "dexie-react-hooks";
 
-import { db } from "@/lib/db";
-import { discardConflict, restoreConflict } from "@/lib/sync/client";
+import { canRestoreConflict, discardConflict, restoreConflict, unresolvedConflicts } from "@/lib/sync/client";
 
 // BUILD-PLAN A3. "Journal-note conflicts are kept as a `conflicts` row and
 // surfaced, never silently dropped" — this is the surfacing half. Without a
@@ -22,55 +21,64 @@ function formatDate(ms: number): string {
 }
 
 export function SyncConflicts() {
-  const conflicts = useLiveQuery(
-    () => db().conflicts.where("resolved").equals(0).toArray(),
-    [],
-  );
+  const conflicts = useLiveQuery(unresolvedConflicts, []);
 
   if (!conflicts || conflicts.length === 0) return null;
 
   return (
     <section className="rounded-card border border-terracotta/30 bg-white p-4 shadow-soft">
       <h2 className="text-sm font-extrabold text-ink">
-        Una nota tuya fue reemplazada
+        Una nota tuya cambió en otro teléfono
       </h2>
-      <p className="mt-1 text-xs text-muted">
-        Se guardó una versión más nueva desde otro dispositivo. Guardamos lo que
-        habías escrito acá para que decidas vos.
-      </p>
+      {conflicts.some(canRestoreConflict) && (
+        <p className="mt-1 text-xs text-muted">
+          Guardamos lo que habías escrito acá para que elijas.
+        </p>
+      )}
 
       <ul className="mt-3 space-y-3">
         {conflicts.map((conflict) => {
-          const note =
-            typeof conflict.localPayload?.note === "string"
-              ? conflict.localPayload.note
-              : "";
+          const available = canRestoreConflict(conflict);
           return (
             <li
               key={conflict.id}
               className="rounded-tile border border-black/10 bg-cream p-3"
             >
+              {available && "remoteDeleted" in conflict && conflict.remoteDeleted === true && (
+                <p className="mb-2 text-xs text-muted">
+                  En el otro teléfono esta nota se borró. Si recuperás la tuya, vuelve a aparecer en todos tus teléfonos.
+                </p>
+              )}
               <p className="text-[11px] text-muted">
                 Tu versión del {formatDate(conflict.localUpdatedAt)}
               </p>
               <p className="mt-1 whitespace-pre-wrap text-sm text-ink">
-                {note || "(sin texto)"}
+                {!available
+                  ? "Esta copia anterior no guardó el texto. No se puede recuperar desde acá."
+                  : conflict.localPayload.noteEncrypted
+                    ? "Nota protegida. Para leerla vas a necesitar el PIN con el que la guardaste."
+                    : conflict.localPayload.note}
               </p>
-              <div className="mt-3 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void restoreConflict(conflict.id!)}
-                  className="min-h-[44px] flex-1 rounded-tile bg-petrol px-3 text-sm font-extrabold text-white"
-                >
-                  Recuperar la mía
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void discardConflict(conflict.id!)}
-                  className="min-h-[44px] flex-1 rounded-tile border border-black/10 px-3 text-sm font-extrabold text-ink"
-                >
-                  Dejar la nueva
-                </button>
+              <div className="mt-3 flex items-start gap-2">
+                {available && (
+                  <button
+                    type="button"
+                    onClick={() => void restoreConflict(conflict.id!)}
+                    className="min-h-[44px] flex-1 rounded-tile bg-petrol px-3 text-sm font-extrabold text-white"
+                  >
+                    Recuperar la mía
+                  </button>
+                )}
+                <div className="flex-1 text-center">
+                  <button
+                    type="button"
+                    onClick={() => void discardConflict(conflict.id!)}
+                    className="min-h-[44px] w-full rounded-tile border border-black/10 px-3 text-sm font-extrabold text-ink"
+                  >
+                    {available ? "Quedarme con la otra versión" : "Cerrar aviso"}
+                  </button>
+                  {available && <p className="mt-1 text-xs text-muted">Tu versión se descarta.</p>}
+                </div>
               </div>
             </li>
           );

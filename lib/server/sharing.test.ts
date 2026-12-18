@@ -8,6 +8,7 @@ import {
   assignTask,
   createInvite,
   ensurePregnancyForOwner,
+  isTrackingPausedFor,
   liveMembership,
   markCheersSeen,
   membersOf,
@@ -33,7 +34,13 @@ import {
   StoredSnapshot,
   StoredTask,
 } from "./sharingBackend";
-import { buildSnapshot, type MemberRole } from "@/lib/sharing/fields";
+import {
+  PAUSED_SNAPSHOT_FIELDS,
+  PAUSED_WEEK_SENTINEL,
+  buildSnapshot,
+  pausedSnapshot,
+  type MemberRole,
+} from "@/lib/sharing/fields";
 import { SHARING_DEFAULTS, emptyExtras } from "@/lib/sharing/levels";
 
 // BUILD-PLAN V2 — what family sharing decides, asserted.
@@ -1325,5 +1332,102 @@ describe("the rules do not reach around the backend", () => {
     );
     expect(source).not.toContain("drizzle-orm");
     expect(source).not.toContain('from "./schema"');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Piece 0.13 — "Pausar el seguimiento"
+// ---------------------------------------------------------------------------
+
+describe("while the owner has paused tracking", () => {
+  const NEUTRAL_KEYS = [...PAUSED_SNAPSHOT_FIELDS].sort();
+
+  it("serves partner and family only the neutral state — exact key set, every value null", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER, family: FAMILY });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, { peso: true, pataditas: true, fotos: true }, EXTRAS);
+    await publishSnapshot(backend, pregnancyId, { ...SNAPSHOT, updatedAt: NOW + 5 }, SHARING_DEFAULTS, emptyExtras(), true);
+
+    for (const companion of [PARTNER, FAMILY]) {
+      const view = await readSnapshotFor(backend, companion, pregnancyId);
+      expect(Object.keys(view!.snapshot!).sort()).toEqual(NEUTRAL_KEYS);
+      expect(view!.snapshot).toEqual(pausedSnapshot(NOW + 5));
+      expect(view!.extras).toBeNull();
+    }
+  });
+
+  it("stores no week-by-week value at all, whatever the paused publish carried", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, { peso: true, pataditas: true, fotos: true }, EXTRAS, true);
+
+    const row = backend.snapshots.get(pregnancyId)!;
+    expect(row.week).toBe(PAUSED_WEEK_SENTINEL);
+    for (const key of ["dueDate", "nextAppointmentAt", "babyName", "weightGrams", "weightAt", "kickCount", "kickAt"] as const) {
+      expect(row[key], key).toBeNull();
+    }
+    expect([row.sharePeso, row.sharePataditas, row.shareFotos]).toEqual([false, false, false]);
+  });
+
+  it("an old companion client (no new fields read) sees no week, due date or control", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true);
+
+    // What a pre-pause build reads off the same answer.
+    const old = (await readSnapshotFor(backend, PARTNER, pregnancyId))!.snapshot as {
+      week: number | null; dueDate: number | null; nextAppointmentAt: number | null; babyName: string | null;
+    };
+    expect([old.week, old.dueDate, old.nextAppointmentAt, old.babyName]).toEqual([null, null, null, null]);
+  });
+
+  it("is not lifted by a publish that does not say (an older app on her other phone)", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true);
+
+    await publishSnapshot(backend, pregnancyId, { ...SNAPSHOT, week: 25 }, SHARING_DEFAULTS);
+
+    expect((await readSnapshotFor(backend, PARTNER, pregnancyId))!.snapshot).toEqual(pausedSnapshot(NOW));
+    expect(await isTrackingPausedFor(backend, pregnancyId)).toBe(true);
+  });
+
+  it("resumes on an explicit unpaused publish, and the snapshot is the ordinary one again", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true);
+
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false);
+
+    const view = await readSnapshotFor(backend, PARTNER, pregnancyId);
+    expect(view!.snapshot).toEqual(SNAPSHOT);
+    expect(view!.snapshot).not.toHaveProperty("paused");
+    expect(await isTrackingPausedFor(backend, pregnancyId)).toBe(false);
+  });
+
+  it("leaves an unpaused publish exactly as before (no `paused` key, same values)", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false);
+    expect((await readSnapshotFor(backend, PARTNER, pregnancyId))!.snapshot).toEqual(SNAPSHOT);
+    expect(await isTrackingPausedFor(backend, pregnancyId)).toBe(false);
+  });
+
+  it("still gives a stranger nothing", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true);
+    expect(await readSnapshotFor(backend, STRANGER, pregnancyId)).toBeNull();
+  });
+});
+
+describe("piece 0.13 — who may lift a pause", () => {
+  it("an ordinary publish from a stale phone (no pause flag) does not lift it", async () => {
+    const { backend, pregnancyId } = await setUp({ family: FAMILY });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true);
+    await publishSnapshot(backend, pregnancyId, { ...SNAPSHOT, week: 26 }, SHARING_DEFAULTS, emptyExtras(), undefined);
+    expect((await readSnapshotFor(backend, FAMILY, pregnancyId))!.snapshot).toEqual(pausedSnapshot(NOW));
+  });
+
+  it("an explicit resume lifts it, and the family sees the week again", async () => {
+    const { backend, pregnancyId } = await setUp({ family: FAMILY });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false);
+    // The next ordinary publish keeps advancing.
+    await publishSnapshot(backend, pregnancyId, { ...SNAPSHOT, week: 25 }, SHARING_DEFAULTS);
+    expect((await readSnapshotFor(backend, FAMILY, pregnancyId))!.snapshot?.week).toBe(25);
   });
 });

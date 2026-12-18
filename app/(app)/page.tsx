@@ -61,6 +61,7 @@ import { consumeSectionParam } from "@/lib/home/openSections";
 import { HomeSkeleton } from "@/components/home/HomeSkeleton";
 import { HomeToolsGrid } from "@/components/home/HomeToolsGrid";
 import { NoPregnancyYet } from "@/components/home/NoPregnancyYet";
+import { PausedHome } from "@/components/home/PausedHome";
 import { RecomendadosRail } from "@/components/RecomendadosRail";
 import { WeekContentRail } from "@/components/home/WeekContentRail";
 import { WeekHero } from "@/components/home/WeekHero";
@@ -237,6 +238,12 @@ export default function InicioPage() {
   // two people who can reach it.
   if (!profile.hasPregnancy) {
     return <NoPregnancyYet role={profile.role} loading={shared.loading} />;
+  }
+
+  // Piece 0.13 — "Pausar el seguimiento": a calm Hoy with the resume action
+  // and her tools, and none of the week-by-week or celebratory cards.
+  if (profile.paused) {
+    return <PausedHome department={profile.department ?? ""} />;
   }
 
   // K7/K2: the owner's server-side view, read once. Null for a signed-out or

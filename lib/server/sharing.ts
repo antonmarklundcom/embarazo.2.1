@@ -4,7 +4,10 @@ import { DuplicatePregnancyError, type SharingBackend } from "./sharingBackend";
 import {
   INVITE_TTL_DAYS,
   canSeeSharedTasks,
+  PAUSED_WEEK_SENTINEL,
   generateInviteCode,
+  isPausedSnapshotRow,
+  pausedSnapshot,
   snapshotShouldBeDropped,
   type CompanionSnapshot,
   type MemberRole,
@@ -314,7 +317,33 @@ export async function publishSnapshot(
   snapshot: CompanionSnapshot,
   preferences: SharingPreferences,
   extras: SharedExtras = emptyExtras(),
+  paused?: boolean,
 ): Promise<void> {
+  // Piece 0.13 — "Pausar el seguimiento". A paused publish stores the neutral
+  // state and nothing else: every week-by-week value null, every level off,
+  // whatever the client sent. The data a companion could see while she is
+  // paused does not exist on the server, rather than being filtered on read.
+  if (paused === true) {
+    await backend.upsertSnapshot({
+      pregnancyId,
+      week: PAUSED_WEEK_SENTINEL,
+      dueDate: null,
+      nextAppointmentAt: null,
+      babyName: null,
+      updatedAt: snapshot.updatedAt,
+      sharePeso: false,
+      sharePataditas: false,
+      shareFotos: false,
+      ...emptyExtras(),
+    });
+    return;
+  }
+  // A publish that does not say (an app that predates the pause, on her other
+  // phone) cannot lift a pause: only an explicit `paused: false` resumes.
+  if (paused === undefined && isPausedSnapshotRow(await backend.findSnapshot(pregnancyId))) {
+    return;
+  }
+
   const shared = applyLevels(preferences, extras);
 
   await backend.upsertSnapshot({
@@ -352,6 +381,12 @@ export async function readSnapshotFor(
   const row = await backend.findSnapshot(pregnancyId);
   if (!row) return { role: membership.role, snapshot: null, extras: null };
 
+  // Piece 0.13: paused — the neutral state only, for every role and every
+  // client, old or new. No extras, whatever flags the row holds.
+  if (isPausedSnapshotRow(row)) {
+    return { role: membership.role, snapshot: pausedSnapshot(row.updatedAt), extras: null };
+  }
+
   return {
     role: membership.role,
     snapshot: {
@@ -382,6 +417,18 @@ export async function readSnapshotFor(
         )
       : null,
   };
+}
+
+/**
+ * Piece 0.13 — whether the owner of this pregnancy has paused tracking, as far
+ * as the server knows (her last publish). Used to hold back the mimo poke: a
+ * cheer is still stored, but no phone of hers is woken for it while paused.
+ */
+export async function isTrackingPausedFor(
+  backend: SharingBackend,
+  pregnancyId: string,
+): Promise<boolean> {
+  return isPausedSnapshotRow(await backend.findSnapshot(pregnancyId));
 }
 
 /**

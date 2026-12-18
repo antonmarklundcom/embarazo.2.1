@@ -14,6 +14,19 @@ import { openAllHomeSections } from "./helpers/homeSections";
 const BLOCKING = new Set(["serious", "critical"]);
 
 async function audit(page: Page, label: string) {
+  // Let running CSS transitions finish first. A control fading from its
+  // disabled opacity to full (the contraction timer's "Empezar") was measured
+  // mid-fade on a busy machine and reported as a contrast failure, so the
+  // result changed with machine speed. The settled screen is what she reads.
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        // Transitions only: a looping animation (a loading skeleton) never finishes.
+        .filter((animation) => animation instanceof CSSTransition)
+        .map((animation) => animation.finished.catch(() => undefined)),
+    ),
+  );
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();
@@ -106,6 +119,11 @@ test("Hoy and every personal screen have no serious accessibility violations", a
     await expect(page.locator("main").first()).toBeVisible();
     if (path === "/ajustes") {
       await expect(page.getByRole("spinbutton", { name: "Duración del embarazo, en días" })).toBeVisible();
+    }
+    if (path === "/herramientas/contracciones") {
+      // The start button is disabled (and dimmed) until the saved session is
+      // read; audit it once it is usable, then audit() waits out the fade.
+      await expect(page.getByRole("button", { name: "Empezar" })).toBeEnabled();
     }
     await audit(page, path);
   }

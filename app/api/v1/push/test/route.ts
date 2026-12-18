@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { refuseCrossSite, refuseOtherAccount } from "@/lib/server/requestGuard";
 import { getSession } from "@/lib/server/auth";
+import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { dbOrNull } from "@/lib/server/db";
 import { isPushConfigured, sendTestPoke } from "@/lib/server/push";
 import { drizzlePushBackend } from "@/lib/server/pushBackend";
@@ -45,7 +46,7 @@ function reply(status: number, body: Record<string, unknown>) {
   return NextResponse.json(body, { status, headers: HEADERS });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   if (!isPushConfigured()) return reply(404, { error: "notificaciones no disponibles" });
   const crossSite = refuseCrossSite(req);
   if (crossSite) return crossSite;
@@ -105,3 +106,7 @@ export async function POST(req: NextRequest) {
       return reply(502, { error: "el servicio de avisos no respondió", reason: "failed" });
   }
 }
+
+// A02 (wave 0 item 0.5): a session that cannot be checked against the
+// database answers 503 + Retry-After, never "signed out" and never accepted.
+export const POST = answerSessionUnavailable(handlePOST);

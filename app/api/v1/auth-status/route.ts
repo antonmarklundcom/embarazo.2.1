@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { availableProviders, getSession, isAuthAvailable } from "@/lib/server/auth";
+import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { requiresAccount } from "@/lib/auth/access";
 import {
   CHEAP_READ_LIMIT,
@@ -42,7 +43,7 @@ const HEADERS = {
   "Cache-Control": "no-store",
 } as const;
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   // K14: throttled like every other session-reading route. This one is cheap,
   // but it is the route that answers "is this cookie live?", and an unmetered
   // oracle for that is worth a limiter even when the answer is one boolean.
@@ -78,3 +79,7 @@ export async function GET(req: NextRequest) {
     { headers: HEADERS },
   );
 }
+
+// A02 (wave 0 item 0.5): a session that cannot be checked against the
+// database answers 503 + Retry-After, never "signed out" and never accepted.
+export const GET = answerSessionUnavailable(handleGET);

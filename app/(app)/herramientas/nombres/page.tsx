@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 
-import { db, notDeleted, softDelete } from "@/lib/db";
+import { db, notDeleted } from "@/lib/db";
+import { toggleFavorite } from "@/lib/names/favorite";
 import {
   GENDER_LABELS,
   ORIGIN_LABELS,
@@ -46,15 +47,6 @@ export default function NombresPage() {
     const filtered = filterNames(PUBLISHED_NAMES, { origin, gender, query });
     return onlyFavorites ? filtered.filter((n) => favoriteNames.has(n.name)) : filtered;
   }, [origin, gender, query, onlyFavorites, favoriteNames]);
-
-  async function toggle(name: string) {
-    const existing = (favorites ?? []).find((row) => row.name === name);
-    if (existing?.id) {
-      await softDelete("favoriteNames", existing.id);
-      return;
-    }
-    await db().favoriteNames.add({ name, createdAt: Date.now() });
-  }
 
   return (
     <div className="space-y-4">
@@ -125,7 +117,7 @@ export default function NombresPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void toggle(entry.name)}
+                  onClick={() => void toggleFavorite(entry.name)}
                   aria-pressed={saved}
                   aria-label={
                     saved ? `Quitar ${entry.name} de favoritos` : `Guardar ${entry.name}`

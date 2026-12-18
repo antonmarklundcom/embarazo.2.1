@@ -56,6 +56,12 @@ export const FLAG_CACHE_MS = 60_000;
 interface CacheEntry {
   values: FlagValues;
   readAt: number;
+  /**
+   * A22 — true when `values` are the fallback defaults because the query
+   * THREW (not because there is no database). The defaults are right for
+   * every rail, and wrong for a money brake: see `isAiBabyPaused()`.
+   */
+  failed: boolean;
 }
 
 let cache: CacheEntry | null = null;
@@ -65,19 +71,20 @@ export function invalidateFlagCache(): void {
   cache = null;
 }
 
-async function readFlags(): Promise<FlagValues> {
+async function readEntry(): Promise<CacheEntry> {
   const now = Date.now();
-  if (cache && now - cache.readAt < FLAG_CACHE_MS) return cache.values;
+  if (cache && now - cache.readAt < FLAG_CACHE_MS) return cache;
 
   const database = dbOrNull();
   if (!database) {
     // No database: the defaults are the answer, and they are stable, so cache
     // them too rather than re-deciding on every call.
-    cache = { values: defaultFlags(), readAt: now };
-    return cache.values;
+    cache = { values: defaultFlags(), readAt: now, failed: false };
+    return cache;
   }
 
   let values: FlagValues;
+  let failed = false;
   try {
     const rows = await database
       .select({ key: appFlags.key, value: appFlags.value })
@@ -85,12 +92,34 @@ async function readFlags(): Promise<FlagValues> {
     values = mergeFlagRows(rows);
   } catch {
     // Deliberately not rethrown: see the header. A flag read is a question
-    // about configuration, and "we could not ask" has a safe answer.
+    // about configuration, and "we could not ask" has a safe answer — for
+    // every flag but a money brake, which `isAiBabyPaused()` handles.
     values = defaultFlags();
+    failed = true;
   }
 
-  cache = { values, readAt: now };
-  return values;
+  cache = { values, readAt: now, failed };
+  return cache;
+}
+
+async function readFlags(): Promise<FlagValues> {
+  return (await readEntry()).values;
+}
+
+/**
+ * Wave 0 item 0.5 (A22) — whether paid image generation is paused.
+ *
+ * NOT `getFlag("ai_baby_paused")`. That falls back to the default (`false`,
+ * "not paused") when the read throws, which is the right answer for a rail
+ * and the wrong one for a brake on spending: the admin could pause the
+ * feature, the flag table could become unreadable, and generation would
+ * resume. A failed read here answers "paused". With no database configured at
+ * all the default stands (there is no flag store to have set it, and the
+ * route refuses without a database anyway).
+ */
+export async function isAiBabyPaused(): Promise<boolean> {
+  const entry = await readEntry();
+  return entry.failed || entry.values.ai_baby_paused;
 }
 
 /** The current value of one flag, of either scope. Server-side callers only. */

@@ -16,7 +16,7 @@ import {
   unlock,
 } from "@/lib/crypto";
 import { Notes } from "@/components/resumen/Notes";
-import { defaults, isPicked, toggleNote, type DiaryNote, type Sections } from "@/lib/resumen/selection";
+import { defaults, fmtDate, isPicked, showRecent, toggleNote, type DiaryNote, type Sections } from "@/lib/resumen/selection";
 import { PrivacyLine } from "@/components/PrivacyLine";
 import {
   ControlPrepPanel,
@@ -37,14 +37,6 @@ const MOOD_LABELS: Record<Mood, string> = {
   mal: "Mal",
   muy_mal: "Muy mal",
 };
-
-function fmtDate(ts: number): string {
-  return new Date(ts).toLocaleDateString("es-PY", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-}
 
 function fmtDateTime(ts: number): string {
   return new Date(ts).toLocaleString("es-PY", {
@@ -231,56 +223,64 @@ export default function ResumenPage() {
               {option("recentContractions", "Contracciones recientes")}
             </div>
           )}
-          <p className="mt-3 text-sm font-bold text-ink">Datos e historial adicional</p>
-          {option("pregnancy", "Fechas del embarazo y edad gestacional")}
-          {option("location", "Departamento y ciudad")}
-          {option("weight", "Historial completo de peso")}
-          {option("symptoms", "Totales de síntomas y ánimo")}
-          {option("kicks", "Últimos 10 registros de pataditas")}
-          {option("contractions", "Total y última sesión de contracciones")}
-          {option("notes", "Notas del diario")}
-          {sections.notes && (
-            <div className="ml-3 border-l border-sage/30 pl-3">
-              <p className="text-sm text-muted">
-                {notesWithText.length ? "Marcá cada nota que querés mostrar. Revisá el texto en la vista previa." : "No tenés notas."}
-              </p>
-              {needsPin && (
-                <section className="no-print rounded-card border border-sage/30 bg-sage/5 p-4">
-                  <p className="text-sm text-ink">
-                    Ingresá tu PIN para poder elegir las notas cifradas.
-                  </p>
-                  <input
-                    aria-label="PIN del diario"
-                    type="password"
-                    inputMode="numeric"
-                    value={pinInput}
-                    onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ""))}
-                    placeholder="PIN"
-                    className="mt-2 min-h-[44px] w-full rounded-tile border border-black/10 bg-white px-3 focus:border-petrol focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={tryUnlock}
-                    className="mt-2 min-h-[44px] w-full rounded-tile bg-petrol px-4 py-2.5 text-sm font-medium text-white"
+          <fieldset className="mt-3">
+            <legend className="text-sm font-bold text-ink">Datos e historial adicional</legend>
+            {option("pregnancy", "Fechas del embarazo y edad gestacional")}
+            {option("location", "Departamento y ciudad")}
+            {option("weight", "Historial completo de peso")}
+            {option("symptoms", "Totales de síntomas y ánimo")}
+            {option("kicks", "Últimos 10 registros de pataditas")}
+            {option("contractions", "Total y última sesión de contracciones")}
+            {option("notes", "Notas que escribiste")}
+            {sections.notes && (
+              <div className="ml-3 border-l border-sage/30 pl-3">
+                <p className="text-sm text-muted">
+                  {notesWithText.length ? "Al marcar una nota, aparece abajo para que la revises antes de mostrarla." : "No tenés notas."}
+                </p>
+                {needsPin && (
+                  <form
+                    className="no-print rounded-card border border-sage/30 bg-sage/5 p-4"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void tryUnlock();
+                    }}
                   >
-                    Desbloquear
-                  </button>
-                  {pinError && <p className="mt-2 text-sm text-terracotta">{pinError}</p>}
-                </section>
-              )}
-              {notesWithText.map((entry, index) => (
-                <Choice
-                  key={entry.id}
-                  label={`Nota ${index + 1} · ${fmtDateTime(entry.createdAt)} · Semana ${entry.week}${entry.noteEncrypted ? " · Cifrada" : ""}`}
-                  disabled={Boolean(entry.noteEncrypted && needsPin)}
-                  checked={isPicked(entry, pickedNotes)}
-                  onChange={() => setPickedNotes((current) => toggleNote(entry, current))}
-                />
-              ))}
-            </div>
-          )}
+                    <p id="diary-pin-prompt" className="text-sm text-ink">
+                      Ingresá tu PIN para poder elegir las notas cifradas.
+                    </p>
+                    <input
+                      aria-label="PIN del diario"
+                      type="password"
+                      inputMode="numeric"
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ""))}
+                      placeholder="PIN"
+                      className="mt-2 min-h-[44px] w-full rounded-tile border border-black/10 bg-white px-3 focus:border-petrol focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="mt-2 min-h-[44px] w-full rounded-tile bg-petrol px-4 py-2.5 text-sm font-medium text-white"
+                    >
+                      Desbloquear
+                    </button>
+                    {pinError && <p className="mt-2 text-sm text-terracotta">{pinError}</p>}
+                  </form>
+                )}
+                {notesWithText.map((entry, index) => (
+                  <Choice
+                    key={entry.id}
+                    label={`Nota ${index + 1} · ${fmtDateTime(entry.createdAt)} · Semana ${entry.week}${entry.noteEncrypted ? " · Con PIN" : ""}`}
+                    disabled={Boolean(entry.noteEncrypted && needsPin)}
+                    describedBy={entry.noteEncrypted && needsPin ? "diary-pin-prompt" : undefined}
+                    checked={isPicked(entry, pickedNotes)}
+                    onChange={() => setPickedNotes((current) => toggleNote(entry, current))}
+                  />
+                ))}
+              </div>
+            )}
+          </fieldset>
         </fieldset>
-        <h2 className="text-lg font-black text-ink">Esto es lo que va a ver</h2>
+        <h2 className="text-lg font-black text-ink">Esto es lo que va a ver tu médico/a</h2>
       </div>
 
       {/* This single preview is also the print document. */}
@@ -299,7 +299,7 @@ export default function ResumenPage() {
         </header>
 
         <ControlQuestionsReport picks={picks} />
-        {recent && <RecentReport summary={recent} />}
+        {recent && showRecent(sections, recent) && <RecentReport summary={recent} />}
 
         {(sections.pregnancy || sections.location) && (
           <ReportSection title="Datos del embarazo">
@@ -466,11 +466,12 @@ function Empty() {
   return <p className="text-sm text-muted">Sin registros.</p>;
 }
 
-function Choice({ label, checked, onChange, disabled }: {
+function Choice({ label, checked, onChange, disabled, describedBy }: {
   label: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  describedBy?: string;
 }) {
   return (
     <label className="flex min-h-[44px] items-center gap-3 py-2 text-sm text-ink">
@@ -479,6 +480,7 @@ function Choice({ label, checked, onChange, disabled }: {
         className="h-5 w-5 shrink-0 accent-petrol"
         checked={checked}
         disabled={disabled}
+        aria-describedby={describedBy}
         onChange={(event) => onChange(event.target.checked)}
       />
       {label}

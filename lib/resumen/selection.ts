@@ -1,3 +1,4 @@
+import type { RecentSummary } from "@/lib/controlPrep";
 import type { JournalEntry } from "@/lib/db";
 
 export const defaults = {
@@ -31,4 +32,28 @@ export function isPicked(entry: DiaryNote, picked: DiaryNote[]) {
 export function toggleNote(entry: DiaryNote, picked: DiaryNote[]) {
   const others = picked.filter((item) => item.id !== entry.id);
   return isPicked(entry, picked) ? others : [...others, entry];
+}
+
+export function fmtDate(ts: number): string {
+  return new Date(ts).toLocaleDateString("es-PY", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
+
+// RecentReport's empty message describes the entire period. A partial
+// selection can only support a claim about the rows actually shown.
+export function showRecent(sections: Sections, summary: RecentSummary) {
+  const { recentWeight, recentSymptoms, recentKicks, recentContractions } = sections;
+  if (!sections.recent) return false;
+  if (summary.empty) {
+    return recentWeight && recentSymptoms && recentKicks && recentContractions;
+  }
+  return Boolean(
+    (recentWeight && summary.weight) ||
+    (recentSymptoms && (summary.topSymptoms.length || summary.lowMoodDays)) ||
+    (recentKicks && summary.kickSessions) ||
+    (recentContractions && summary.contractions)
+  );
 }

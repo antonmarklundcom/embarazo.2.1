@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { decryptNote, isUnlocked } from "@/lib/crypto";
-import { isPicked, type DiaryNote } from "@/lib/resumen/selection";
+import { fmtDate, isPicked, type DiaryNote } from "@/lib/resumen/selection";
 
 export function Notes({ enabled, entries, picked }: {
   enabled: boolean;
@@ -16,33 +16,39 @@ export function Notes({ enabled, entries, picked }: {
       </h3>
       <ul className="space-y-2">
         {selected.map((entry) => (
-          <li key={entry.id} className="text-sm">
-            <span className="text-xs text-muted">
-              {new Date(entry.createdAt).toLocaleDateString("es-PY")} · Semana {entry.week}
-            </span>
-            <p className="whitespace-pre-wrap break-words text-ink">
-              {entry.noteEncrypted
-                ? <EncryptedText ciphertext={entry.note} />
-                : entry.note}
-            </p>
-          </li>
+          <NoteRow key={entry.id} entry={entry} />
         ))}
       </ul>
     </section>
   );
 }
 
-function EncryptedText({ ciphertext }: { ciphertext: DiaryNote["note"] }) {
-  const [result, setResult] = useState<{ source: string; text: string }>();
+function NoteRow({ entry }: { entry: DiaryNote }) {
+  const ciphertext = entry.noteEncrypted ? entry.note : undefined;
+  const [result, setResult] = useState<{ source: string; text: string | null }>();
   useEffect(() => {
     if (!ciphertext || !isUnlocked()) return;
     let active = true;
     decryptNote(ciphertext).then(
       (text) => { if (active) setResult({ source: ciphertext, text }); },
-      () => { if (active) setResult({ source: ciphertext, text: "No se pudo abrir esta nota." }); },
+      () => { if (active) setResult({ source: ciphertext, text: null }); },
     );
     return () => { active = false; };
   }, [ciphertext]);
-  if (!isUnlocked()) return "Nota bloqueada.";
-  return result && result.source === ciphertext ? result.text : "Abriendo nota…";
+  const unlocked = !entry.noteEncrypted || isUnlocked();
+  const text = !entry.noteEncrypted
+    ? entry.note
+    : unlocked && result && result.source === ciphertext ? result.text : undefined;
+  const status = !unlocked
+    ? "Nota bloqueada."
+    : text === null ? "No se pudo abrir esta nota." : "Abriendo nota…";
+
+  return (
+    <li className={text == null ? "no-print text-sm" : "text-sm"}>
+      <span className="text-xs text-muted">
+        {fmtDate(entry.createdAt)} · Semana {entry.week}
+      </span>
+      <p className="whitespace-pre-wrap break-words text-ink">{text ?? status}</p>
+    </li>
+  );
 }

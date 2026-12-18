@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { Notes } from "@/components/resumen/Notes";
-import { defaults, toggleNote, type DiaryNote } from "./selection";
+import { defaults, showRecent, toggleNote, type DiaryNote } from "./selection";
 
 vi.mock("@/lib/crypto", () => ({ isUnlocked: () => true, decryptNote: vi.fn() }));
 
@@ -16,8 +16,30 @@ function markup(picked: DiaryNote[], enabled = true, available = entries) {
 
 describe("control report", () => {
   it("defaults to recent observations and pregnancy dates, without location, full history or notes", () => {
-    expect(Object.keys(defaults).filter((key) => defaults[key as keyof typeof defaults]))
-      .toEqual(["recent", "recentWeight", "recentSymptoms", "recentKicks", "recentContractions", "pregnancy"]);
+    const enabled = Object.keys(defaults).filter((key) => defaults[key as keyof typeof defaults]);
+    expect(new Set(enabled)).toEqual(new Set([
+      "recent", "recentWeight", "recentSymptoms", "recentKicks", "recentContractions", "pregnancy",
+    ]));
+  });
+
+  it("only reports an empty period when all recent categories are included and empty", () => {
+    const empty = {
+      empty: true, weight: null, topSymptoms: [], lowMoodDays: 0, kickSessions: 0, contractions: 0,
+    };
+    const partial = { ...defaults, recentWeight: false };
+    const none = { ...partial, recentSymptoms: false, recentKicks: false, recentContractions: false };
+    expect(showRecent(defaults, empty)).toBe(true);
+    expect(showRecent(partial, empty)).toBe(false);
+    expect(showRecent(none, empty)).toBe(false);
+    expect(showRecent(partial, { ...empty, empty: false, kickSessions: 1 })).toBe(true);
+    expect(showRecent(defaults, { ...empty, empty: false })).toBe(false);
+  });
+
+  it("keeps a pending encrypted note and its date in a nonprinting row", () => {
+    const encrypted = { ...first, noteEncrypted: true };
+    const html = markup([encrypted], true, [encrypted]);
+    expect(html).toMatch(/<li class="no-print text-sm">.*Semana 20.*Abriendo nota….*<\/li>/);
+    expect(html).not.toContain(encrypted.note);
   });
 
   it("omits unselected text from rendered markup even with notes enabled", () => {

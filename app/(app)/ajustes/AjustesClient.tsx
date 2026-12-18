@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { setEmergencyConsent, usePublicPageAccess } from "@/lib/access/usePublicPageAccess";
+import { emergencia } from "@/lib/i18n/es-PY/emergencia";
 import { signOut } from "next-auth/react";
 import { wipeSignedOutDevice } from "@/lib/sync/deviceWipe";
 import { CompanionReminderSettings } from "@/components/CompanionReminderSettings";
@@ -209,6 +211,7 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
 
         <PinSettings />
 
+        <EmergencyConsent />
         <PrivacyNotices />
       </SettingsGroup>
 
@@ -225,6 +228,34 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
 
         <DangerZone onWipe={handleWipe} />
       </SettingsGroup>
+    </div>
+  );
+}
+
+function EmergencyConsent() {
+  const access = usePublicPageAccess();
+  const [failed, setFailed] = useState(false);
+  if (access.mode !== "owner") return null;
+  return (
+    <div className="rounded-card bg-white p-4 shadow-soft">
+      <label className="flex min-h-11 cursor-pointer items-start gap-3">
+        <input
+          type="checkbox"
+          role="switch"
+          className="mt-1 size-5 shrink-0 accent-petrol"
+          checked={access.consent}
+          onChange={async event => {
+            setFailed(false);
+            try { await setEmergencyConsent(access, event.target.checked); }
+            catch { setFailed(true); }
+          }}
+        />
+        <span className="text-sm font-bold text-ink">
+          {emergencia.showSignedOut}
+          <span className="mt-1 block font-normal text-muted">{emergencia.whoCanSee}</span>
+        </span>
+      </label>
+      {failed && <p role="alert" className="mt-2 text-sm text-ink">{emergencia.saveFailed}</p>}
     </div>
   );
 }

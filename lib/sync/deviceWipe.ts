@@ -1,4 +1,5 @@
 import { db, wipeAllData } from "@/lib/db";
+import { clearEmergencyConsent } from "@/lib/access/usePublicPageAccess";
 import { clearPin } from "@/lib/crypto";
 import { clearOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { purgePrivateCaches } from "@/lib/sw/privateCaches";
@@ -31,6 +32,7 @@ export async function wipeSignedOutDevice(signOut: () => Promise<unknown>): Prom
     if (!response.ok || (await response.json())?.signedIn !== false) {
       throw new Error("session-not-ended");
     }
+    clearEmergencyConsent();
     await purgePrivateCaches();
     await wipeAllData({ expectedAccountId });
     clearPin();

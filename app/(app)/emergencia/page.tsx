@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useId, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db } from "@/lib/db";
+import {
+  emergencyDetails, saveEmergencyContact, usePublicPageAccess, type EmergencyEditor,
+} from "@/lib/access/usePublicPageAccess";
+import { emergencia } from "@/lib/i18n/es-PY/emergencia";
 import { useProfile } from "@/lib/useProfile";
 import { formatCompletedGestation } from "@/lib/pregnancy";
 import {
@@ -27,9 +30,17 @@ import {
 
 // Emergency mode: everything works offline and all contacts are local-only.
 export default function EmergenciaPage() {
-  const profile = useProfile();
+  const access = usePublicPageAccess();
+  const owner = access.mode === "owner" || access.mode === "localPreview" ? access : null;
+  // Only an explicit unbound preview has a null id. Public never queries details.
+  const accountId = access.mode === "public" ? undefined : access.accountId;
+  const result = useLiveQuery(async () => accountId === undefined ? null : emergencyDetails(accountId), [accountId]);
+  const details = result?.accountId === accountId ? result : null;
+  const localProfile = useProfile();
+  const profile = owner && !localProfile.loading ? localProfile : null;
   const t = useT();
-  const afterBirth = profile.birthDate !== undefined;
+  const afterBirth = profile?.birthDate !== undefined;
+  const bothStages = profile === null;
   const birthContext = afterBirth ? postpartumCallContext(profile.birthDate!) : null;
 
   return (
@@ -68,21 +79,32 @@ export default function EmergenciaPage() {
         ))}
       </section>
 
-      {/* Personal contacts (local-only, editable) */}
-      <ContactCard
-        title={t("emergency.yourHospital")}
-        hint={t("emergency.yourHospitalHint")}
-        nameKey="sanatorioName"
-        phoneKey="sanatorioPhone"
-        namePlaceholder="Ej. Hospital Regional"
-      />
-      <ContactCard
-        title={t("emergency.yourContact")}
-        hint={t("emergency.yourContactHint")}
-        nameKey="emergencyContactName"
-        phoneKey="emergencyContactPhone"
-        namePlaceholder="Ej. Mi hermana Ana"
-      />
+      {access.mode === "public" ? (
+        <p className="text-sm text-muted">{emergencia.privateDetails}</p>
+      ) : details && (
+        <>
+          <ContactCard
+            key={`hospital-${access.mode}-${accountId}-${details.id}`}
+            row={details}
+            owner={owner}
+            title={t("emergency.yourHospital")}
+            hint={t("emergency.yourHospitalHint")}
+            nameKey="sanatorioName"
+            phoneKey="sanatorioPhone"
+            namePlaceholder="Ej. Hospital Regional"
+          />
+          <ContactCard
+            key={`contact-${access.mode}-${accountId}-${details.id}`}
+            row={details}
+            owner={owner}
+            title={t("emergency.yourContact")}
+            hint={t("emergency.yourContactHint")}
+            nameKey="emergencyContactName"
+            phoneKey="emergencyContactPhone"
+            namePlaceholder="Ej. Mi hermana Ana"
+          />
+        </>
+      )}
 
       {/* What to say */}
       <section className="rounded-card bg-white p-4 shadow-soft">
@@ -96,36 +118,34 @@ export default function EmergenciaPage() {
             <p>Si necesitás atención para tu bebé: &ldquo;{birthContext.baby}&rdquo;</p>
           </div>
         )}
-        {!afterBirth && profile.hasPregnancy && profile.completed && (
+        {!afterBirth && profile?.hasPregnancy && profile.completed && (
           <p className="mt-2 rounded-tile bg-sage/10 p-3 text-sm text-ink">
             &ldquo;Estoy embarazada de{" "}
             <strong>{formatCompletedGestation(profile.completed)}</strong>
             .&rdquo;
           </p>
         )}
-        <ClinicalLine />
-        <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-ink/90">
-          {afterBirth ? AFTER_BIRTH_CALL_STEPS.map((step) => <li key={step}>{step}</li>) : CALL_SCRIPT_STEPS.map((step) => (
-            <li key={step.es}>
-              <Bilingual text={step} />
-            </li>
-          ))}
-        </ol>
+        {details && <ClinicalLine clinical={details} />}
+        {bothStages && <h3 className="mt-3 text-sm font-bold text-ink">{emergencia.pregnancySteps}</h3>}
+        {!afterBirth && (
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-ink/90">
+            {CALL_SCRIPT_STEPS.map((step) => (
+              <li key={step.es}>
+                <Bilingual text={step} />
+              </li>
+            ))}
+          </ol>
+        )}
+        {bothStages && <h3 className="mt-3 text-sm font-bold text-ink">{emergencia.afterBirthSteps}</h3>}
+        {(bothStages || afterBirth) && (
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-ink/90">
+            {AFTER_BIRTH_CALL_STEPS.map((step) => <li key={step}>{step}</li>)}
+          </ol>
+        )}
       </section>
 
       {/* Alarm signs */}
-      {afterBirth ? (
-        <>
-          <BirthAlarmSection title="Señales de alarma después del parto" signs={POSTPARTUM_ALARM_SIGNS} />
-          <BirthAlarmSection title="Señales de alarma en tu bebé" signs={BABY_ALARM_SIGNS} />
-          <p className="text-xs leading-relaxed text-muted">
-            Información general basada en las{" "}
-            <a href={MATERNAL_NEWBORN_ALARM_SOURCE} className="underline" target="_blank" rel="noopener noreferrer">
-              orientaciones del MSPBS para madres y recién nacidos (2025)
-            </a>. Si algo te preocupa aunque no aparezca en esta lista, consultá.
-          </p>
-        </>
-      ) : <section className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4">
+      {!afterBirth && <section className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4">
         <Bilingual
           as="div"
           className="text-base font-extrabold text-ink"
@@ -154,6 +174,18 @@ export default function EmergenciaPage() {
           {t("emergency.readFullGuide")}
         </Link>
       </section>}
+      {(bothStages || afterBirth) && (
+        <>
+          <BirthAlarmSection title="Señales de alarma después del parto" signs={POSTPARTUM_ALARM_SIGNS} />
+          <BirthAlarmSection title="Señales de alarma en tu bebé" signs={BABY_ALARM_SIGNS} />
+          <p className="text-xs leading-relaxed text-muted">
+            Información general basada en las{" "}
+            <a href={MATERNAL_NEWBORN_ALARM_SOURCE} className="underline" target="_blank" rel="noopener noreferrer">
+              orientaciones del MSPBS para madres y recién nacidos (2025)
+            </a>. Si algo te preocupa aunque no aparezca en esta lista, consultá.
+          </p>
+        </>
+      )}
 
       {/* Salud mental. Línea 155 is the MSPBS national mental-health line
           (free, 24 h), the same number already curated in
@@ -237,6 +269,7 @@ function BirthAlarmSection({ title, signs }: { title: string; signs: readonly st
   );
 }
 
+type Details = NonNullable<Awaited<ReturnType<typeof emergencyDetails>>>;
 type ContactField =
   | "sanatorioName"
   | "sanatorioPhone"
@@ -244,12 +277,16 @@ type ContactField =
   | "emergencyContactPhone";
 
 function ContactCard({
+  owner,
+  row,
   title,
   hint,
   nameKey,
   phoneKey,
   namePlaceholder,
 }: {
+  owner: EmergencyEditor | null;
+  row: Details;
   title: string;
   hint: string;
   nameKey: ContactField;
@@ -263,25 +300,19 @@ function ContactCard({
   const nameId = useId();
   const phoneId = useId();
 
-  // Live-read the saved contact straight from the local profile row.
-  const row = useLiveQuery(async () => {
-    const rows = await db().profile.toArray();
-    return rows[0] ?? null;
-  }, []);
-  const savedName = (row?.[nameKey] as string | undefined) ?? "";
-  const savedPhone = (row?.[phoneKey] as string | undefined) ?? "";
+  const savedName = row[nameKey] ?? "";
+  const savedPhone = row[phoneKey] ?? "";
 
   async function save() {
-    if (!row?.id) return;
+    if (!owner || !row.id) return;
     const changes: Partial<Record<ContactField, string>> = {
       [nameKey]: name.trim(),
       [phoneKey]: phone.trim(),
     };
-    await db().profile.update(row.id, changes);
-    setEditing(false);
+    if (await saveEmergencyContact(owner, row.id, changes)) setEditing(false);
   }
 
-  if (!editing && savedPhone) {
+  if ((!editing || !owner) && savedPhone) {
     const digits = savedPhone.replace(/[^\d+]/g, "");
     return (
       <section className="rounded-card bg-white p-4 shadow-soft">
@@ -292,7 +323,7 @@ function ContactCard({
               {savedName || t("emergency.noName")} · {savedPhone}
             </p>
           </div>
-          <button
+          {owner && <button
             type="button"
             onClick={() => {
               setName(savedName);
@@ -302,7 +333,7 @@ function ContactCard({
             className="text-xs text-petrol underline"
           >
             {t("action.edit")}
-          </button>
+          </button>}
         </div>
         <div className="mt-3 flex gap-2">
           <a
@@ -322,6 +353,7 @@ function ContactCard({
     );
   }
 
+  if (!owner) return null;
   return (
     <section className="rounded-card bg-white p-4 shadow-soft">
       <h2 className="text-base font-extrabold text-ink">{title}</h2>
@@ -378,11 +410,7 @@ function ContactCard({
 }
 
 // Blood type / allergies saved in the carné perinatal tool, if any.
-function ClinicalLine() {
-  const clinical = useLiveQuery(async () => {
-    const rows = await db().clinical.toArray();
-    return rows[0] ?? null;
-  }, []);
+function ClinicalLine({ clinical }: { clinical: Details }) {
   if (!clinical?.bloodType && !clinical?.allergies) return null;
   return (
     <p className="mt-2 rounded-tile bg-sage/10 p-3 text-sm text-ink">

@@ -65,6 +65,7 @@ export interface PushBackend {
    * non-null owner — and every other field is a plain overwrite.
    */
   upsertSubscription(input: {
+    refreshOnly?: boolean;
     endpoint: string;
     p256dh: string;
     auth: string;
@@ -114,6 +115,8 @@ export interface PushBackend {
 // Force rollback of any provisional destination when the old endpoint vanished.
 class UnknownRotationEndpoint extends Error {}
 
+export class UnknownPushSubscription extends Error {}
+
 /** The real thing. Constructed once per request. */
 export function drizzlePushBackend(database: Database, guardedOwners?: readonly string[]): PushBackend {
   return {
@@ -128,10 +131,15 @@ export function drizzlePushBackend(database: Database, guardedOwners?: readonly 
       // requests otherwise share missing-key gap locks and deadlock on INSERT.
       // An existing row is unchanged until the owner guards below pass; a
       // refusal rolls this reservation back with the surrounding transaction.
-      await tx.insert(pushSubscriptions).values(values)
-        .onDuplicateKeyUpdate({ set: { endpoint: input.endpoint } });
+      if (!input.refreshOnly) {
+        await tx.insert(pushSubscriptions).values(values)
+          .onDuplicateKeyUpdate({ set: { endpoint: input.endpoint } });
+      }
       const [existing] = await tx.select({ userId: pushSubscriptions.userId }).from(pushSubscriptions)
         .where(eq(pushSubscriptions.endpoint, input.endpoint)).for("update");
+      // Never rely on the route's earlier owner lookup for existence. A
+      // deletion may have committed while the request waited for its locks.
+      if (input.refreshOnly && !existing) throw new UnknownPushSubscription();
       if (existing?.userId && guardedOwners && !guardedOwners.includes(existing.userId)) throw new AccountWriteDenied();
       // Account switching signs out/unsubscribes first. A captured endpoint
       // cannot be rebound from one non-null owner to another by a plain POST.

@@ -38,6 +38,7 @@ export function publicVapidKey(): string | null {
 // ---------------------------------------------------------------------------
 
 export interface SubscriptionInput {
+  refreshOnly?: boolean;
   endpoint: string;
   p256dh: string;
   auth: string;

@@ -25,6 +25,15 @@ function fixture(options: { missing?: boolean; failInsert?: boolean; owner?: str
 }
 
 describe("atomic schedule replacement SQL", () => {
+  it("refuses a disappeared refresh endpoint under lock without reserving it", async () => {
+    const { backend, calls } = fixture({ missing: true });
+    await expect(backend.upsertSubscription({
+      endpoint: "fixture", p256dh: "synthetic", auth: "synthetic", categories: [], userId: null, refreshOnly: true,
+    })).rejects.toThrow();
+    expect(calls.map(call => call.sql.split(" ")[0])).toEqual(["begin", "select", "rollback"]);
+    expect(calls[1]?.sql).toContain("for update");
+  });
+
   it("locks the existing endpoint and reminders inside one transaction, deduplicates and excludes already sent events", async () => {
     const { backend, calls } = fixture();
     await backend.replacePendingReminders("endpoint-fixture", "consejos", [100, 200, 200, 300]);

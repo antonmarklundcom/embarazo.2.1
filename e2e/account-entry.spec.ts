@@ -100,10 +100,37 @@ test("a different account cannot open the device's existing pregnancy", async ({
   await serveAccount(context, account);
   await page.goto("/");
   await expect(page.getByText("Tip de hoy")).toBeVisible();
+  const reset = page.getByRole("button", { name: "Borrar los datos de este teléfono" });
+  await expect(reset).toHaveCount(0);
   account.current = "other";
   await page.goto("/herramientas/resumen");
   await expect(page.getByRole("heading", { name: "Este teléfono tiene datos de otra cuenta" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Descargar/ })).toHaveCount(0);
+  const counts = () => page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("mibebe");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const results = await Promise.all(["profile", "pregnancy", "syncState"].map(store => new Promise<number>((resolve, reject) => {
+      const request = database.transaction(store).objectStore(store).count();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    })));
+    database.close();
+    return results;
+  });
+  const before = await counts();
+  expect(before.every(count => count > 0)).toBe(true);
+  await reset.click();
+  await expect(page.getByRole("alert")).toContainText("no llegó a guardarse en la otra cuenta");
+  await expect(page.getByRole("alert")).toContainText("ninguna cuenta en el servidor");
+  await page.getByRole("button", { name: "Cancelar" }).click();
+  expect(await counts()).toEqual(before);
+  await reset.click();
+  await page.getByRole("button", { name: "Sí, borrar los datos del teléfono" }).click();
+  await expect(page).toHaveURL(/\/cuenta$/);
+  expect(await counts()).toEqual([0, 0, 0]);
 });
 
 test("local-owner changes in another tab revoke an already-open private screen", async ({ page, context }) => {

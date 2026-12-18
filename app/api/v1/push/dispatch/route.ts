@@ -40,7 +40,7 @@ function timingSafeEqual(a: string, b: string): boolean {
 
 export async function POST(req: NextRequest) {
   const secret = process.env.PUSH_DISPATCH_SECRET?.trim();
-  if (!secret || !isPushConfigured()) {
+  if (!secret) {
     return NextResponse.json({ error: "no disponible" }, { status: 404 });
   }
 
@@ -56,12 +56,27 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "no disponible" }, { status: 404 });
   }
 
-  const backend = drizzlePushBackend(database);
+  const start = performance.now();
   const now = Date.now();
+  const maintain = async () => {
+    try {
+      return await runMaintenance(database, now, Math.min(start + 35_000, performance.now() + 25_000));
+    } catch {
+      return { ok: false, step: "maintenance" };
+    }
+  };
+  const mode = req.nextUrl.searchParams.get("mode");
+  if (mode === "maintenance") {
+    return NextResponse.json({ maintenance: await maintain() }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (mode !== null || !isPushConfigured()) {
+    return NextResponse.json({ error: "no disponible" }, { status: 404 });
+  }
+  const backend = drizzlePushBackend(database);
   const result = await dispatchDueReminders(backend, now);
   await pruneSentReminders(backend, now - PRUNE_AFTER_MS);
   // F02/F19 housekeeping; a failure here must not fail the dispatch.
-  const maintenance = await runMaintenance(database, now).catch(() => null);
+  const maintenance = await maintain();
 
   // Counts only — how many were due, sent, expired, failed or left. Nothing here
   // identifies a device or says what any notification was about.

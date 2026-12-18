@@ -89,7 +89,7 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
     // stores the neutral state for a `paused: true` publish whatever else it
     // carries; sending nulls is the device keeping its half of that.
     const paused = isTrackingPaused(profile);
-    notePaused(paused);
+    notePaused(profile?.pausedAt);
     if (paused) {
       const res = await fetch(URL_PATH, {
         method: "POST",
@@ -102,6 +102,9 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
           nextAppointmentAt: null,
           babyName: null,
           paused: true,
+          // Which pause this is, so only a resume of it (or a later one)
+          // lifts it on the server.
+          pausedAt: profile!.pausedAt,
         }),
       });
       return res.ok;
@@ -133,7 +136,9 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
         // Only a resume THIS phone observed lifts a pause on the server
         // (lib/pausa/marker.ts). An ordinary publish omits the key, so a phone
         // that has not synced the pause yet cannot undo it.
-        ...(resuming ? { paused: false } : {}),
+        ...(resuming
+          ? { paused: false, ...(resuming.pausedAt !== undefined ? { pausedAt: resuming.pausedAt } : {}) }
+          : {}),
         sharing: preferences,
         extras,
       }),

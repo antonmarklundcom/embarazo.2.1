@@ -1431,3 +1431,62 @@ describe("piece 0.13 — who may lift a pause", () => {
     expect((await readSnapshotFor(backend, FAMILY, pregnancyId))!.snapshot?.week).toBe(25);
   });
 });
+
+describe("piece 0.13 — a resume lifts only the pause it saw", () => {
+  const P1 = NOW - 10_000;
+  const P2 = NOW - 1_000;
+
+  it("(1) B saw pause 1 and its resume; A pauses again; B's stale resume leaves it paused", async () => {
+    const { backend, pregnancyId } = await setUp({ family: FAMILY });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true, P1);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false, P1);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true, P2);
+
+    // B reconnects before syncing pause 2 and publishes its resume of pause 1.
+    await publishSnapshot(backend, pregnancyId, { ...SNAPSHOT, week: 30 }, SHARING_DEFAULTS, emptyExtras(), false, P1);
+    expect((await readSnapshotFor(backend, FAMILY, pregnancyId))!.snapshot).toEqual(pausedSnapshot(NOW));
+    // …and an ordinary publish from it does nothing either.
+    await publishSnapshot(backend, pregnancyId, { ...SNAPSHOT, week: 30 }, SHARING_DEFAULTS);
+    expect(await isTrackingPausedFor(backend, pregnancyId)).toBe(true);
+  });
+
+  it("(2)/(3) a resume of the stored pause lifts it, and the family sees the week on the next publish", async () => {
+    const { backend, pregnancyId } = await setUp({ family: FAMILY });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true, P2);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false, P2);
+    await publishSnapshot(backend, pregnancyId, { ...SNAPSHOT, week: 25 }, SHARING_DEFAULTS);
+    expect((await readSnapshotFor(backend, FAMILY, pregnancyId))!.snapshot?.week).toBe(25);
+  });
+
+  it("(5) two phones pausing together keep the later pause; a resume of it lifts, one of the earlier does not", async () => {
+    const { backend, pregnancyId } = await setUp({ family: FAMILY });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true, P2);
+    // The other phone's earlier pause arrives second: it must not replace P2.
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true, P1);
+    expect(backend.snapshots.get(pregnancyId)!.dueDate).toBe(P2);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false, P1);
+    expect(await isTrackingPausedFor(backend, pregnancyId)).toBe(true);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false, P2);
+    expect(await isTrackingPausedFor(backend, pregnancyId)).toBe(false);
+  });
+
+  it("(4) a resume without an identity lifts only a pause stored without one", async () => {
+    const { backend, pregnancyId } = await setUp({ family: FAMILY });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true, P2);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false);
+    expect(await isTrackingPausedFor(backend, pregnancyId)).toBe(true);
+
+    const other = await setUp({ family: FAMILY });
+    await publishSnapshot(other.backend, other.pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true);
+    await publishSnapshot(other.backend, other.pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), false);
+    expect(await isTrackingPausedFor(other.backend, other.pregnancyId)).toBe(false);
+  });
+
+  it("never shows the pause identity to a companion (neutral key set and values unchanged)", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS, emptyExtras(), true, P2);
+    const view = await readSnapshotFor(backend, PARTNER, pregnancyId);
+    expect(view!.snapshot).toEqual(pausedSnapshot(NOW));
+    expect(JSON.stringify(view)).not.toContain(String(P2));
+  });
+});

@@ -146,6 +146,9 @@ const ActionSchema = z.discriminatedUnion("action", [
       // Piece 0.13 — "Pausar el seguimiento". True stores the neutral state
       // only; false resumes; absent (an older app) never lifts a pause.
       paused: z.boolean().optional(),
+      // The `pausedAt` being paused (with true) or resumed (with false), so a
+      // stale resume of an earlier pause cannot lift a later one.
+      pausedAt: z.number().int().positive().optional(),
       // K3 — the owner's per-field sharing levels and the values they unlock.
       // Absent means off / nothing, so a client that predates K3 publishes
       // exactly what it always did and shares nothing new.
@@ -468,6 +471,7 @@ async function performSharingAction(
       data.sharing ?? SHARING_DEFAULTS,
       data.extras ?? emptyExtras(),
       data.paused,
+      data.pausedAt,
     );
     return NextResponse.json({ ok: true }, { headers: HEADERS });
   }

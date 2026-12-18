@@ -502,10 +502,14 @@ function pauseWasApplied(): boolean {
 }
 
 /** The pause and the mode, read off the profile row. Unreadable = not paused. */
-async function readPause(): Promise<{ paused: boolean; mode: AppMode | undefined }> {
+async function readPause(): Promise<{
+  paused: boolean;
+  mode: AppMode | undefined;
+  pausedAt?: number | null;
+}> {
   try {
     const profile = notDeleted(await db().profile.toArray())[0];
-    return { paused: isTrackingPaused(profile), mode: profile?.mode };
+    return { paused: isTrackingPaused(profile), mode: profile?.mode, pausedAt: profile?.pausedAt };
   } catch {
     return { paused: false, mode: undefined };
   }
@@ -746,11 +750,11 @@ export async function refreshWeeklyTips(): Promise<void> {
   // it is the "she opened the app" signal. Recorded before the subscription
   // check so the anchor exists even while push is off.
   recordAppOpen();
-  const { paused } = await readPause();
+  const { paused, pausedAt } = await readPause();
   // Piece 0.13: an app start is also when this phone sees a pause or resume
   // that sync brought. A resume it has not delivered yet is published now,
   // so a resume made offline does not leave the family on the neutral line.
-  notePaused(paused);
+  notePaused(pausedAt);
   if (resumePending(paused)) void publishCompanionSnapshot().catch(() => false);
   await writeNotificationPolicy(categoriesWhilePaused(readLocalCategories(), paused));
   const subscription = await existingSubscription();

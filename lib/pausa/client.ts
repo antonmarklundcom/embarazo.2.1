@@ -24,10 +24,11 @@ export async function setTrackingPaused(paused: boolean): Promise<boolean> {
   try {
     const profile = notDeleted(await db().profile.toArray())[0];
     if (profile?.id === undefined) return false;
-    await db().profile.update(profile.id, pausePatch(paused));
+    const patch = pausePatch(paused);
+    await db().profile.update(profile.id, patch);
     // Seen here, so a later resume from this phone is delivered even if this
     // publish (or the resume's) never reaches the server.
-    notePaused(paused);
+    notePaused(patch.pausedAt);
   } catch {
     return false;
   }

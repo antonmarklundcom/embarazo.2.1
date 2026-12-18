@@ -153,6 +153,7 @@ test("pausing publishes the neutral snapshot and nothing week-by-week", async ({
     nextAppointmentAt: null,
     babyName: null,
     paused: true,
+    pausedAt: expect.any(Number),
   });
   // No message of any kind is sent to the family.
   expect(server.posts.filter((p) => p.action !== "publish")).toEqual([]);
@@ -161,6 +162,8 @@ test("pausing publishes the neutral snapshot and nothing week-by-week", async ({
   await expect.poll(() => server.posts.filter((p) => p.action === "publish" && p.paused === false).length).toBeGreaterThan(0);
   const resumed = server.posts.find((p) => p.action === "publish" && p.paused === false)!;
   expect(typeof resumed.week).toBe("number");
+  // The resume names the pause it ends, so a stale one cannot lift a later pause.
+  expect(resumed.pausedAt).toBe(server.posts.find((p) => p.action === "publish" && p.paused === true)!.pausedAt);
 
   await context.close();
 });

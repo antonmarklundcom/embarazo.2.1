@@ -81,12 +81,16 @@ export async function removePinSafely(pin: string): Promise<RemovePinOutcome> {
         if (!current || current.deletedAt || current.note !== row.note || current.noteEncrypted !== true) {
           throw new NoteChanged();
         }
-        // A real change of the note's form: the stamping hook marks it dirty
-        // with a fresh `updatedAt`, which is what lets the readable body reach
-        // the user's other devices.
+        // Queue the new representation, but remember the last actual edit.
+        // A fresh upload stamp alone would beat an unseen deletion on B.
+        const previousUpdatedAt = current.updatedAt ?? 0;
+        const at = Math.max(Date.now(), previousUpdatedAt + 1);
         await db().journalEntries.update(row.id, {
           note: plainEntries.get(row.id) ?? "",
           noteEncrypted: false,
+          updatedAt: at,
+          dirty: 1,
+          pinConversion: { at, previousUpdatedAt, wasDirty: current.dirty === 1 },
         });
       }
       // Re-read the entire pending set under the write lock. A version may

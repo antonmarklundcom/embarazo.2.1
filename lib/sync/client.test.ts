@@ -80,6 +80,108 @@ async function recover(id: number) {
   resumeSyncAfterFailedWipe();
 }
 
+it("discard blocks support resurrection", async () => {
+  const at = Date.now();
+  const id = await db().journalEntries.add({ ...entry, uid: remote.recordId, updatedAt: at - 1, note: "unsent" });
+  await sync({ ...remote, updatedAt: at, deletedAt: at, payload: null }, "stale");
+  const [conflict] = await unresolvedConflicts();
+  expect(conflict?.localPayload?.note).toBe("unsent");
+  await discardConflict(conflict!.id!);
+  expect(await db().conflicts.get(conflict!.id!)).toMatchObject({ resolved: 1, localPayload: null });
+  expect(await db().journalEntries.get(id)).toEqual({
+    id, uid: remote.recordId, updatedAt: at, deletedAt: at, dirty: 0,
+  });
+  await sync({ ...remote, updatedAt: at + 1, payload: null });
+  expect(notDeleted(await db().journalEntries.toArray())).toHaveLength(0);
+});
+
+it.each(["remote", "local"])("%s deletion purges hidden conflicts", async (source) => {
+  const id = await db().journalEntries.add({ ...entry, uid: remote.recordId, updatedAt: 1000, note: "mine" });
+  await sync(remote);
+  const [conflict] = await unresolvedConflicts();
+  expect(conflict?.localPayload?.note).toBe("mine");
+  const at = Date.now();
+  if (source === "remote") {
+    await sync({ ...remote, updatedAt: at, deletedAt: at, payload: null });
+  } else {
+    await softDelete("journalEntries", id, at);
+  }
+  const stamp = (await db().journalEntries.get(id))!.updatedAt;
+  if (source === "local") await pruneRecoveryData(Date.now() + 86_400_000);
+  expect(await db().conflicts.get(conflict!.id!)).toMatchObject({ resolved: 1, localPayload: null });
+  expect(await db().journalEntries.get(id)).toEqual({
+    id, uid: remote.recordId, updatedAt: stamp, deletedAt: at, dirty: source === "local" ? 1 : 0,
+  });
+  expect(JSON.parse(await (await exportBackup()).text()).tables.conflicts).toEqual([]);
+});
+
+it("a slower local deletion still wins", async () => {
+  const id = await db().journalEntries.add({ ...entry, uid: remote.recordId, updatedAt: 1000, note: "mine" });
+  await sync({ ...remote, updatedAt: Date.now() + 60_000 });
+  const [conflict] = await unresolvedConflicts();
+  await softDelete("journalEntries", id);
+  const deleted = await db().journalEntries.get(id);
+  expect(deleted!.updatedAt).toBeLessThan(conflict!.remoteUpdatedAt);
+  expect.soft(await unresolvedConflicts()).toHaveLength(0);
+  await recover(conflict!.id!);
+  expect(await db().journalEntries.get(id)).toEqual({
+    id, uid: remote.recordId, updatedAt: deleted!.updatedAt, deletedAt: deleted!.deletedAt, dirty: 1,
+  });
+  expect(await db().conflicts.get(conflict!.id!)).toMatchObject({ resolved: 1, localPayload: null });
+});
+
+it("the original deletion conflict survives the sweep", async () => {
+  const at = Date.now();
+  const id = await db().journalEntries.add({ ...entry, uid: remote.recordId, updatedAt: 1000, note: "mine" });
+  await sync({ ...remote, updatedAt: at, deletedAt: at, payload: null }, "stale");
+  await pruneRecoveryData(at + RESTORE_WINDOW_MS + 1);
+  const [conflict] = await unresolvedConflicts();
+  expect(conflict?.localPayload?.note).toBe("mine");
+  await recover(conflict!.id!);
+  expect(await db().journalEntries.get(id)).toMatchObject({ note: "mine", deletedAt: null, dirty: 1 });
+});
+
+it("discard rolls back both copies together", async () => {
+  const at = Date.now();
+  const id = await db().journalEntries.add({ ...entry, uid: remote.recordId, updatedAt: at - 1, note: "unsent" });
+  await sync({ ...remote, updatedAt: at, deletedAt: at, payload: null }, "stale");
+  const [conflict] = await unresolvedConflicts();
+  const before = await db().journalEntries.get(id);
+  vi.spyOn(db().conflicts, "update").mockRejectedValueOnce(new Error("failed discard"));
+  await expect(discardConflict(conflict!.id!)).rejects.toThrow("failed discard");
+  expect(await db().journalEntries.get(id)).toEqual(before);
+  expect(await unresolvedConflicts()).toEqual([conflict]);
+});
+
+it.each(["local", "remote"])("later %s deletion blocks recovery", async (source) => {
+  const id = await db().journalEntries.add({ ...entry, uid: remote.recordId, updatedAt: 1000, note: "mine" });
+  await sync(remote);
+  const [conflict] = await unresolvedConflicts();
+  const at = Date.now();
+  if (source === "local") await softDelete("journalEntries", id, at);
+  else await sync({ ...remote, updatedAt: at, deletedAt: at, payload: null });
+  const current = await db().journalEntries.get(id);
+  expect.soft(await unresolvedConflicts()).toHaveLength(0);
+  await recover(conflict!.id!);
+  expect(await db().journalEntries.get(id)).toEqual({
+    id, uid: remote.recordId, updatedAt: current!.updatedAt, deletedAt: at, dirty: current!.dirty,
+  });
+  expect(await db().conflicts.get(conflict!.id!)).toMatchObject({ resolved: 1, localPayload: null });
+});
+
+it("a fast phone keeps an incoming in-window delete", async () => {
+  const serverTime = Date.now();
+  const deletedAt = serverTime - 24 * 86_400_000;
+  const id = await db().journalEntries.add({ ...entry, uid: remote.recordId, updatedAt: 1000, dirty: 0, note: "kept" });
+  vi.spyOn(Date, "now").mockReturnValue(serverTime + 7 * 86_400_000);
+  const deletion = { ...remote, updatedAt: deletedAt, deletedAt, payload: null, serverUpdatedAt: deletedAt };
+  vi.stubGlobal("fetch", async (url: string) => Response.json({
+    accountId, serverTime, records: new URL(url).searchParams.has("limit") ? [] : [deletion],
+  }));
+  expect((await syncNow()).outcome).toBe("ok");
+  expect(await db().journalEntries.get(id)).toMatchObject({ deletedAt, note: "kept" });
+});
+
 it("keeps encrypted text through a newer edit and v4 backup, withholding it on both pushes", async () => {
   const { pin, id, note } = await encryptedEntry();
   const withheld = { ...entry, noteEncrypted: true, [WITHHELD_NOTE]: true };

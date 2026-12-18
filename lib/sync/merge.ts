@@ -36,6 +36,8 @@ export interface SyncMeta {
   deletedAt?: number | null;
   /** 1 when the row has local changes the server has not accepted yet. */
   dirty?: number;
+  /** Local only. A PIN conversion must check the server against the last real edit first. */
+  pinConversion?: { at: number; previousUpdatedAt: number; wasDirty: boolean };
 }
 
 export type LocalRow = SyncMeta & {
@@ -60,6 +62,7 @@ export const SYNC_META_FIELDS = [
   "updatedAt",
   "deletedAt",
   "dirty",
+  "pinConversion",
 ] as const;
 
 /**

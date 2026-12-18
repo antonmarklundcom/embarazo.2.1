@@ -14,10 +14,11 @@ import {
   mergeIncoming,
   minimalTombstone,
   toPayload,
+  WITHHELD_NOTE,
   type LocalRow,
   type SyncEnvelope,
 } from "./merge";
-import { pruneRecoveryData } from "./pruning";
+import { discardSupersededConflicts, laterDeletion, pruneRecoveryData } from "./pruning";
 import {
   MAX_PUSH_RECORDS,
   pullSince,
@@ -151,11 +152,13 @@ async function claimAccountLink(accountId: string, observedOwner: string | undef
 // Push
 // ---------------------------------------------------------------------------
 
-async function collectDirty(accountId: string): Promise<{store:SyncedStore; row:LocalRow}[]> {
+type DirtyRecord = { store: SyncedStore; row: LocalRow };
+
+async function collectDirty(accountId: string): Promise<DirtyRecord[]> {
   const instance = db();
   return instance.transaction("r", [...SYNCED_STORES, "syncState"], async () => {
     await assertLocalAccountOwner(instance, accountId);
-    const out: {store:SyncedStore; row:LocalRow}[] = [];
+    const out: DirtyRecord[] = [];
     for (const store of SYNCED_STORES) {
       const rows = await instance.table(store).where("dirty").equals(1).toArray() as LocalRow[];
       for (const row of rows) out.push({store,row});
@@ -201,14 +204,20 @@ async function markClean(
       | undefined;
     if (!row || row.id === undefined) return;
     if (row.updatedAt !== pushedUpdatedAt) return;
-    await table.update(row.id, { dirty: 0 });
+    await table.update(row.id, { dirty: 0, ...(row.pinConversion ? { pinConversion: undefined } : {}) });
   });
 }
 
 type StaleNote = { recordId: string; updatedAt: number };
 
-async function push(accountId: string, signal: AbortSignal, staleNotes: StaleNote[]): Promise<number> {
-  const dirty = await collectDirty(accountId);
+function pendingConversion(row: LocalRow) {
+  // A subsequent user edit or delete has its own stamp and follows ordinary LWW.
+  const stamp = row.pinConversion;
+  if (!stamp || row.deletedAt || row.dirty !== 1) return;
+  if (row.updatedAt === Math.max(stamp.at, stamp.previousUpdatedAt + 1)) return stamp;
+}
+
+async function push(accountId: string, signal: AbortSignal, staleNotes: StaleNote[], dirty: DirtyRecord[]): Promise<number> {
   if (dirty.length === 0) return 0;
 
   let pushed = 0;
@@ -295,6 +304,7 @@ async function observeEpoch(epoch: number | undefined, accountId: string): Promi
 async function applyIncoming(
   incoming: SyncEnvelope,
   accountId: string,
+  recoveryTime: number,
 ): Promise<{ applied: boolean; conflict: boolean }> {
   const store = incoming.store;
 
@@ -310,7 +320,13 @@ async function applyIncoming(
       | LocalRow
       | undefined;
 
-    const merged = mergeIncoming(store, incoming, local);
+    const conversion = store === "journalEntries" && local && pendingConversion(local);
+    // PIN removal is not an edit. A delete that beat the original note
+    // must still win, and only a genuine unsent edit merits a conflict.
+    const compared = conversion && local
+      ? { ...local, updatedAt: conversion.previousUpdatedAt, dirty: conversion.wasDirty ? 1 : 0 }
+      : local;
+    const merged = mergeIncoming(store, incoming, compared);
     if (!merged.apply || !merged.row) {
       return { applied: false, conflict: false };
     }
@@ -329,8 +345,18 @@ async function applyIncoming(
       await db().conflicts.add(conflict);
     }
 
+    // A withheld update or a support restore supplies no replacement text.
+    // Keep the new metadata AND queue the surviving text for this pull's push.
+    if (conversion && !incoming.deletedAt &&
+        (incoming.payload === null || incoming.payload[WITHHELD_NOTE] === true)) {
+      merged.row.updatedAt = Math.max(conversion.at, incoming.updatedAt + 1);
+      merged.row.dirty = 1;
+      merged.row.pinConversion = { ...conversion, previousUpdatedAt: incoming.updatedAt };
+    }
     // A long-offline phone may first see this delete after the daily sweep.
-    const row = expiredDeletion(merged.row, Date.now()) ? minimalTombstone(store, merged.row) : merged.row;
+    const discarded = store === "journalEntries" && await discardSupersededConflicts(merged.row);
+    const row = discarded || expiredDeletion(merged.row, recoveryTime)
+      ? minimalTombstone(store, merged.row) : merged.row;
     await table.put(row as never);
 
     return { applied: true, conflict: merged.conflict !== null };
@@ -384,6 +410,10 @@ async function pull(accountId: string, signal: AbortSignal): Promise<{ pulled: n
       continue;
     }
 
+    // The server's wall clock advances even if the account has no new rows.
+    // It bounds retention only. Never advance the pull cursor from serverTime.
+    const recoveryTime = Math.min(Date.now(), body.serverTime ?? (stored || Date.now()));
+    if (!cursor && body.serverTime) await pruneRecoveryData(recoveryTime, accountId).catch(() => {});
     for (const record of body.records) {
       signal.throwIfAborted();
       highWater = Math.max(highWater, record.serverUpdatedAt);
@@ -393,7 +423,7 @@ async function pull(accountId: string, signal: AbortSignal): Promise<{ pulled: n
         updatedAt: record.updatedAt,
         deletedAt: record.deletedAt ?? null,
         payload: record.payload ?? null,
-      }, accountId);
+      }, accountId, recoveryTime);
       if (result.applied) pulled += 1;
       if (result.conflict) conflicts += 1;
     }
@@ -588,8 +618,15 @@ async function performSync(): Promise<SyncSummary> {
     let pushed = 0;
     let pushError: unknown = null;
     const staleNotes: StaleNote[] = [];
+    const conversions = new Map<string, number>();
     try {
-      pushed = await push(accountId, operation.signal, staleNotes);
+      const ordinary = (await collectDirty(accountId)).filter(({ store, row }) => {
+        const conversion = store === "journalEntries" && pendingConversion(row);
+        if (!conversion) return true;
+        conversions.set(row.uid, conversion.at);
+        return false;
+      });
+      pushed = await push(accountId, operation.signal, staleNotes, ordinary);
     } catch (err) {
       if (err instanceof LocalAccountChanged || operation.signal.aborted || (err instanceof SyncHttpError && (err.status === 401 || err.status === 404 || err.status === 409))) {
         throw err;
@@ -600,6 +637,16 @@ async function performSync(): Promise<SyncSummary> {
     for (const note of staleNotes) {
       await markClean("journalEntries", note.recordId, note.updatedAt, accountId);
     }
+    // Never send the pre-pull snapshot. Recheck ownership and only send
+    // unchanged conversions covered by this complete, successful pull.
+    if (conversions.size) {
+      const surviving = (await collectDirty(accountId)).filter(({ store, row }) => {
+        const conversion = store === "journalEntries" && pendingConversion(row);
+        return conversion && conversions.get(row.uid) === conversion.at;
+      });
+      pushed += await push(accountId, operation.signal, [], surviving);
+    }
+    // A failed ordinary batch must not starve conversions after a successful pull.
     if (pushError) throw pushError;
 
     if (decision === "adopt") {
@@ -762,12 +809,27 @@ export function startSync(): () => void {
 // ---------------------------------------------------------------------------
 
 export async function unresolvedConflicts(): Promise<ConflictRow[]> {
-  return db().conflicts.where("resolved").equals(0).toArray();
+  const instance = db();
+  const journal = instance.table<LocalRow, number>("journalEntries");
+  return instance.transaction("r", journal, instance.conflicts, async () => {
+    const pending = await instance.conflicts.where("resolved").equals(0).toArray();
+    if (!pending.length) return [];
+    const rows = await journal.where("uid").anyOf(pending.map((item) => item.recordId)).toArray();
+    const current = new Map(rows.map((row) => [row.uid, row]));
+    return pending.filter((item) => !laterDeletion(item, current.get(item.recordId)));
+  });
 }
 
-/** Dismiss a conflict, keeping the version that won. */
+/** Discard both copies atomically. Support must not revive the discarded text. */
 export async function discardConflict(id: number): Promise<void> {
-  await db().conflicts.update(id, { resolved: 1, localPayload: null });
+  await syncBookkeeping(["journalEntries", "conflicts"], async () => {
+    const conflict = await db().conflicts.get(id);
+    if (!conflict || conflict.resolved !== 0 || conflict.store !== "journalEntries") return;
+    const journal = db().table<LocalRow, number>("journalEntries");
+    const current = await journal.where("uid").equals(conflict.recordId).first();
+    if (current?.deletedAt) await journal.put(minimalTombstone("journalEntries", current));
+    await db().conflicts.update(id, { resolved: 1, localPayload: null });
+  });
 }
 
 /** Older devices saved a withheld marker or null. Only explicit dismissal is safe there. */
@@ -789,9 +851,15 @@ export async function restoreConflict(id: number): Promise<void> {
   const journal = instance.table<LocalRow, number>("journalEntries");
   const restored = await instance.transaction("rw", journal, instance.conflicts, async () => {
     const conflict = await instance.conflicts.get(id);
-    if (!conflict || !canRestoreConflict(conflict)) return false;
-
+    if (!conflict || conflict.resolved !== 0 || conflict.store !== "journalEntries") return false;
     const current = await journal.where("uid").equals(conflict.recordId).first();
+    // The banner may have been open in another tab when the deletion arrived.
+    // Equality is the deletion that caused the conflict and remains recoverable.
+    if (laterDeletion(conflict, current)) {
+      await discardConflict(id);
+      return false;
+    }
+    if (!canRestoreConflict(conflict)) return false;
     // A remote clock may be ahead, and the winner may have changed again
     // since the banner appeared. An exact tie would lose on the server.
     const updatedAt = Math.max(Date.now(), conflict.remoteUpdatedAt + 1, (current?.updatedAt ?? 0) + 1);

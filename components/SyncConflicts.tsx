@@ -2,8 +2,7 @@
 
 import { useLiveQuery } from "dexie-react-hooks";
 
-import { db } from "@/lib/db";
-import { canRestoreConflict, discardConflict, restoreConflict } from "@/lib/sync/client";
+import { canRestoreConflict, discardConflict, restoreConflict, unresolvedConflicts } from "@/lib/sync/client";
 
 // BUILD-PLAN A3. "Journal-note conflicts are kept as a `conflicts` row and
 // surfaced, never silently dropped" — this is the surfacing half. Without a
@@ -22,10 +21,7 @@ function formatDate(ms: number): string {
 }
 
 export function SyncConflicts() {
-  const conflicts = useLiveQuery(
-    () => db().conflicts.where("resolved").equals(0).toArray(),
-    [],
-  );
+  const conflicts = useLiveQuery(unresolvedConflicts, []);
 
   if (!conflicts || conflicts.length === 0) return null;
 

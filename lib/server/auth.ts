@@ -23,6 +23,7 @@ import { syncAdminRoleFromAllowlist } from "./admin";
 import { sendVerificationFor } from "./emailVerification";
 import { finishPendingDeletions } from "./account";
 import { logAuthFailure } from "./authDiagnostics";
+import { SessionUnavailableError } from "./sessionUnavailable";
 import {
   CONSENT_COOKIE,
   CONSENT_VERSION,
@@ -61,14 +62,22 @@ import { AUTH_RATE_LIMIT, clientKeyFromHeaders, isRateLimited } from "@/lib/rate
  *   this used to be folded into "unknown", so a token for an erased account
  *   kept resolving to its id on every other device — and kept writing health
  *   records and minting upload URLs for an account that no longer existed.)
- * - `unknown`: no database, or the query threw. The session is left alone
- *   rather than signing everybody out: a revocation feature that logs the
- *   whole userbase out during a database hiccup is worse than one that is
- *   late, and every route that writes needs the same database anyway.
+ * - `unavailable`: a database is configured but the query threw. Wave 0
+ *   item 0.5 (A02): this used to be folded into "unknown" and the token was
+ *   accepted WITHOUT the version check, so a revoked token worked again for
+ *   as long as the database was failing. It is now neither accepted nor
+ *   signed out: `getSession()` throws `SessionUnavailableError` and API
+ *   routes answer 503 + Retry-After (./sessionUnavailable.ts). Signing out
+ *   would make the phone drop its offline grant over a database hiccup.
+ * - `unknown`: no database configured (local-only mode). Unreachable through
+ *   `getSession()` and the Auth.js handlers, which both stop at
+ *   `isAuthAvailable()` (it requires a database); kept as "leave the session
+ *   alone" so the local-only path behaves exactly as before.
  */
 type AccountState =
   | { kind: "live"; version: number }
   | { kind: "gone" }
+  | { kind: "unavailable" }
   | { kind: "unknown" };
 
 async function accountState(userId: string): Promise<AccountState> {
@@ -82,7 +91,7 @@ async function accountState(userId: string): Promise<AccountState> {
     if (!row || row.deletedAt) return { kind: "gone" };
     return { kind: "live", version: row.sessionVersion };
   } catch {
-    return { kind: "unknown" };
+    return { kind: "unavailable" };
   }
 }
 
@@ -103,6 +112,12 @@ declare module "next-auth" {
     sessionVersion?: number;
   }
   interface Session {
+    /**
+     * A02 — set only by the session callback when the account could not be
+     * checked. `getSession()` turns it into `SessionUnavailableError`; the
+     * user id beside it is always empty, so nothing can read it as a session.
+     */
+    sessionUnavailable?: true;
     user: {
       id: string;
       name?: string | null;
@@ -337,6 +352,9 @@ function buildConfig(): NextAuthConfig {
           if (typeof user.sessionVersion === "number") {
             token.sessionVersion = user.sessionVersion;
           } else {
+            // A02: a null stamp is never accepted later. Once the database
+            // answers, `null !== version` signs the token out; while it does
+            // not, the session callback refuses it as unavailable.
             const state = await accountState(user.id);
             token.sessionVersion = state.kind === "live" ? state.version : null;
           }
@@ -352,11 +370,22 @@ function buildConfig(): NextAuthConfig {
         // already treats a missing id that way (`getSession()` is null-checked
         // everywhere), so revocation needs no new branch anywhere.
         const state = await accountState(token.sub);
+        // A02: the database could not be asked. Not accepted (a revoked token
+        // must not slip through) and not signed out (no wipe, no redirect):
+        // a marker `getSession()` turns into a retryable error. Returning
+        // normally rather than throwing matters — a throw here makes Auth.js
+        // clear the session cookie, which is a sign-out.
+        // Neither refusal carries the name, address or picture from the token:
+        // Auth.js's own `/api/auth/session` endpoint answers with whatever
+        // this returns, without passing through `getSession()`.
+        if (state.kind === "unavailable") {
+          return { ...session, sessionUnavailable: true, user: { id: "" } };
+        }
         if (
           state.kind === "gone" ||
           (state.kind === "live" && token.sessionVersion !== state.version)
         ) {
-          return { ...session, user: { ...session.user, id: "" } };
+          return { ...session, user: { id: "" } };
         }
 
         session.user.id = token.sub;
@@ -492,13 +521,26 @@ export const handlers = {
 };
 
 /**
- * The current session, or null. Never throws: when auth is unconfigured it
- * returns null without touching cookies, so a page that renders the signed-out
- * state stays renderable in local-only mode.
+ * The current session, or null. When auth is unconfigured it returns null
+ * without touching cookies, so a page that renders the signed-out state stays
+ * renderable in local-only mode.
+ *
+ * @throws SessionUnavailableError when a token was presented but the database
+ *         could not say whether it is still valid (A02). API routes wrap their
+ *         handlers in `answerSessionUnavailable()` to answer 503; pages fall
+ *         through to their error boundary ("Reintentar").
  */
 export async function getSession(): Promise<Session | null> {
   if (!isAuthAvailable()) return null;
-  return (await instance().auth()) ?? null;
+  const session = (await instance().auth()) ?? null;
+  if (session?.sessionUnavailable) throw new SessionUnavailableError();
+  // A spent token (revoked, or its account gone) comes back from the session
+  // callback as a session with no user id. That is signed out, and it is said
+  // here once: `/cuenta` and the account block in Ajustes test `if (session)`,
+  // and used to show "Ya entraste" with her name for a token every protected
+  // route was already refusing.
+  if (session && !session.user?.id) return null;
+  return session;
 }
 
 /** Start a provider sign-in. Redirects (throws NEXT_REDIRECT) on success. */

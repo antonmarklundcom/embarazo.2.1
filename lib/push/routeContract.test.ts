@@ -44,7 +44,11 @@ describe("the endpoint is whitelisted before it is stored", () => {
 describe("the route is throttled on every verb that writes", () => {
   it("checks the limiter in POST and DELETE", () => {
     for (const verb of ["POST", "DELETE"]) {
-      const start = ROUTE.indexOf(`export async function ${verb}(`);
+      // POST is wrapped for A02 (`answerSessionUnavailable(handlePOST)`).
+      const start = Math.max(
+        ROUTE.indexOf(`export async function ${verb}(`),
+        ROUTE.indexOf(`async function handle${verb}(`),
+      );
       expect(start, verb).toBeGreaterThan(-1);
       const body = ROUTE.slice(start, start + 400);
       expect(body, verb).toContain("throttled(req)");
@@ -108,7 +112,7 @@ describe("the route schedules only what the device may schedule", () => {
 
   it("bounds both schedules, not just the one that existed first", () => {
     // An unbounded list is how one request enqueues a year of pokes.
-    const post = ROUTE.slice(ROUTE.indexOf("export async function POST("));
+    const post = ROUTE.slice(ROUTE.indexOf("async function handlePOST("));
     for (const field of ["reminders", "consejos"]) {
       expect(post, field).toContain(`bounded(${field})`);
     }
@@ -120,7 +124,7 @@ describe("the route schedules only what the device may schedule", () => {
     // precisely so that topping up the tips on every app open cannot cancel
     // the K8 companion control reminder, which is scheduled from data that
     // call site does not have.
-    const post = ROUTE.slice(ROUTE.indexOf("export async function POST("));
+    const post = ROUTE.slice(ROUTE.indexOf("async function handlePOST("));
     expect(post).toMatch(/if \(reminders\) \{/);
     expect(post).toMatch(/if \(consejos\) \{/);
   });
@@ -157,14 +161,14 @@ describe("the test-poke route cannot be aimed at somebody else's phone", () => {
   });
 
   it("requires a session and refuses another account's data", () => {
-    const post = TEST_ROUTE.slice(TEST_ROUTE.indexOf("export async function POST("));
+    const post = TEST_ROUTE.slice(TEST_ROUTE.indexOf("async function handlePOST("));
     expect(post.indexOf("getSession()")).toBeGreaterThan(-1);
     expect(post).toContain("refuseOtherAccount(req, userId)");
     expect(post).toContain("refuseCrossSite(req)");
   });
 
   it("checks ownership before scheduling the delayed form", () => {
-    const post = TEST_ROUTE.slice(TEST_ROUTE.indexOf("export async function POST("));
+    const post = TEST_ROUTE.slice(TEST_ROUTE.indexOf("async function handlePOST("));
     expect(post.indexOf("subscriptionEndpointsOf(userId)")).toBeLessThan(post.indexOf("after("));
   });
 

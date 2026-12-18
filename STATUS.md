@@ -1,6 +1,6 @@
 # STATUS: app.embarazo.com.py (Mi Bebé)
 
-Updated: 2026-11-26 20:50 (Paraguay) by the manager session (Claude Fable 5.2; workers on Opus 5.5, one on Sonnet 5.5)
+Updated: 2026-12-18 (cloud session, no laptop and no Codex) by the manager session (Claude Fable 5.2; code and one review by Opus 5.5; mapping by Sonnet 5.5)
 
 ## State
 waiting for Anton
@@ -20,10 +20,32 @@ All merged to `main` and deployed on 26 November 2026 unless a line says otherwi
 ## Running now
 Nothing.
 
-## Review, 17 December 2026 (not built)
-Full review and build plan by Claude Fable 5.2 with two blind Astra 6.3 reviews: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). No code changed. Astra advises no promotion and no Play submission until the plan's wave 0 is merged (privacy after sign-out, backup and restore, journal recovery, the control report, pause, reminders). The plan's section 6 has 10 questions for Anton.
+## Build after the 17 December review
+Plan: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). Code by Astra 6.3, diff reviews by Opus 5.5, managed and checked by Claude Fable 5.2.
+- **Merged to `main` on 17 December (PRs 180 to 183), deploy not checked on the live site:** three everyday bugs (favourite names, mood hiding a diary note, notes locked after PIN); control reminders that fire; the control report shows only what she chose; backup and restore refuse a damaged file, ask first, and carry kept note versions (backup format 4).
+- **Open, not merged:** journal recovery (PR for branch `fix/wave0-journal-recovery`). Checked locally together with everything above. Merge only after a two-phone test.
+- **Wave 0 still to build (9 of 14; 0.5 is built and in draft PR 185):** emergency page after sign-out, session check fails closed, photos off means off, sharing permissions and invitation codes, account deletion completes, sync leaves nothing behind, reminders and audit, pause, missing checks.
+- Waves 1 to 4 not started. Astra advises no promotion and no Play submission until wave 0 is merged.
+
+## Cloud session, 18 December 2026
+Run from a cloud container. It could not reach the laptop, `~/.claude/CLAUDE.md`, the briefs folder, Codex (Astra) or `heavy-run.ps1`, so nothing was dispatched to Astra and no Astra review happened.
+- **PR 185, draft: session check and AI pause fail closed (item 0.5).** Code by Opus 5.5, read and rerun by the manager on `a12f398`: verify green (vitest 2259, test:db 130, build), Playwright 45/45 on ten related specs. **Astra review of the diff still owed.** Not checked: a real database outage, `test:mysql`, a phone.
+- **PR 184 (journal recovery): read-only review by Opus 5.5** (not the Astra review that was asked for). No blocker. Five to fix before merging, none fixed (the fixes belong to Astra session `01a286d4`):
+  1. A remote deletion that meets an unsent edit keeps her text under the deletion marker as well as in the banner; after "Quedarme con la otra versión" a support restore can bring the discarded text back on this phone only (`lib/sync/merge.ts` `applyPayload`). [Opus; manager read `applyPayload`, not the whole path]
+  2. "Recuperar la mía" can recreate a note that was deleted after the banner appeared (`restoreConflict` in `lib/sync/client.ts` does not look at the current row's deletion). [Opus; confirmed by the manager]
+  3. A phone whose clock was once ahead stores a future clean-up stamp and the daily clean-up stops until that date (`lib/sync/pruning.ts`). [Opus; confirmed by the manager]
+  4. The 30 days are counted from the deleting phone's time against this phone's clock; a clock ahead clears a copy early. [Opus, impact plausible]
+  5. Removing the PIN restamps every locked note and pushes before pulling, so a note deleted on another phone can come back (older behaviour, but it breaks "deleting stays deleting"). [Opus, not rechecked]
+- **Brief drafts for 0.8, 0.9, 0.10, 0.11** in `prompts/wave0/` on branch `claude/loving-carson-m98dvt`. File map by Sonnet 5.5, all four claims confirmed in the code by that mapping. Not critiqued by Astra, not dispatched.
+- **Design task, manager's half:** six current screens at 360x740 and the hand-off brief for Astra in `docs/research/design-2026-12-18/` (same branch). Contrast figures recomputed by the manager: terracotta on rosa 3.65, on arena 3.87, sage on cream 3.69 (all fail); `terracotta-deep` passes on both tints. `docs/ARCHITECTURE.md` section 7 lists older colour values than `app/globals.css`. Mock-ups, comparison page and picks: not started (Astra's part first).
+- Open check carried on everything: nothing has been tested with Paraguayan mothers or signed by a clinical reviewer.
 
 ## Needs Anton
+From the 17 December build (questions in section 6 of the plan):
+- Look at the live app after the 17 December deploy: favourite a name twice, save a control without a time, open "Preparar mi control", make a backup and restore it.
+- Emergency details after sign-out: off by default with a switch? During a pause, the family sees a neutral line? A counts-only error counter? (Recommended: yes to all three.)
+- A two-phone test of journal recovery before its PR is merged.
+
 For a soft launch on the web:
 1. One real-phone test: sign in on a cheap Android, open Hoy, a week and pataditas, switch to airplane mode, open them again. Also: Ajustes → Avisos → test notification with the app closed. The Play short description says "Funciona sin internet"; it must be true before the listing is pasted.
 2. A monitored e-mail for support and deletion requests (`NEXT_PUBLIC_SUPPORT_EMAIL` on Hostinger); check sign-up and reset mail lands in the inbox.

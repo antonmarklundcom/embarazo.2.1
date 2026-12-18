@@ -12,6 +12,7 @@ vi.mock("./photoStorage", () => ({
   UPLOAD_URL_TTL_SECONDS: 900,
   deleteObject: async (_user: string, key: string) => {
     storage.deleted.push(key);
+    if (key.endsWith("/throws")) throw new Error(key);
     if (storage.fail) return false;
     storage.objects.delete(key); return true;
   },
@@ -118,7 +119,7 @@ describe("durable signed-upload cleanup obligations", () => {
     await rememberUploadIntent(database, "owner", "photoEntries", "r1", KEY, NOW);
     storage.objects.add(KEY); storage.fail = true;
     const firstCleanup = uploadRetentionUntil(EXPIRES) + 1;
-    expect(await retryUploadIntents(database, firstCleanup)).toBe(0);
+    await expect(retryUploadIntents(database, firstCleanup)).rejects.toThrow("upload-intents");
     expect(photos).toHaveLength(1);
     storage.fail = false;
     expect(await retryUploadIntents(database, firstCleanup + 1)).toBe(0);
@@ -152,10 +153,33 @@ describe("durable signed-upload cleanup obligations", () => {
     }
     const at = uploadRetentionUntil(EXPIRES) + 1;
     storage.fail = true;
-    await retryUploadIntents(database, at, 1);
-    await retryUploadIntents(database, at + 1, 1);
+    await expect(retryUploadIntents(database, at, 1)).rejects.toThrow("upload-intents");
+    await expect(retryUploadIntents(database, at + 1, 1)).rejects.toThrow("upload-intents");
     storage.fail = false;
     await retryUploadIntents(database, at + 2, 1);
     expect(storage.deleted).toEqual(["fotos/owner/photoEntries/r1", "fotos/owner/photoEntries/r2", "fotos/owner/photoEntries/r3"]);
   });
+});
+
+it("rotates a throwing intent and cleans the next one without leaking the key", async () => {
+  const { database, photos } = fixture();
+  await rememberUploadIntent(database, "owner", "photoEntries", "throws", KEY + "/throws", NOW);
+  await rememberUploadIntent(database, "owner", "photoEntries", "r1", KEY, NOW);
+  const at = uploadRetentionUntil(EXPIRES) + 1;
+  await expect(retryUploadIntents(database, at)).rejects.toThrow(/^upload-intents$/);
+  expect(storage.deleted).toEqual([KEY + "/throws", KEY]);
+  expect(photos.map(row => row.serverUpdatedAt)).toEqual([at, at]);
+});
+
+it("isolates thrown and false storage results during scheduled account cleanup", async () => {
+  const { database, photos } = fixture();
+  for (const recordId of ["throws", "r1"]) {
+    photos.push({ userId: "owner", store: "photoEntries", recordId, objectKey: KEY + "/" + recordId });
+  }
+  const progress = { deadline: Infinity, failed: false };
+  storage.fail = true;
+  await drizzleAccountExecutor(database, progress).deletePhotoBlobs("owner");
+  expect(progress.failed).toBe(true);
+  expect(storage.deleted).toEqual([KEY + "/throws", KEY + "/r1"]);
+  expect(photos).toHaveLength(2);
 });

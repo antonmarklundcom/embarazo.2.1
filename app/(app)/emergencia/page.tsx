@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useId, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
-  emergencyDetails, saveEmergencyContact, usePublicPageAccess, type OwnerAccess,
+  emergencyDetails, saveEmergencyContact, usePublicPageAccess, type EmergencyEditor,
 } from "@/lib/access/usePublicPageAccess";
 import { emergencia } from "@/lib/i18n/es-PY/emergencia";
 import { useProfile } from "@/lib/useProfile";
@@ -31,14 +31,16 @@ import {
 // Emergency mode: everything works offline and all contacts are local-only.
 export default function EmergenciaPage() {
   const access = usePublicPageAccess();
-  const owner = access.mode === "owner" ? access : null;
-  const accountId = access.mode === "public" ? null : access.accountId;
-  const result = useLiveQuery(async () => accountId ? emergencyDetails(accountId) : null, [accountId]);
+  const owner = access.mode === "owner" || access.mode === "localPreview" ? access : null;
+  // Only an explicit unbound preview has a null id. Public never queries details.
+  const accountId = access.mode === "public" ? undefined : access.accountId;
+  const result = useLiveQuery(async () => accountId === undefined ? null : emergencyDetails(accountId), [accountId]);
   const details = result?.accountId === accountId ? result : null;
   const localProfile = useProfile();
-  const profile = owner ? localProfile : null;
+  const profile = owner && !localProfile.loading ? localProfile : null;
   const t = useT();
   const afterBirth = profile?.birthDate !== undefined;
+  const bothStages = profile === null;
   const birthContext = afterBirth ? postpartumCallContext(profile.birthDate!) : null;
 
   return (
@@ -124,28 +126,26 @@ export default function EmergenciaPage() {
           </p>
         )}
         {details && <ClinicalLine clinical={details} />}
-        <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-ink/90">
-          {afterBirth ? AFTER_BIRTH_CALL_STEPS.map((step) => <li key={step}>{step}</li>) : CALL_SCRIPT_STEPS.map((step) => (
-            <li key={step.es}>
-              <Bilingual text={step} />
-            </li>
-          ))}
-        </ol>
+        {bothStages && <h3 className="mt-3 text-sm font-bold text-ink">{emergencia.pregnancySteps}</h3>}
+        {!afterBirth && (
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-ink/90">
+            {CALL_SCRIPT_STEPS.map((step) => (
+              <li key={step.es}>
+                <Bilingual text={step} />
+              </li>
+            ))}
+          </ol>
+        )}
+        {bothStages && <h3 className="mt-3 text-sm font-bold text-ink">{emergencia.afterBirthSteps}</h3>}
+        {(bothStages || afterBirth) && (
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-ink/90">
+            {AFTER_BIRTH_CALL_STEPS.map((step) => <li key={step}>{step}</li>)}
+          </ol>
+        )}
       </section>
 
       {/* Alarm signs */}
-      {afterBirth ? (
-        <>
-          <BirthAlarmSection title="Señales de alarma después del parto" signs={POSTPARTUM_ALARM_SIGNS} />
-          <BirthAlarmSection title="Señales de alarma en tu bebé" signs={BABY_ALARM_SIGNS} />
-          <p className="text-xs leading-relaxed text-muted">
-            Información general basada en las{" "}
-            <a href={MATERNAL_NEWBORN_ALARM_SOURCE} className="underline" target="_blank" rel="noopener noreferrer">
-              orientaciones del MSPBS para madres y recién nacidos (2025)
-            </a>. Si algo te preocupa aunque no aparezca en esta lista, consultá.
-          </p>
-        </>
-      ) : <section className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4">
+      {!afterBirth && <section className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4">
         <Bilingual
           as="div"
           className="text-base font-extrabold text-ink"
@@ -174,6 +174,18 @@ export default function EmergenciaPage() {
           {t("emergency.readFullGuide")}
         </Link>
       </section>}
+      {(bothStages || afterBirth) && (
+        <>
+          <BirthAlarmSection title="Señales de alarma después del parto" signs={POSTPARTUM_ALARM_SIGNS} />
+          <BirthAlarmSection title="Señales de alarma en tu bebé" signs={BABY_ALARM_SIGNS} />
+          <p className="text-xs leading-relaxed text-muted">
+            Información general basada en las{" "}
+            <a href={MATERNAL_NEWBORN_ALARM_SOURCE} className="underline" target="_blank" rel="noopener noreferrer">
+              orientaciones del MSPBS para madres y recién nacidos (2025)
+            </a>. Si algo te preocupa aunque no aparezca en esta lista, consultá.
+          </p>
+        </>
+      )}
 
       {/* Salud mental. Línea 155 is the MSPBS national mental-health line
           (free, 24 h), the same number already curated in
@@ -273,7 +285,7 @@ function ContactCard({
   phoneKey,
   namePlaceholder,
 }: {
-  owner: OwnerAccess | null;
+  owner: EmergencyEditor | null;
   row: Details;
   title: string;
   hint: string;

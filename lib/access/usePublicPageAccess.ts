@@ -19,7 +19,13 @@ export type OwnerAccess = {
   signal: AbortSignal;
   current: () => boolean;
 };
-type Access = { mode: "public"; localWeekPreview?: true } | { mode: "consented"; accountId: string } | OwnerAccess;
+export type EmergencyEditor = OwnerAccess | {
+  mode: "localPreview";
+  accountId: null;
+  signal: AbortSignal;
+  current: () => boolean;
+};
+type Access = typeof PUBLIC | { mode: "consented"; accountId: string } | EmergencyEditor;
 
 function stored(key: string) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -148,9 +154,17 @@ export function observePublicPageAccess(publish: (access: Access) => void) {
       if (!current()) return;
       // The entry gate never revokes or binds an account in test preview.
       if (!auth.accountRequired) {
-        if (owner === null) return show({ mode: "public", localWeekPreview: true });
+        if (owner === null) {
+          grant ??= new AbortController();
+          const { signal } = grant;
+          return show({ mode: "localPreview", accountId: null, signal, current: () => !signal.aborted && owner === null });
+        }
         mismatch = !!auth.accountId && auth.accountId !== owner;
         return readOnly();
+      }
+      if (access.mode === "localPreview") {
+        endEditing();
+        show(PUBLIC);
       }
       if (!auth.signedIn || !auth.accountId) return deny();
       const id = auth.accountId;
@@ -232,10 +246,10 @@ export function usePublicPageAccess() {
   return access;
 }
 
-export async function emergencyDetails(accountId: string) {
+export async function emergencyDetails(accountId: string | null) {
   const instance = db();
   return instance.transaction("r", instance.syncState, instance.profile, instance.clinical, async () => {
-    if ((await instance.syncState.get("default"))?.accountId !== accountId) return null;
+    if (((await instance.syncState.get("default"))?.accountId ?? null) !== accountId) return null;
     const profile = notDeleted(await instance.profile.toArray())[0];
     const clinical = notDeleted(await instance.clinical.toArray())[0];
     return {
@@ -249,7 +263,7 @@ export async function emergencyDetails(accountId: string) {
 
 type ContactChange = Pick<Profile, "sanatorioName" | "sanatorioPhone" | "emergencyContactName" | "emergencyContactPhone">;
 
-export async function saveEmergencyContact(access: OwnerAccess, id: number, changes: ContactChange) {
+export async function saveEmergencyContact(access: EmergencyEditor, id: number, changes: ContactChange) {
   const instance = db();
   if (!access.current()) return false;
   return instance.transaction("rw", instance.syncState, instance.profile, async (tx) => {
@@ -257,7 +271,7 @@ export async function saveEmergencyContact(access: OwnerAccess, id: number, chan
     access.signal.addEventListener("abort", abort, { once: true });
     tx.on("complete", () => access.signal.removeEventListener("abort", abort));
     tx.on("abort", () => access.signal.removeEventListener("abort", abort));
-    const owner = (await instance.syncState.get("default"))?.accountId;
+    const owner = (await instance.syncState.get("default"))?.accountId ?? null;
     const row = notDeleted(await instance.profile.toArray())[0];
     if (owner !== access.accountId || row?.id !== id || !access.current()) return false;
     await instance.profile.update(id, changes);

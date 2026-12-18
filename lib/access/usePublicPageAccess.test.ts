@@ -113,6 +113,7 @@ describe("public page access subscription", () => {
     const request = start(() => Response.json({ accountRequired: false, signedIn: false }));
     await vi.waitFor(() => expect(request).toHaveBeenCalled());
     expect(localStorage.getItem(VERIFIED_KEY)).toBe(cached);
+    expect(mode()).toBe("public");
   });
 
   it.each(["storage", "same-tab"])("rechecks after %s revocation without waiting for focus", async event => {
@@ -139,13 +140,35 @@ describe("public page access subscription", () => {
     expect(publish.mock.calls.every(([state]) => state.mode === "public")).toBe(true);
   });
 
-  it("limits account-free week preview to unbound test devices", async () => {
+  it("allows emergency reads and edits in local preview only while the phone is unbound", async () => {
     const preview = () => Response.json({ accountRequired: false, signedIn: false });
     await db().syncState.clear();
+    const id = await db().profile.add({ createdAt: 1, sanatorioName: "Original" });
     start(preview);
-    await vi.waitFor(() => expect(latest()).toEqual({ mode: "public", localWeekPreview: true }));
+    await vi.waitFor(() => expect(mode()).toBe("localPreview"));
+    const editor = latest();
+    if (editor?.mode !== "localPreview") throw new Error("missing preview");
+    expect(await saveEmergencyContact(editor, id, { sanatorioName: "Edited" })).toBe(true);
+    expect(await emergencyDetails(editor.accountId)).toMatchObject({ id, sanatorioName: "Edited" });
     await linked("owner");
+    expect(await emergencyDetails(editor.accountId)).toBeNull();
+    expect(await saveEmergencyContact(editor, id, { sanatorioName: "Late" })).toBe(false);
     await vi.waitFor(() => expect(latest()).toEqual({ mode: "public" }));
+    expect(editor.current()).toBe(false);
+    expect((await db().profile.get(id))?.sanatorioName).toBe("Edited");
+  });
+
+  it("ends the unbound preview when an account becomes required", async () => {
+    await db().syncState.clear();
+    const request = start(() => Response.json({ accountRequired: false, signedIn: false }));
+    await vi.waitFor(() => expect(mode()).toBe("localPreview"));
+    const editor = latest();
+    if (editor?.mode !== "localPreview") throw new Error("missing preview");
+    request.mockImplementation(async () => Response.json({ accountRequired: true, signedIn: false }));
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(mode()).toBe("public"));
+    expect(editor.signal.aborted).toBe(true);
+    expect(await db().syncState.get("default")).toBeUndefined();
   });
 
   it("expires an already open offline editor without needing a focus event", async () => {

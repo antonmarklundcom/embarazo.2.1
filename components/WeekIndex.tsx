@@ -22,16 +22,15 @@ export function WeekIndex() {
   const access = usePublicPageAccess();
   const profile = useProfile();
   const router = useRouter();
-  const preview = access.mode === "public" && access.localWeekPreview;
-  const personal = (access.mode === "owner" || preview) && !profile.loading;
+  const personal = (access.mode === "owner" || access.mode === "localPreview") && !profile.loading;
   const born = personal && profile.birthDate !== undefined;
   const week = personal && !born ? profile.week : undefined;
 
   useEffect(() => {
-    if (week !== undefined && (preview || (access.mode === "owner" && access.current()))) {
+    if (week !== undefined && personal && access.current()) {
       router.replace(`/semana/${week}`);
     }
-  }, [access, preview, router, week]);
+  }, [access, personal, router, week]);
 
   return (
     <div className="space-y-5">

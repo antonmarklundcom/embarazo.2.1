@@ -50,6 +50,15 @@ async function prepare(page: Page, context: BrowserContext, born: boolean, conse
   await expect(page.getByText("Hospital Demo", { exact: false })).toBeVisible();
   await expect(page.getByText("Alergia Demo", { exact: true })).toBeVisible();
   await expect(page.getByText(born ? /Explicá a quién le pasa/ : /Estoy embarazada de/)).toBeVisible();
+  const main = page.locator("main");
+  await expect(main.locator("ol")).toHaveCount(1);
+  await expect(main.locator('a[href="/guias/senales-de-alarma-embarazo"]')).toHaveCount(born ? 0 : 1);
+  for (const name of ["Señales de alarma después del parto", "Señales de alarma en tu bebé"]) {
+    const section = main.getByRole("region", { name });
+    if (born) await expect(section).toBeVisible();
+    else await expect(section).toHaveCount(0);
+  }
+  if (born) await expect(main.getByText(/Mi bebé tiene/)).toBeVisible();
   await expect(page.locator('main input[type="tel"]')).toHaveCount(1);
   const headings = page.locator("main section").filter({ has: page.locator('input, a[href="tel:0981111222"]') })
     .locator("h2");
@@ -76,9 +85,15 @@ async function checkDetails(page: Page, cards: string[], readOnly: boolean) {
   await expect(main.locator("input, textarea")).toHaveCount(0);
   await expect(main.getByText(/^(Editar|Guardar)$/)).toHaveCount(0);
   await expect(main.locator('a[href="/guias/senales-de-alarma-embarazo"]')).toBeVisible();
+  await expect(main.getByRole("region", { name: "Señales de alarma después del parto" })).toBeVisible();
+  await expect(main.getByRole("region", { name: "Señales de alarma en tu bebé" })).toBeVisible();
+  await expect(main.locator("ol")).toHaveCount(2);
+  for (const name of ["Durante el embarazo", "Después del parto"]) {
+    await expect(main.getByRole("heading", { name, exact: true })).toBeVisible();
+  }
   await expect(main.locator("section").filter({ has: page.locator("ol") }).locator(":scope > div, :scope > p")
     .filter({ hasNotText: /Grupo sanguíneo:|Alergias:/ })).toHaveCount(0);
-  await expect(main.getByText(/Nota privada Demo|Estoy embarazada de|Explicá a quién le pasa|Si necesitás atención para|después del parto|Señales de alarma en tu bebé|Tu bebé tiene|di a luz|nació hace/i)).toHaveCount(0);
+  await expect(main.getByText(/Nota privada Demo|Estoy embarazada de|Explicá a quién le pasa|Si necesitás atención para|Mi bebé tiene|Tu bebé tiene|di a luz|nació hace/i)).toHaveCount(0);
   await expect(main.locator('a[href="tel:155"]')).toBeVisible();
 }
 

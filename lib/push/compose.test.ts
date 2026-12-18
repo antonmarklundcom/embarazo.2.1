@@ -42,3 +42,17 @@ describe("notification composition respects device category consent", () => {
     expect(notice.title).toBe("Acompañala al control");
   });
 });
+
+describe("piece 0.13 — a paused profile", () => {
+  it("says nothing about the pregnancy, whatever the categories", async () => {
+    for (let bits = 0; bits < 16; bits += 1) {
+      const categories = PUSH_CATEGORIES.filter((_, index) => bits & (1 << index));
+      const companion = vi.fn(async () => local.nextAppointment);
+      const cheer = vi.fn(async () => "abrazo");
+      const notice = await composeAllowedNotification({ ...local, paused: true }, categories, NOW, companion, cheer);
+      expect(notice).toEqual({ title: expect.any(String), body: "Tocá para abrir la app." });
+      expect(companion).not.toHaveBeenCalled();
+      expect(cheer).not.toHaveBeenCalled();
+    }
+  });
+});

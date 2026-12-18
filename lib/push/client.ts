@@ -1,9 +1,10 @@
 "use client";
 
-import { db, notDeleted } from "@/lib/db";
+import { db, notDeleted, type AppMode } from "@/lib/db";
 import { appointmentReminderTimes } from "@/lib/appointments";
 import { ACCOUNT_HEADER, ensureAccountLink } from "@/lib/sync/client";
-import { fetchSharedViews } from "@/lib/sharing/client";
+import { fetchSharedViews, publishCompanionSnapshot } from "@/lib/sharing/client";
+import { notePaused, resumePending } from "@/lib/pausa/marker";
 import {
   DEFAULT_CATEGORIES,
   normaliseCategories,
@@ -12,9 +13,13 @@ import {
 import { weekStartTimes, weeklyTipTimes } from "./weekly";
 import { recordAppOpen } from "./lapse";
 import { lmpFromDueDate } from "@/lib/pregnancy";
-import { babyAgeTimes } from "@/lib/baby/push";
 import { PUSH_TEST_CACHE, PUSH_TEST_KEY } from "./testNotice";
 import { writeNotificationPolicy } from "./notificationPolicy";
+import {
+  categoriesWhilePaused,
+  isTrackingPaused,
+  ownWeeklyTimes,
+} from "@/lib/pausa/state";
 
 // BUILD-PLAN B5 — the device half.
 //
@@ -163,7 +168,7 @@ export async function readPushState(): Promise<PushState> {
 
   try {
     const subscription = await existingSubscription();
-    await writeNotificationPolicy(subscription ? categories : []);
+    await writeNotificationPolicy(subscription ? await deliverable(categories) : []);
     return { status: subscription ? "on" : "off", categories, needsInstall };
   } catch {
     return { status: "error", categories, needsInstall };
@@ -230,7 +235,7 @@ export async function enablePush(
     ? normaliseCategories([...(existing ? readLocalCategories() : []), "consejos"])
     : categories;
   writeLocalCategories(selected);
-  await writeNotificationPolicy(selected);
+  await writeNotificationPolicy(await deliverable(selected));
   if (weeklyOnly && existing) await refreshWeeklyTips();
   else await syncSubscription(subscription, selected, companionAppointmentAt, companionDueDate);
   return "on";
@@ -313,6 +318,7 @@ export async function endPushForSignOut(waitMs: number = SIGN_OUT_PUSH_WAIT_MS):
   writeLocalCategories([]);
   try {
     localStorage.removeItem(RESYNC_KEY);
+    localStorage.removeItem(PAUSE_APPLIED_KEY);
   } catch {
     // Storage unavailable: nothing to forget.
   }
@@ -324,7 +330,7 @@ export async function setCategories(
   companionDueDate?: number | null,
 ): Promise<void> {
   writeLocalCategories(categories);
-  await writeNotificationPolicy(categories);
+  await writeNotificationPolicy(await deliverable(categories));
   try {
     const subscription = await existingSubscription();
     if (subscription) {
@@ -434,7 +440,13 @@ async function syncSubscription(
 ): Promise<boolean> {
   const json = subscription.toJSON();
   const now = Date.now();
-  const reminders = categories.includes("recordatorios")
+  // Piece 0.13: while tracking is paused the silenced categories are published
+  // EMPTY (and left out of `categories`), so the server replaces whatever it
+  // had queued for this phone with nothing and its send-time opt-in check
+  // refuses anything that slips through. Her stored choice is untouched.
+  const { paused } = await readPause();
+  const delivered = categoriesWhilePaused(categories, paused);
+  const reminders = delivered.includes("recordatorios")
     ? await computeReminderTimes(now, companionAppointmentAt, onOwnTimes)
     : [];
   // PR-5b. An empty array is not the same as omitting the field: it is how a
@@ -443,19 +455,95 @@ async function syncSubscription(
   // opt-in that no longer exists — the send-time check in `dispatchDueReminders`
   // would swallow them, but a queue full of pokes nobody will ever receive is
   // a queue that lies about what the server is going to do.
-  const consejos = categories.includes("consejos")
+  const consejos = delivered.includes("consejos")
     ? await consejosTimes(now, companionDueDate)
     : [];
 
   // A failure is remembered (`RESYNC_KEY`) and the next app start re-sends
   // everything; nothing about the app breaks in the meantime.
-  return postSubscription({
+  const ok = await postSubscription({
     endpoint: subscription.endpoint,
     keys: { p256dh: json.keys?.p256dh, auth: json.keys?.auth },
-    categories,
+    categories: delivered,
     reminders,
     consejos,
   });
+  if (ok) rememberPauseApplied(paused);
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Piece 0.13 — the pause
+// ---------------------------------------------------------------------------
+
+/**
+ * "1" while the last schedule this phone stored on the server was a paused
+ * one. The app-start refresh is a narrow write that leaves the control
+ * reminders alone; after a pause has emptied them, the first unpaused start
+ * has to re-send everything instead (`refreshWeeklyTips`). New key.
+ */
+export const PAUSE_APPLIED_KEY = "mibebe.push.pauseApplied";
+
+function rememberPauseApplied(paused: boolean): void {
+  try {
+    if (paused) localStorage.setItem(PAUSE_APPLIED_KEY, "1");
+    else localStorage.removeItem(PAUSE_APPLIED_KEY);
+  } catch {
+    // Storage refused: a resumed phone then re-sends at its next settings visit.
+  }
+}
+
+function pauseWasApplied(): boolean {
+  try {
+    return localStorage.getItem(PAUSE_APPLIED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** The pause and the mode, read off the profile row. Unreadable = not paused. */
+async function readPause(): Promise<{
+  paused: boolean;
+  mode: AppMode | undefined;
+  pausedAt?: number | null;
+}> {
+  try {
+    const profile = notDeleted(await db().profile.toArray())[0];
+    return { paused: isTrackingPaused(profile), mode: profile?.mode, pausedAt: profile?.pausedAt };
+  } catch {
+    return { paused: false, mode: undefined };
+  }
+}
+
+/** Her opt-ins minus what a pause silences: what this phone may be poked for. */
+async function deliverable(categories: readonly PushCategory[]): Promise<PushCategory[]> {
+  return categoriesWhilePaused(categories, (await readPause()).paused);
+}
+
+/**
+ * Re-publish this phone's whole schedule after a pause or a resume.
+ *
+ * Paused: every silenced category goes to the server as an empty list, which
+ * cancels what was already queued. Resumed: the full schedule her settings ask
+ * for, the accompanied control fetched live (as the start-up resync does), and
+ * no permission prompt — the subscription already exists.
+ */
+export async function applyPauseToPush(): Promise<void> {
+  await writeNotificationPolicy(await deliverable(readLocalCategories()));
+  const subscription = await existingSubscription();
+  if (!subscription) return;
+  await fullResync(subscription);
+}
+
+async function fullResync(subscription: PushSubscription): Promise<boolean> {
+  const views = await fetchSharedViews();
+  const companion = views.find((view) => view.role !== "owner");
+  return syncSubscription(
+    subscription,
+    readLocalCategories(),
+    companion?.snapshot?.nextAppointmentAt ?? null,
+    companion?.snapshot?.dueDate ?? null,
+  );
 }
 
 /**
@@ -485,19 +573,27 @@ async function consejosTimes(
 ): Promise<number[]> {
   try {
     const pregnancy = notDeleted(await db().pregnancy.toArray())[0];
+    const { paused, mode } = await readPause();
     // Growth plan item 9 (G3): after the birth, the baby's birthdays instead.
-    if (typeof pregnancy?.birthDate === "number") {
-      return babyAgeTimes(pregnancy.birthDate, now);
-    }
-    if (typeof pregnancy?.lmpDate === "number") {
-      return weekStartTimes(pregnancy.lmpDate, now);
-    }
+    // Piece 0.13: the mode and the pause decide too — `ownWeeklyTimes`.
+    const own = ownWeeklyTimes(
+      {
+        paused,
+        mode,
+        lmpDate: pregnancy?.lmpDate,
+        birthDate: pregnancy?.birthDate,
+      },
+      now,
+    );
+    if (own !== null) return own;
   } catch {
     // Storage refused: fall through to the companion / plain weekly slot.
   }
   const dueDate = companionDueDate === undefined
     ? await liveCompanionDueDate()
     : companionDueDate;
+  // The accompanied pregnancy is paused: no week turns over for anybody.
+  if (dueDate === "paused") return [];
   if (typeof dueDate === "number") {
     const times = weekStartTimes(lmpFromDueDate(dueDate), now);
     // Past week 42 of the owner's pregnancy there is no turnover left to key
@@ -507,11 +603,16 @@ async function consejosTimes(
   return weeklyTipTimes(now);
 }
 
-/** The accompanied pregnancy's due date, fetched live; null when none/offline. */
-async function liveCompanionDueDate(): Promise<number | null> {
+/**
+ * The accompanied pregnancy's due date, fetched live; null when none/offline,
+ * "paused" when its owner paused tracking (piece 0.13).
+ */
+async function liveCompanionDueDate(): Promise<number | null | "paused"> {
   try {
     const views = await fetchSharedViews();
-    const due = views.find((view) => view.role !== "owner")?.snapshot?.dueDate;
+    const snapshot = views.find((view) => view.role !== "owner")?.snapshot;
+    if (snapshot?.paused === true) return "paused";
+    const due = snapshot?.dueDate;
     return typeof due === "number" ? due : null;
   } catch {
     return null;
@@ -602,7 +703,7 @@ export async function refreshReminders(
   companionDueDate?: number | null,
   onSchedule?: (schedule: AppointmentSchedule) => void,
 ): Promise<void> {
-  await writeNotificationPolicy(readLocalCategories());
+  await writeNotificationPolicy(await deliverable(readLocalCategories()));
   const subscription = await existingSubscription();
   if (!subscription) {
     onSchedule?.("off");
@@ -620,7 +721,7 @@ export async function refreshReminders(
     (times) => { own = times; },
   );
   if (!onSchedule) return;
-  if (!categories.includes("recordatorios") || Notification.permission !== "granted") {
+  if (!(await deliverable(categories)).includes("recordatorios") || Notification.permission !== "granted") {
     onSchedule("off");
   } else {
     onSchedule(saved && own ? own : "error");
@@ -649,35 +750,41 @@ export async function refreshWeeklyTips(): Promise<void> {
   // it is the "she opened the app" signal. Recorded before the subscription
   // check so the anchor exists even while push is off.
   recordAppOpen();
-  await writeNotificationPolicy(readLocalCategories());
+  const { paused, pausedAt } = await readPause();
+  // Piece 0.13: an app start is also when this phone sees a pause or resume
+  // that sync brought. A resume it has not delivered yet is published now,
+  // so a resume made offline does not leave the family on the neutral line.
+  notePaused(pausedAt);
+  if (resumePending(paused)) void publishCompanionSnapshot().catch(() => false);
+  await writeNotificationPolicy(categoriesWhilePaused(readLocalCategories(), paused));
   const subscription = await existingSubscription();
   if (!subscription) return;
 
   // N5: the last full publish never reached the server. Re-send all of it,
   // appointment reminders included — with the accompanied control fetched live
   // (as the service worker does) so the K8 companion reminder is not dropped.
-  if (pushResyncPending()) {
-    const views = await fetchSharedViews();
-    const companion = views.find((view) => view.role !== "owner");
-    await syncSubscription(
-      subscription,
-      readLocalCategories(),
-      companion?.snapshot?.nextAppointmentAt ?? null,
-      companion?.snapshot?.dueDate ?? null,
-    );
+  // Piece 0.13: the same full re-send on the first start after a resume (this
+  // phone's last stored schedule was a paused one, its reminders emptied) —
+  // which is also how a pause made on another phone is lifted here after sync.
+  if (pushResyncPending() || (!paused && pauseWasApplied())) {
+    await fullResync(subscription);
     return;
   }
 
-  const categories = readLocalCategories();
+  const categories = categoriesWhilePaused(readLocalCategories(), paused);
   const json = subscription.toJSON();
 
   // Offline or refused: the queue still holds whatever was enqueued last time.
-  await postSubscription({
+  // Paused (here or, after sync, on her other phone): the control reminders
+  // are emptied too, so nothing queued for this phone is left to fire.
+  const ok = await postSubscription({
     endpoint: subscription.endpoint,
     keys: { p256dh: json.keys?.p256dh, auth: json.keys?.auth },
     categories,
     consejos: categories.includes("consejos") ? await consejosTimes() : [],
+    ...(paused ? { reminders: [] } : {}),
   });
+  if (ok && paused) rememberPauseApplied(true);
 }
 
 export type PushTestResult =

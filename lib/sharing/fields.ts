@@ -67,6 +67,13 @@ export interface CompanionSnapshot {
   babyName: string | null;
   /** When the owner's device last published this. */
   updatedAt: number;
+  /**
+   * Piece 0.13 — present (and `true`) ONLY on the neutral snapshot served
+   * while the owner has paused tracking (`pausedSnapshot`). An ordinary
+   * snapshot never carries the key, so its shape is exactly
+   * `COMPANION_FIELDS`, as before.
+   */
+  paused?: true;
 }
 
 export const COMPANION_FIELDS = [
@@ -76,6 +83,44 @@ export const COMPANION_FIELDS = [
   "babyName",
   "updatedAt",
 ] as const satisfies readonly (keyof CompanionSnapshot)[];
+
+/**
+ * Piece 0.13 — "Pausar el seguimiento": the complete shape a partner or family
+ * member gets while the owner has paused. Every value that could change week by
+ * week is null — no week, no due date, no next control, no name — and the
+ * companion screen shows one neutral line. No reason is stored or sent.
+ */
+export const PAUSED_SNAPSHOT_FIELDS = [
+  "paused",
+  "week",
+  "dueDate",
+  "nextAppointmentAt",
+  "babyName",
+  "updatedAt",
+] as const satisfies readonly (keyof CompanionSnapshot)[];
+
+export function pausedSnapshot(updatedAt: number): CompanionSnapshot {
+  return {
+    paused: true,
+    week: null,
+    dueDate: null,
+    nextAppointmentAt: null,
+    babyName: null,
+    updatedAt,
+  };
+}
+
+/**
+ * How a paused snapshot is stored with NO migration: `companionSnapshots.week`
+ * is a friendly 1-based week (the publish route accepts 1–45 only), so 0 can
+ * never be a real week. A row whose week is this value is a paused one, and
+ * its other columns are written null by `publishSnapshot`.
+ */
+export const PAUSED_WEEK_SENTINEL = 0;
+
+export function isPausedSnapshotRow(row: { week: number | null } | null | undefined): boolean {
+  return row?.week === PAUSED_WEEK_SENTINEL;
+}
 
 /**
  * Fields that must NEVER appear in a snapshot, asserted by test.

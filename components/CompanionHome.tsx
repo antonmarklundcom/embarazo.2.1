@@ -15,6 +15,7 @@ import { formatAppointment, isAccompanying } from "@/lib/appointments";
 import { perspectivesFor } from "@/lib/seed/perspectives";
 import { CHECKLISTS } from "@/lib/checklists";
 import { FamilyLine } from "@/components/PerspectiveSwitcher";
+import { PAUSA_COPY } from "@/lib/i18n/es-PY/pausa";
 
 // BUILD-PLAN K2 — the companion's home screen (docs/archive/FABLE-PLAN-2026-08.md §3).
 //
@@ -54,7 +55,10 @@ export function CompanionHome({
   onChanged: () => void;
 }) {
   const snapshot = view.snapshot;
-  const week = snapshot?.week ?? null;
+  // Piece 0.13: the owner paused tracking. The server already sends only the
+  // neutral state; this screen shows one line and nothing week-by-week.
+  const paused = snapshot?.paused === true;
+  const week = paused ? null : snapshot?.week ?? null;
   const bands = week ? perspectivesFor(week) : null;
   const isPartner = view.role === "partner";
   const babyName = snapshot?.babyName;
@@ -66,9 +70,9 @@ export function CompanionHome({
           Estás acompañando
         </p>
         <h1 className="mt-1 text-2xl font-black tracking-tight text-ink">
-          {week ? `Semana ${week}` : "Todavía sin datos"}
+          {paused ? PAUSA_COPY.companionLine : week ? `Semana ${week}` : "Todavía sin datos"}
         </h1>
-        {babyName && (
+        {!paused && babyName && (
           <p className="text-sm font-extrabold text-terracotta">{babyName}</p>
         )}
       </header>
@@ -86,7 +90,7 @@ export function CompanionHome({
         </section>
       )}
 
-      {snapshot && (
+      {snapshot && !paused && (
         <section className="rounded-card border border-line bg-white p-4 shadow-soft">
           <dl className="space-y-1.5 text-sm">
             <div className="flex justify-between gap-3">
@@ -124,11 +128,15 @@ export function CompanionHome({
         </section>
       )}
 
-      <AccompanyCard view={view} onChanged={onChanged} />
+      {!paused && (
+        <>
+          <AccompanyCard view={view} onChanged={onChanged} />
 
-      <SharedExtrasCard view={view} />
+          <SharedExtrasCard view={view} />
 
-      <CheerButtons pregnancyId={view.pregnancyId} />
+          <CheerButtons pregnancyId={view.pregnancyId} />
+        </>
+      )}
 
       {canSeeSharedTasks(view.role) && (
         <SharedTasks view={view} onChanged={onChanged} />

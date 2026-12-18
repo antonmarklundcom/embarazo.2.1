@@ -15,6 +15,7 @@ import {
 import type { Trimester } from "./types";
 import type { AppMode, BabyIdentity, Pregnancy, Role } from "./db";
 import type { PregnancyAnswers } from "./onboarding/personalisation";
+import { isTrackingPaused } from "./pausa/state";
 
 /**
  * K9-F5's three answers are spread into `ProfileState` rather than nested,
@@ -32,6 +33,8 @@ export interface ProfileState extends PregnancyAnswers {
   mode: AppMode;
   /** Relationship role (B1). Defaults to "mama" — see lib/roleCopy.ts. */
   role: Role;
+  /** Piece 0.13 — "Pausar el seguimiento" is on (`lib/pausa/state.ts`). */
+  paused: boolean;
   hasPregnancy: boolean;
   /** Baby identity/twins (B2). Empty array when no nickname has been set. */
   babies: BabyIdentity[];
@@ -83,6 +86,7 @@ export function useProfile(): ProfileState {
       mode: "embarazada",
       babies: [],
       role: "mama",
+      paused: false,
       hasPregnancy: false,
     };
   }
@@ -97,6 +101,7 @@ export function useProfile(): ProfileState {
       mode: "embarazada",
       babies: [],
       role: "mama",
+      paused: false,
       hasPregnancy: false,
     };
   }
@@ -111,6 +116,7 @@ export function useProfile(): ProfileState {
     mode,
     babies: profile.babies ?? [],
     role,
+    paused: isTrackingPaused(profile),
     department: profile.department,
     city: profile.city,
     nextAppointment: profile.nextAppointment,

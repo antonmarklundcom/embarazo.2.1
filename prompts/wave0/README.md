@@ -10,6 +10,7 @@ Order and overlap:
   `lib/server/push.ts` / `pushBackend.ts`. Run them one after the other (0.10 first), never in parallel.
 - 0.9 edits `lib/sync/client.ts`: branch it from `main` only after PR 184 is merged, or from PR 184's head.
 - 0.11 overlaps with none of them and can run in a second worktree.
+- 0.2 (decision 9 answered on 18 December) shares no file with the others.
 
 Common to every brief:
 - Standing rules: `AGENTS.md`. Touch only the listed files. No renamed storage keys, cache names or routes.

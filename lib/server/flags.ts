@@ -65,21 +65,32 @@ interface CacheEntry {
 }
 
 let cache: CacheEntry | null = null;
+// A22 review: reads are numbered when they START. A read may publish its
+// result only if no later-started read has published and no write has
+// invalidated the cache since it began. Without this, a slow read that began
+// before an admin pressed "pausar" (or before a newer read failed) could land
+// afterwards and put "not paused" back for a full cache period.
+let readsStarted = 0;
+let publishedRead = 0;
 
 /** Drop the cached values. Called after a write, and by tests. */
 export function invalidateFlagCache(): void {
   cache = null;
+  // Every read already in flight is now older than the write.
+  publishedRead = readsStarted;
 }
 
 async function readEntry(): Promise<CacheEntry> {
   const now = Date.now();
   if (cache && now - cache.readAt < FLAG_CACHE_MS) return cache;
+  const read = ++readsStarted;
 
   const database = dbOrNull();
   if (!database) {
     // No database: the defaults are the answer, and they are stable, so cache
     // them too rather than re-deciding on every call.
     cache = { values: defaultFlags(), readAt: now, failed: false };
+    publishedRead = read;
     return cache;
   }
 
@@ -98,8 +109,13 @@ async function readEntry(): Promise<CacheEntry> {
     failed = true;
   }
 
-  cache = { values, readAt: now, failed };
-  return cache;
+  const entry: CacheEntry = { values, readAt: now, failed };
+  // Superseded while it was in flight: answer this caller, publish nothing.
+  // A superseded read that FAILED still answers "paused" to its own caller.
+  if (read <= publishedRead) return entry;
+  publishedRead = read;
+  cache = entry;
+  return entry;
 }
 
 async function readFlags(): Promise<FlagValues> {

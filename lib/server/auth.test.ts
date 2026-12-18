@@ -536,8 +536,25 @@ describe("session callback — A02: a failing database neither accepts nor signs
   it("getSession() still reports a revoked token as signed out when the database answers", async () => {
     authReads({ sub: "u1", sessionVersion: 3 });
     dbState.selectResults.push([{ sessionVersion: 4, deletedAt: null }]);
-    const out = (await getSession()) as { user: { id: string } };
-    expect(out.user.id).toBe("");
+    // Null, not a session with an empty id: `/cuenta` and Ajustes test
+    // `if (session)` and must not show "Ya entraste" for a spent token.
+    expect(await getSession()).toBeNull();
+  });
+
+  it("a refused token carries no name, address or picture out of the callback", async () => {
+    const withProfile = () => ({
+      user: { id: "", name: "Ana", email: "ana@example.com", image: "https://img.example/a.png" },
+      expires: "2099-01-01T00:00:00.000Z",
+    });
+    // Revoked, database answering.
+    dbState.selectResults.push([{ sessionVersion: 4, deletedAt: null }]);
+    const revoked = await callback()({ session: withProfile(), token: { sub: "u1", sessionVersion: 3 } });
+    expect(revoked.user).toEqual({ id: "" });
+    // Database not answering.
+    dbState.selectResults.push(new Error("ECONNREFUSED"));
+    const unknown = await callback()({ session: withProfile(), token: { sub: "u1", sessionVersion: 3 } });
+    expect(unknown.user).toEqual({ id: "" });
+    expect(unknown.sessionUnavailable).toBe(true);
   });
 
   it("getSession() is null, not an error, with no token at all", async () => {

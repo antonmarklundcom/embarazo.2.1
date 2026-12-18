@@ -108,6 +108,62 @@ describe("a flag read that throws", () => {
   });
 });
 
+describe("how long a failed read holds, and what may replace it", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("stays paused for the whole cache period, then recovers", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    flagTable.fail = true;
+    expect(await isAiBabyPaused()).toBe(true);
+
+    // The database is back, but the failed read is still the cached answer.
+    flagTable.fail = false;
+    vi.setSystemTime(NOW.getTime() + 59_000);
+    expect(await isAiBabyPaused()).toBe(true);
+
+    vi.setSystemTime(NOW.getTime() + 61_000);
+    expect(await isAiBabyPaused()).toBe(false);
+  });
+
+  it("a slow read that began before a newer failed read cannot un-pause", async () => {
+    let releaseSlow!: (rows: { key: string; value: number }[]) => void;
+    const slow = new Promise<{ key: string; value: number }[]>((resolve) => { releaseSlow = resolve; });
+    const original = flagTable.rows;
+    // First read: in flight, will answer "not paused" late.
+    Object.defineProperty(flagTable, "rows", { configurable: true, get: () => slow });
+    const first = isAiBabyPaused();
+    Object.defineProperty(flagTable, "rows", { configurable: true, writable: true, value: original });
+
+    // Second read starts later and fails: paused, and cached.
+    flagTable.fail = true;
+    expect(await isAiBabyPaused()).toBe(true);
+    flagTable.fail = false;
+
+    // The old read lands now. It must not replace the newer answer.
+    releaseSlow([{ key: "ai_baby_paused", value: 0 }]);
+    await first;
+    expect(await isAiBabyPaused()).toBe(true);
+  });
+
+  it("a slow read that began before the cache was invalidated publishes nothing", async () => {
+    let releaseSlow!: (rows: { key: string; value: number }[]) => void;
+    const slow = new Promise<{ key: string; value: number }[]>((resolve) => { releaseSlow = resolve; });
+    Object.defineProperty(flagTable, "rows", { configurable: true, get: () => slow });
+    const first = isAiBabyPaused();
+    // The admin pauses: the row changes and the cache is invalidated.
+    Object.defineProperty(flagTable, "rows", {
+      configurable: true, writable: true, value: [{ key: "ai_baby_paused", value: 1 }],
+    });
+    invalidateFlagCache();
+
+    releaseSlow([{ key: "ai_baby_paused", value: 0 }]);
+    await first;
+    // The next read asks the database again and sees the pause.
+    expect(await isAiBabyPaused()).toBe(true);
+  });
+});
+
 describe("a flag read that works behaves as before", () => {
   it("not paused: generation runs", async () => {
     flagTable.rows = [{ key: "ai_baby_paused", value: 0 }];

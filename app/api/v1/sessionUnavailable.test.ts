@@ -138,6 +138,27 @@ describe("every API route that reads a session is wrapped", () => {
       .map((match) => `${file.replace(/^v1\//, "")} ${match[1]}`)
       .filter((verb) => !UNWRAPPED_BY_DESIGN.has(verb));
     expect(plain, "export these as answerSessionUnavailable(handleVERB)").toEqual([]);
-    expect(source).toMatch(/export const (GET|POST|PUT|PATCH|DELETE) = answerSessionUnavailable\(/);
+    // Every verb exported as a constant must be the wrapper itself. One
+    // wrapped verb beside `export const POST = handlePOST` used to pass.
+    const constants = [...source.matchAll(/^export const (GET|POST|PUT|PATCH|DELETE)\s*=\s*([^\n;]*)/gm)]
+      .filter((match) => !UNWRAPPED_BY_DESIGN.has(`${file.replace(/^v1\//, "")} ${match[1]}`));
+    const unwrapped = constants
+      .filter((match) => !(match[2] ?? "").startsWith("answerSessionUnavailable("))
+      .map((match) => match[1]);
+    expect(unwrapped, "wrap these in answerSessionUnavailable()").toEqual([]);
+    // No other way to export a verb (a re-export, a destructured export).
+    expect(source).not.toMatch(/^export\s*\{/m);
+    expect(plain.length + constants.length).toBeGreaterThan(0);
+  });
+
+  it("the check itself refuses a file with one wrapped and one bare verb", () => {
+    const source = [
+      "export const GET = answerSessionUnavailable(handleGET);",
+      "export const POST = handlePOST;",
+    ].join("\n");
+    const bare = [...source.matchAll(/^export const (GET|POST|PUT|PATCH|DELETE)\s*=\s*([^\n;]*)/gm)]
+      .filter((match) => !(match[2] ?? "").startsWith("answerSessionUnavailable("))
+      .map((match) => match[1]);
+    expect(bare).toEqual(["POST"]);
   });
 });

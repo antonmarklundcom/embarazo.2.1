@@ -375,14 +375,17 @@ function buildConfig(): NextAuthConfig {
         // a marker `getSession()` turns into a retryable error. Returning
         // normally rather than throwing matters — a throw here makes Auth.js
         // clear the session cookie, which is a sign-out.
+        // Neither refusal carries the name, address or picture from the token:
+        // Auth.js's own `/api/auth/session` endpoint answers with whatever
+        // this returns, without passing through `getSession()`.
         if (state.kind === "unavailable") {
-          return { ...session, sessionUnavailable: true, user: { ...session.user, id: "" } };
+          return { ...session, sessionUnavailable: true, user: { id: "" } };
         }
         if (
           state.kind === "gone" ||
           (state.kind === "live" && token.sessionVersion !== state.version)
         ) {
-          return { ...session, user: { ...session.user, id: "" } };
+          return { ...session, user: { id: "" } };
         }
 
         session.user.id = token.sub;
@@ -531,6 +534,12 @@ export async function getSession(): Promise<Session | null> {
   if (!isAuthAvailable()) return null;
   const session = (await instance().auth()) ?? null;
   if (session?.sessionUnavailable) throw new SessionUnavailableError();
+  // A spent token (revoked, or its account gone) comes back from the session
+  // callback as a session with no user id. That is signed out, and it is said
+  // here once: `/cuenta` and the account block in Ajustes test `if (session)`,
+  // and used to show "Ya entraste" with her name for a token every protected
+  // route was already refusing.
+  if (session && !session.user?.id) return null;
   return session;
 }
 

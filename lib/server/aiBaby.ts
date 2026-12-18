@@ -22,7 +22,7 @@ import {
   quotaVerdict,
   remainingGenerations,
 } from "@/lib/ai/quota";
-import { getFlag } from "@/lib/server/flags";
+import { isAiBabyPaused } from "@/lib/server/flags";
 
 // BUILD-PLAN F1 + F2 — the generation pipeline, server-only.
 //
@@ -184,12 +184,21 @@ export async function generateBabyImage(
   // strictly after `isConfigured()` rather than folded into it. Injected the
   // same way `callModel` is, so the paused branch is provable in CI with no
   // MySQL (see aiBaby.test.ts).
-  isPaused: () => Promise<boolean> = () => getFlag("ai_baby_paused"),
+  //
+  // A22: fails closed. `isAiBabyPaused()` answers "paused" when the flag
+  // table cannot be read, and a check that throws counts as paused too.
+  isPaused: () => Promise<boolean> = isAiBabyPaused,
 ): Promise<GenerationResult> {
   if (!isConfigured()) return { ok: false, failure: "disabled" };
   // Same response shape as the kill switch — the client already handles
   // "disabled" and needs no new case to understand a pause.
-  if (await isPaused()) return { ok: false, failure: "disabled" };
+  let paused: boolean;
+  try {
+    paused = await isPaused();
+  } catch {
+    paused = true;
+  }
+  if (paused) return { ok: false, failure: "disabled" };
   if (validatePhotos(photos) !== null) return { ok: false, failure: "invalid" };
 
   const apiKey = process.env.GEMINI_API_KEY!.trim();

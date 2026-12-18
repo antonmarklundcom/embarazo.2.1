@@ -36,7 +36,7 @@ const hoisted = vi.hoisted(() => ({
           session?: (args: {
             session: { user: { id: string }; expires: string };
             token: { sub?: string; sessionVersion?: number | null };
-          }) => Promise<{ user: { id: string } }>;
+          }) => Promise<{ user: { id: string }; sessionUnavailable?: true }>;
           jwt?: (args: {
             token: Record<string, unknown>;
             user?: { id: string; sessionVersion?: number };
@@ -44,6 +44,9 @@ const hoisted = vi.hoisted(() => ({
         };
       }
     | undefined,
+  // What the stand-in `auth()` resolves to. A02's tests set it to run the
+  // real session callback, the way Auth.js does on every session read.
+  authResult: (async () => null) as () => Promise<unknown>,
 }));
 
 vi.mock("next-auth", () => ({
@@ -51,7 +54,7 @@ vi.mock("next-auth", () => ({
     hoisted.capturedConfig = config;
     return {
       handlers: { GET: vi.fn(), POST: vi.fn() },
-      auth: vi.fn(async () => null),
+      auth: vi.fn(async () => hoisted.authResult()),
       signIn: vi.fn(),
       signOut: vi.fn(),
     };
@@ -74,8 +77,9 @@ vi.mock("@auth/drizzle-adapter", () => ({
 // and `insert().values()`.
 const dbState = vi.hoisted(() => ({
   isDatabaseConfigured: vi.fn(() => true),
-  // FIFO queue: each `select()...limit()` call resolves the next entry.
-  selectResults: [] as unknown[][],
+  // FIFO queue: each `select()...limit()` call resolves the next entry, or
+  // rejects with it when the entry is an Error (a database that is down).
+  selectResults: [] as (unknown[] | Error)[],
   insertedRows: [] as unknown[],
   updates: [] as { set: Record<string, unknown>; where: unknown }[],
 }));
@@ -86,7 +90,10 @@ vi.mock("./db", () => ({
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: () => Promise.resolve(dbState.selectResults.shift() ?? []),
+          limit: () => {
+            const next = dbState.selectResults.shift() ?? [];
+            return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
+          },
         }),
       }),
     }),
@@ -136,6 +143,8 @@ let canPromoteFromAllowlist: (
   provider: string | undefined,
   emailVerified: Date | null,
 ) => boolean;
+let getSession: () => Promise<unknown>;
+let SessionUnavailableError: new () => Error;
 let registerCredentialsUser: (
   email: string,
   password: string,
@@ -156,6 +165,8 @@ beforeAll(async () => {
   registerCredentialsUser = auth.registerCredentialsUser;
   revokeUnverifiedPassword = auth.revokeUnverifiedPassword;
   canPromoteFromAllowlist = auth.canPromoteFromAllowlist;
+  getSession = auth.getSession;
+  SessionUnavailableError = (await import("./sessionUnavailable")).SessionUnavailableError;
 
   // `authorize()` lives inside `buildConfig()`'s Credentials provider, which
   // is only built when `instance()` runs. `getSession()` is the cheapest
@@ -178,6 +189,7 @@ afterEach(() => {
   dbState.insertedRows.length = 0;
   dbState.updates.length = 0;
   dbState.isDatabaseConfigured.mockReturnValue(true);
+  hoisted.authResult = async () => null;
   verification.calls.length = 0;
   verification.fail = false;
 });
@@ -483,6 +495,89 @@ describe("session callback — F02: an erased or erasing account is signed out",
     dbState.isDatabaseConfigured.mockReturnValue(false);
     const out = await callback()({ session: session(), token: { sub: "u1", sessionVersion: 3 } });
     expect(out.user.id).toBe("u1");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wave 0 item 0.5 (A02) — a database that cannot be asked
+// ---------------------------------------------------------------------------
+
+describe("session callback — A02: a failing database neither accepts nor signs out", () => {
+  const session = () => ({ user: { id: "" }, expires: "2099-01-01T00:00:00.000Z" });
+  const callback = () => hoisted.capturedConfig!.callbacks!.session!;
+
+  /** Auth.js's session read, reduced to what matters: run the real callback. */
+  function authReads(token: { sub?: string; sessionVersion?: number | null }) {
+    hoisted.authResult = () => callback()({ session: session(), token });
+  }
+
+  it("does not accept a revoked token while the query throws", async () => {
+    // Stamped 3; the account was revoked to 4, but nobody can read that now.
+    dbState.selectResults.push(new Error("ECONNREFUSED"));
+    const out = await callback()({ session: session(), token: { sub: "u1", sessionVersion: 3 } });
+    expect(out.user.id).toBe("");
+    expect(out.sessionUnavailable).toBe(true);
+  });
+
+  it("getSession() refuses it as retryable — not a session, not signed out", async () => {
+    authReads({ sub: "u1", sessionVersion: 3 });
+    dbState.selectResults.push(new Error("ECONNREFUSED"));
+    await expect(getSession()).rejects.toBeInstanceOf(SessionUnavailableError);
+  });
+
+  it("getSession() still returns a live, matching session when the database answers", async () => {
+    authReads({ sub: "u1", sessionVersion: 3 });
+    dbState.selectResults.push([{ sessionVersion: 3, deletedAt: null }]);
+    const out = (await getSession()) as { user: { id: string }; sessionUnavailable?: true };
+    expect(out.user.id).toBe("u1");
+    expect(out.sessionUnavailable).toBeUndefined();
+  });
+
+  it("getSession() still reports a revoked token as signed out when the database answers", async () => {
+    authReads({ sub: "u1", sessionVersion: 3 });
+    dbState.selectResults.push([{ sessionVersion: 4, deletedAt: null }]);
+    // Null, not a session with an empty id: `/cuenta` and Ajustes test
+    // `if (session)` and must not show "Ya entraste" for a spent token.
+    expect(await getSession()).toBeNull();
+  });
+
+  it("a refused token carries no name, address or picture out of the callback", async () => {
+    const withProfile = () => ({
+      user: { id: "", name: "Ana", email: "ana@example.com", image: "https://img.example/a.png" },
+      expires: "2099-01-01T00:00:00.000Z",
+    });
+    // Revoked, database answering.
+    dbState.selectResults.push([{ sessionVersion: 4, deletedAt: null }]);
+    const revoked = await callback()({ session: withProfile(), token: { sub: "u1", sessionVersion: 3 } });
+    expect(revoked.user).toEqual({ id: "" });
+    // Database not answering.
+    dbState.selectResults.push(new Error("ECONNREFUSED"));
+    const unknown = await callback()({ session: withProfile(), token: { sub: "u1", sessionVersion: 3 } });
+    expect(unknown.user).toEqual({ id: "" });
+    expect(unknown.sessionUnavailable).toBe(true);
+  });
+
+  it("getSession() is null, not an error, with no token at all", async () => {
+    expect(await getSession()).toBeNull();
+  });
+
+  it("a token stamped null during an outage is never accepted afterwards", async () => {
+    // OAuth sign-in (no version on `user`) while the read throws: stamped null.
+    dbState.selectResults.push(new Error("ECONNREFUSED"));
+    const token = await hoisted.capturedConfig!.callbacks!.jwt!({ token: {}, user: { id: "u2" } });
+    expect(token.sessionVersion).toBeNull();
+
+    // Still down: refused as unavailable.
+    dbState.selectResults.push(new Error("ECONNREFUSED"));
+    const during = await callback()({ session: session(), token: { sub: "u2", sessionVersion: null } });
+    expect(during.user.id).toBe("");
+    expect(during.sessionUnavailable).toBe(true);
+
+    // Back up: the null stamp matches no version, so it is signed out.
+    dbState.selectResults.push([{ sessionVersion: 0, deletedAt: null }]);
+    const after = await callback()({ session: session(), token: { sub: "u2", sessionVersion: null } });
+    expect(after.user.id).toBe("");
+    expect(after.sessionUnavailable).toBeUndefined();
   });
 });
 

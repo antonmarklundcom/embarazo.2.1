@@ -3,6 +3,7 @@ import { ACCOUNT_HEADER, refuseCrossSite, refuseOtherAccount } from "@/lib/serve
 import { z } from "zod";
 
 import { getSession } from "@/lib/server/auth";
+import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { dbOrNull } from "@/lib/server/db";
 import {
   deleteSubscription,
@@ -111,7 +112,7 @@ function throttled(req: NextRequest) {
   return null;
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   if (!isPushConfigured()) return unavailable();
   // F08: only this app's own pages, and only JSON.
   const crossSite = refuseCrossSite(req);
@@ -225,3 +226,7 @@ export async function DELETE(req: NextRequest) {
 
   return NextResponse.json({ ok: true }, { headers: HEADERS });
 }
+
+// A02 (wave 0 item 0.5): a session that cannot be checked against the
+// database answers 503 + Retry-After, never "signed out" and never accepted.
+export const POST = answerSessionUnavailable(handlePOST);

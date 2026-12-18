@@ -3,6 +3,7 @@ import { refuseCrossSite, refuseOtherAccount } from "@/lib/server/requestGuard";
 import { z } from "zod";
 
 import { getSession, isAuthAvailable } from "@/lib/server/auth";
+import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { dbOrNull } from "@/lib/server/db";
 import { AccountWriteDenied, withAccountWrite } from "@/lib/server/accountWrite";
 import { drizzleSharingBackend } from "@/lib/server/sharingBackend";
@@ -220,7 +221,7 @@ async function context(req: NextRequest) {
 }
 
 /** What this user can currently see: their own pregnancy and any shared ones. */
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const ctx = await context(req);
   if ("error" in ctx) return ctx.error;
 
@@ -278,7 +279,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ views }, { headers: HEADERS });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   // F08: only this app's own pages, and only JSON.
   const crossSite = refuseCrossSite(req);
   if (crossSite) return crossSite;
@@ -496,3 +497,8 @@ async function performSharingAction(
 
   return NextResponse.json({ ok: true }, { headers: HEADERS });
 }
+
+// A02 (wave 0 item 0.5): a session that cannot be checked against the
+// database answers 503 + Retry-After, never "signed out" and never accepted.
+export const GET = answerSessionUnavailable(handleGET);
+export const POST = answerSessionUnavailable(handlePOST);

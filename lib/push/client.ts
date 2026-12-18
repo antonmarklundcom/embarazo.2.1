@@ -1,6 +1,7 @@
 "use client";
 
 import { db, notDeleted } from "@/lib/db";
+import { appointmentReminderTimes } from "@/lib/appointments";
 import { ACCOUNT_HEADER, ensureAccountLink } from "@/lib/sync/client";
 import { fetchSharedViews } from "@/lib/sharing/client";
 import {
@@ -429,11 +430,12 @@ async function syncSubscription(
   categories: PushCategory[],
   companionAppointmentAt: number | null = null,
   companionDueDate?: number | null,
+  onOwnTimes?: (times: number[]) => void,
 ): Promise<boolean> {
   const json = subscription.toJSON();
   const now = Date.now();
   const reminders = categories.includes("recordatorios")
-    ? await computeReminderTimes(now, companionAppointmentAt)
+    ? await computeReminderTimes(now, companionAppointmentAt, onOwnTimes)
     : [];
   // PR-5b. An empty array is not the same as omitting the field: it is how a
   // device that has just turned "consejos" off **clears** the twelve weeks it
@@ -541,40 +543,36 @@ export async function enableOnboardingNotices(
   return enablePush(normaliseCategories(categories), null, false, null);
 }
 
-/** How long before an appointment to poke. */
-export const REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
+export type AppointmentSchedule = number[] | "off" | "error";
+export { REMINDER_LEAD_MS } from "@/lib/appointments";
 
 /**
- * When this device wants to be poked: the day before each upcoming prenatal
- * control. Exported for `refreshReminders`, which settings and the appointment
+ * When this device wants to be poked for upcoming prenatal controls.
+ * Exported for `refreshReminders`, which settings and the appointment
  * editor call after a change.
  */
 export async function computeReminderTimes(
   now: number = Date.now(),
   companionAppointmentAt: number | null = null,
+  onOwnTimes?: (times: number[]) => void,
 ): Promise<number[]> {
   try {
     const profiles = notDeleted(await db().profile.toArray());
     const profile = profiles[0];
 
-    const wanted: number[] = [];
-    if (typeof profile?.nextAppointment === "number") {
-      wanted.push(profile.nextAppointment);
-    }
+    const own = appointmentReminderTimes(profile?.nextAppointment, now);
+    onOwnTimes?.(own);
+    const wanted = [...own];
     // K8. The control of the pregnancy this device is accompanying. It comes
     // in as an argument rather than out of Dexie because it is somebody else's
     // appointment and is deliberately never stored here (K2: no cached copy of
     // a companion view, so that revocation cuts everything instantly). The
     // caller has it in memory from the shared-views fetch.
     if (profile?.companionReminder && typeof companionAppointmentAt === "number") {
-      wanted.push(companionAppointmentAt);
+      wanted.push(...appointmentReminderTimes(companionAppointmentAt, now));
     }
 
-    return dedupe(
-      wanted
-        .map((appointment) => appointment - REMINDER_LEAD_MS)
-        .filter((fireAt) => fireAt > now),
-    );
+    return dedupe(wanted);
   } catch {
     return [];
   }
@@ -602,16 +600,31 @@ function dedupe(times: number[]): number[] {
 export async function refreshReminders(
   companionAppointmentAt: number | null = null,
   companionDueDate?: number | null,
+  onSchedule?: (schedule: AppointmentSchedule) => void,
 ): Promise<void> {
   await writeNotificationPolicy(readLocalCategories());
   const subscription = await existingSubscription();
-  if (!subscription) return;
-  await syncSubscription(
+  if (!subscription) {
+    onSchedule?.("off");
+    return;
+  }
+  const categories = readLocalCategories();
+  // Report only the owner's actual slots, never a companion's or a
+  // recomputed fallback that would drift as the editor re-renders.
+  let own: number[] | undefined;
+  const saved = await syncSubscription(
     subscription,
-    readLocalCategories(),
+    categories,
     companionAppointmentAt,
     companionDueDate,
+    (times) => { own = times; },
   );
+  if (!onSchedule) return;
+  if (!categories.includes("recordatorios") || Notification.permission !== "granted") {
+    onSchedule("off");
+  } else {
+    onSchedule(saved && own ? own : "error");
+  }
 }
 
 /**

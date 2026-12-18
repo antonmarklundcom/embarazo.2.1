@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import type { AppointmentSchedule } from "@/lib/push/client";
 import type { AppMode } from "@/lib/db";
-import { combineDateTime, toDateInput, toTimeInput } from "@/lib/appointments";
+import { combineDateTime, formatDay, formatTime, toDateInput, toTimeInput } from "@/lib/appointments";
 import { saveNextAppointment } from "@/lib/appointments.client";
 
 // W4: "Próximo control prenatal" (build spec §4), moved verbatim out of
@@ -29,6 +30,17 @@ export function AppointmentSettings({
   /** K8 — optional hour of the control. Blank means "date only". */
   const [apptTimeInput, setApptTimeInput] = useState("");
   const [apptMsg, setApptMsg] = useState("");
+  const saveId = useRef(0);
+  const [schedule, setSchedule] = useState<AppointmentSchedule | null>(null);
+
+  useEffect(() => {
+    if (!Array.isArray(schedule) || !schedule.length) return;
+    // Cap long waits at the browser's maximum timeout.
+    const timer = setTimeout(() => {
+      setSchedule(schedule.filter((time) => time > Date.now()));
+    }, Math.min(schedule[0]! - Date.now() + 1, 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [schedule]);
 
   useEffect(() => {
     setApptInput(toDateInput(nextAppointment));
@@ -40,7 +52,11 @@ export function AppointmentSettings({
     // `lib/appointments/save.ts`, which the home screen's inline editor now
     // shares. Two editors for one field is two chances to forget one of the
     // three — see that file's comment for what each is for.
-    await saveNextAppointment(value, companionAppointmentAt);
+    const id = ++saveId.current;
+    setSchedule(null);
+    await saveNextAppointment(value, companionAppointmentAt, (result) => {
+      if (value && id === saveId.current) setSchedule(result);
+    });
     setApptMsg(value ? "Control guardado." : "Control quitado.");
     setTimeout(() => setApptMsg(""), 2500);
   }
@@ -65,8 +81,7 @@ export function AppointmentSettings({
         Próximo control prenatal
       </h2>
       <p className="mt-1 text-sm text-muted">
-        Anotá la fecha de tu próximo control y te lo recordamos en Inicio.
-        Solo en este dispositivo, sin notificaciones.
+        Anotá la fecha de tu próximo control. Si ya sabés la hora, agregala también.
       </p>
       <div className="mt-3 flex gap-2">
         <input
@@ -113,6 +128,18 @@ export function AppointmentSettings({
         )}
       </div>
       {apptMsg && <p className="mt-2 text-sm text-sage">{apptMsg}</p>}
+      <div role="status" className="mt-2 text-sm text-muted">
+        {schedule === "off" && (
+          <>
+            Los avisos de controles están desactivados.{" "}
+            <a className="inline-flex min-h-11 items-center font-bold text-petrol underline" href="#avisos">Revisá tus avisos</a>
+          </>
+        )}
+        {schedule === "error" && "No pudimos confirmar el recordatorio. Volvé a intentarlo."}
+        {Array.isArray(schedule) && (schedule[0]
+          ? `Te avisamos el ${formatDay(schedule[0])} a las ${formatTime(schedule[0])}.`
+          : "No quedan avisos para este control.")}
+      </div>
     </section>
   );
 }

@@ -7,6 +7,7 @@ import { clientKeyFromHeaders, isRateLimited } from "@/lib/rateLimit";
 import { dbOrNull } from "@/lib/server/db";
 import { AccountWriteDenied, withAccountWrite } from "@/lib/server/accountWrite";
 import { getSession, isAuthAvailable } from "@/lib/server/auth";
+import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { questionsOf, submitQuestion } from "@/lib/server/questions";
 import { drizzleQuestionsBackend } from "@/lib/server/questionsBackend";
 import { questionSchema } from "@/lib/community/questions";
@@ -30,7 +31,7 @@ const HEADERS = { "Cache-Control": "no-store" } as const;
 const SubmitSchema = z.object({ question: questionSchema }).strict();
 
 /** Her own questions and their status. Never anybody else's, at any status. */
-export async function GET() {
+async function handleGET() {
   if (!isAuthAvailable()) return NextResponse.json({ questions: [] }, { headers: HEADERS });
 
   const session = await getSession();
@@ -49,7 +50,7 @@ export async function GET() {
   );
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   if (!COMMUNITY_QUESTIONS_ENABLED) return NextResponse.json({ error: "El envío de preguntas no está disponible." }, { status: 503, headers: HEADERS });
   // F08: only this app's own pages, and only JSON.
   const crossSite = refuseCrossSite(req);
@@ -121,3 +122,8 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ ok: true, id: result.id }, { headers: HEADERS });
 }
+
+// A02 (wave 0 item 0.5): a session that cannot be checked against the
+// database answers 503 + Retry-After, never "signed out" and never accepted.
+export const GET = answerSessionUnavailable(handleGET);
+export const POST = answerSessionUnavailable(handlePOST);

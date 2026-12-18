@@ -3,6 +3,7 @@ import { refuseCrossSite } from "@/lib/server/requestGuard";
 import { z } from "zod";
 
 import { getSession, isAuthAvailable } from "@/lib/server/auth";
+import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { dbOrNull } from "@/lib/server/db";
 import { AccountWriteDenied } from "@/lib/server/accountWrite";
 import {
@@ -86,7 +87,7 @@ function unavailable() {
  * the server is going to refuse — it is **not** the enforcement. Enforcement
  * happens in `generateBabyImage`, against the same table, on every POST.
  */
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   if (!isConfigured() || !isAuthAvailable()) return unavailable();
 
   const database = dbOrNull();
@@ -112,7 +113,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(snapshot, { headers: HEADERS });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   // The kill switch, first. With AI_BABY_ENABLED unset the route does not
   // exist — no 403, no "próximamente", nothing to probe.
   if (!isConfigured() || !isAuthAvailable()) return unavailable();
@@ -187,3 +188,8 @@ export async function POST(req: NextRequest) {
   // The photos go out of scope here and are never written anywhere.
   return NextResponse.json({ image: result.image }, { headers: HEADERS });
 }
+
+// A02 (wave 0 item 0.5): a session that cannot be checked against the
+// database answers 503 + Retry-After, never "signed out" and never accepted.
+export const GET = answerSessionUnavailable(handleGET);
+export const POST = answerSessionUnavailable(handlePOST);

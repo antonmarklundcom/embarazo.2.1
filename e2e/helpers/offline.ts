@@ -119,6 +119,33 @@ export async function waitForPrecache(
   );
 }
 
+// Opt in only from fresh contexts. A runtime HTML or RSC prefetch can satisfy
+// caches.match(ignoreSearch). This deletes runtime cache entries for the
+// requested paths and requires revisioned install documents before navigation.
+export async function keepOnlyInstallPages(page: Page, paths: string[]): Promise<void> {
+  const missing = await page.evaluate(async (wanted) => {
+    const found = new Set<string>();
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const key of await cache.keys()) {
+        const url = new URL(key.url);
+        if (url.origin !== location.origin || !wanted.includes(url.pathname)) continue;
+        if (!name.includes("precache")) {
+          await cache.delete(key);
+          continue;
+        }
+        const response = await cache.match(key);
+        const revised = [...url.searchParams.keys()].some(key => /revision/i.test(key));
+        if (revised && response?.ok && response.headers.get("content-type")?.includes("text/html")) {
+          found.add(url.pathname);
+        }
+      }
+    }
+    return wanted.filter(path => !found.has(path));
+  }, paths);
+  expect(missing, "Missing revisioned HTML in the install precache").toEqual([]);
+}
+
 /**
  * Navigate to a precached route and assert the page you asked for is the page
  * you got.

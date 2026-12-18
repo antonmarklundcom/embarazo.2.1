@@ -38,6 +38,10 @@ declare const self: ServiceWorkerGlobalScope;
 const pageRoutes: string[] = [
   "/",
   "/guias",
+  "/herramientas",
+  "/herramientas/resumen",
+  "/planeando",
+  "/planeando/checklist",
   // D3 food lookup: explicitly precached like the weeks/guías so "¿Puedo
   // comer...?" works fully offline from first install, not just after a
   // visit — it's meant to be reachable with zero network, ever.

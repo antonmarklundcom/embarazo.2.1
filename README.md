@@ -60,7 +60,7 @@ node scripts/gen-icons.mjs  # regenera los iconos PWA en public/icons/
 Verificación completa en un solo comando (antes de subir cambios):
 
 ```bash
-npm run verify                  # tsc, lint, vitest, test:db, validate:content y build, en orden
+npm run verify                  # tsc, lint, vitest, test:db, test:mysql opcional, validate:content y build
 npm run verify -- --skip-build  # igual, sin el build de producción (más rápido)
 npm run verify -- --e2e all      # después del build, también todos los specs de Playwright
 npm run verify -- --e2e "e2e/ya-nacio.spec.ts e2e/onboarding.spec.ts"  # solo esos specs
@@ -70,6 +70,11 @@ Corre cada paso en orden y se detiene en el primero que falla. La salida de cada
 queda en `verify-logs/` (ignorado por git); `--logs <dir>` la guarda en otra carpeta.
 `--e2e` agrega un paso final con `playwright test` contra el build (no combina con
 `--skip-build`); sin esa opción el comportamiento es el de siempre.
+
+Para incluir MySQL en `verify`, definí `TEST_DATABASE_URL` en la terminal con una URL MySQL sin parámetros.
+Usá una base descartable en `127.0.0.1` cuyo nombre termine en `_test` y un usuario con acceso solo a esa base.
+La suite vacía la base antes de cada prueba, salvo el historial de migraciones.
+El log de `verify` omite la salida de MySQL para proteger las credenciales. Para ver por qué falló una prueba, ejecutá `npm run test:mysql` en la misma terminal.
 
 ## Variables de entorno (`.env`)
 

@@ -1,6 +1,6 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
-import { gotoPrecached, waitForPrecache } from "./helpers/offline";
+import { gotoPrecached, keepOnlyInstallPages, waitForPrecache } from "./helpers/offline";
 import { completeOnboarding } from "./helpers/onboarding";
 
 // P1.7 (BUILD-PLAN.md): offline navigation to a precached week page. All 42
@@ -52,10 +52,8 @@ const OFFLINE_TOOLS: { path: string; h1: RegExp }[] = [
   { path: "/herramientas/checklist", h1: /^Checklists$/ },
 ];
 
-test("the precached tool pages open offline for a verified owner", async ({ page, context }) => {
-  test.setTimeout(120_000);
-  await completeOnboarding(page, { daysAgo: 70 });
-
+async function verifyOwner(page: Page, homeText: string) {
+  const context = page.context();
   // Online as the account that owns this phone's records: the gate binds the
   // device to it and remembers the verification.
   await context.route("**/api/v1/auth-status", (route) =>
@@ -72,8 +70,14 @@ test("the precached tool pages open offline for a verified owner", async ({ page
     }),
   );
   await page.goto("/");
-  await expect(page.getByText("Tip de hoy")).toBeVisible();
+  await expect(page.getByText(homeText)).toBeVisible();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("mibebe.auth.offline.v1"))).not.toBeNull();
+}
+
+test("the precached tool pages open offline for a verified owner", async ({ page, context }) => {
+  test.setTimeout(120_000);
+  await completeOnboarding(page, { daysAgo: 70 });
+  await verifyOwner(page, "Tip de hoy");
 
   await waitForPrecache(page, OFFLINE_TOOLS.map((tool) => tool.path));
 
@@ -90,4 +94,47 @@ test("the precached tool pages open offline for a verified owner", async ({ page
     await expect(page.locator("main h1").first(), `${path} renders its own heading offline`).toHaveText(h1);
     await expect(page.getByText("Sin internet: estás viendo los registros guardados de tu cuenta.")).toBeVisible();
   }
+});
+
+async function startOffline(page: Page, paths: string[]) {
+  const context = page.context();
+  await waitForPrecache(page, paths);
+  await context.route("**/api/v1/auth-status", route => route.abort());
+  await context.setOffline(true);
+  await keepOnlyInstallPages(page, paths);
+  // Discard Next's in-memory router state along with the online document.
+  await gotoPrecached(page, paths[0]!);
+}
+
+test("offline pregnancy tools tab, back and control reminder from install", async ({ page }) => {
+  test.setTimeout(120_000);
+  await completeOnboarding(page);
+  await verifyOwner(page, "Tip de hoy");
+  await startOffline(page, ["/", "/herramientas", "/herramientas/peso", "/herramientas/resumen"]);
+  test.fixme(true, "A23: offline Herramientas tab stays on Hoy with only install documents cached.");
+  await page.locator('nav[aria-label="Navegación principal"] a[href="/herramientas"]').click();
+  const tools = page.locator("main h1");
+  await expect(page).toHaveURL(/\/herramientas$/);
+  await expect(tools).toHaveText("Herramientas");
+  await page.locator('main a[href="/herramientas/peso"]').first().click();
+  await expect(page.locator("main h1").first()).toHaveText("Peso");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/herramientas$/);
+  await expect(tools).toHaveText("Herramientas");
+  await gotoPrecached(page, "/herramientas/resumen");
+  await expect(page.getByRole("heading", { name: "Resumen para mi control", level: 1 })).toBeVisible();
+});
+
+test("offline planning home and checklist tab from install", async ({ page }) => {
+  test.setTimeout(120_000);
+  const home = "Estás planeando tu embarazo";
+  await completeOnboarding(page, { mode: "planeando" });
+  await expect(page.getByRole("heading", { name: home, exact: true })).toBeVisible();
+  await verifyOwner(page, home);
+  await startOffline(page, ["/planeando", "/planeando/checklist"]);
+  await expect(page.getByRole("heading", { name: home, exact: true })).toBeVisible();
+  test.fixme(true, "A23: offline checklist tab stays on /planeando with only install documents cached.");
+  await page.locator('nav[aria-label="Navegación principal"] a[href="/planeando/checklist"]').click();
+  await expect(page).toHaveURL(/\/planeando\/checklist$/);
+  await expect(page.getByRole("heading", { name: "Checklist preconcepción", level: 1 })).toBeVisible();
 });

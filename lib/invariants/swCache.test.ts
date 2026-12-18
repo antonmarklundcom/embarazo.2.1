@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // K14 — the service worker must never cache a session-scoped response.
@@ -38,6 +38,8 @@ function patternFrom(name: string): RegExp {
 
 const SESSION_BEARING_API = patternFrom("SESSION_BEARING_API");
 const PRIVATE_NAVIGATION = patternFrom("PRIVATE_NAVIGATION");
+const pageList = SW.match(/const pageRoutes[^=]*=\s*\[([\s\S]*?)\];/)?.[1] ?? "";
+const pages = new Set(Array.from(pageList.matchAll(/^\s*"([^"]+)",/gm), m => m[1]));
 
 /** Every `route.ts` under app/api/v1, as the URL path it answers on. */
 function apiRoutes(): { path: string; file: string }[] {
@@ -116,20 +118,38 @@ describe("the service worker cannot cache a session-scoped response", () => {
     // pins the list, and dropping one of these is silent until a phone with
     // no signal opens it for the first time. Read back out of the source the
     // same way the patterns above are, and never behind PRIVATE_NAVIGATION.
-    const start = SW.indexOf("const pageRoutes");
-    const end = SW.indexOf("];", start);
-    expect(start).toBeGreaterThan(-1);
-    const list = SW.slice(start, end);
     for (const path of [
+      "/herramientas",
+      "/herramientas/resumen",
+      "/planeando",
+      "/planeando/checklist",
       "/emergencia",
       "/derechos",
       "/herramientas/contracciones",
       "/herramientas/pataditas",
       "/herramientas/carne",
     ]) {
-      expect(list, path).toContain(`"${path}"`);
+      expect(pages.has(path), path).toBe(true);
       expect(PRIVATE_NAVIGATION.test(path), path).toBe(false);
     }
+  });
+
+  it("accounts for every immediate tool page and rejects stale exclusions", () => {
+    // Not offline on purpose. Limit the size of every phone's install.
+    const excluded = [
+      "/herramientas/bebe-ia", // Image generation needs the network.
+      "/herramientas/ejercicios", // Optional exercise guide with photos.
+      "/herramientas/kegel", // Local timer left out to limit install size.
+      "/herramientas/nombres", // Seeded names catalogue left out to limit install size.
+      "/herramientas/precios", // Optional price lookup, gated on published data.
+      "/herramientas/sueno", // Dexie sleep log left out to limit install size.
+    ];
+    const root = join(process.cwd(), "app", "(app)", "herramientas");
+    const missing = readdirSync(root)
+      .filter(name => existsSync(join(root, name, "page.tsx")))
+      .map(name => `/herramientas/${name}`)
+      .filter(path => !pages.has(path));
+    expect(missing.sort()).toEqual(excluded.sort());
   });
 
   it("puts the NetworkOnly rules before defaultCache", () => {

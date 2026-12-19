@@ -145,15 +145,17 @@ describe("independent, redacted maintenance results", () => {
   }
 
   it("0.6 merge: a retired-generation call that settles after the cutoff starts no marker DELETE", async () => {
-    let settle!: () => void;
+    let settle: (() => void) | undefined;
     storage.retired.mockImplementationOnce(() => new Promise<number>((resolve) => { settle = () => resolve(0); }));
     storage.markers.mockClear();
     const database = fixture(0).database;
-    // The step rotation puts retiredGenerations first at this tick.
+    // The step rotation puts retiredGenerations right after the token sweep.
     const at = 3 * 15 * 60_000;
-    const result = await runMaintenance(database, at, performance.now() + 250);
+    const result = await runMaintenance(database, at, performance.now() + 1_000);
     expect(result.retiredGenerations).toEqual({ ok: false, step: "retiredGenerations" });
-    settle();
+    // The step started (so the check below is not vacuous), then timed out.
+    expect(settle).toBeDefined();
+    settle!();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(storage.markers).not.toHaveBeenCalled();
   });

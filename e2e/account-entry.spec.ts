@@ -154,6 +154,8 @@ test("local-owner changes in another tab revoke an already-open private screen",
 });
 
 test("overlapping rechecks cannot let a stale signed-in answer reopen signed-out records", async ({ page, context }) => {
+  // Plan 1.3: focus rechecks at most every 5 minutes; the clock makes them due.
+  await page.clock.install();
   await completeOnboarding(page);
   await serveAccount(context, { current: "owner" });
   // A signed-in sync, so the sync engine confirms the session and stops asking
@@ -187,6 +189,7 @@ test("overlapping rechecks cannot let a stale signed-in answer reopen signed-out
   });
   await page.waitForTimeout(1000);
   counting = true;
+  await page.clock.fastForward("05:01");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(() => requestNumber).toBe(1);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -196,12 +199,14 @@ test("overlapping rechecks cannot let a stale signed-in answer reopen signed-out
 });
 
 test("offline continuation belongs to the verified owner and ends immediately on sign-out", async ({ page, context }) => {
+  await page.clock.install();
   await completeOnboarding(page);
   await serveAccount(context, { current: "owner" });
   await page.goto("/");
   await expect(page.getByText("Tip de hoy")).toBeVisible();
   await context.route("**/api/v1/auth-status", (route) => route.abort());
   await context.setOffline(true);
+  await page.clock.fastForward("05:01");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByText("Sin internet: estás viendo los registros guardados de tu cuenta.")).toBeVisible();
   await expect(page.getByText("Tip de hoy")).toBeVisible();

@@ -82,7 +82,7 @@ export default function ConocePage() {
         </header>
 
         <section className="mt-8 rounded-card border border-line bg-white p-4">
-          <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             Vos elegís qué compartir
           </p>
           <p className="mt-1.5 text-[15px] font-semibold leading-relaxed text-ink">
@@ -107,7 +107,7 @@ export default function ConocePage() {
         </div>
 
         <section className="mt-8">
-          <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             Algunas de nuestras guías
           </h2>
           <div className="mt-2 space-y-2">

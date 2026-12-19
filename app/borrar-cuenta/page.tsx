@@ -53,7 +53,7 @@ const WHAT_GOES = [
   "Tus registros de salud sincronizados: síntomas, ánimo, peso, diario, controles.",
   "Tus fotos de la panza y del carné, si activaste la copia de seguridad — el archivo, no solo el enlace.",
   "Tu embarazo compartido, y el acceso de tu pareja o familia a él.",
-  "Tus recordatorios y la suscripción de notificaciones de tus dispositivos.",
+  "Tus recordatorios y la suscripción a los avisos de tus dispositivos.",
   "Las preguntas que nos mandaste, incluso las que ya publicamos respondidas.",
 ];
 
@@ -73,7 +73,7 @@ export default function BorrarCuentaPage() {
 
   return (
     <main className="mx-auto min-h-dvh max-w-2xl bg-cream px-5 py-10 text-ink">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         {APP_NAME}
       </p>
       <h1 className="mt-2 text-3xl font-black tracking-tight">

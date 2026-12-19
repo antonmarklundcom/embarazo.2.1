@@ -20,7 +20,7 @@ export function WeekStrip({ tone = "light" }: { tone?: "light" | "dark" }) {
         return (
           <div key={i} className="flex flex-col items-center">
             <div
-              className={`text-[10px] font-extrabold tracking-[1px] ${
+              className={`text-xs font-extrabold tracking-[1px] ${
                 isToday ? (dark ? "text-white" : "text-[#8E3B24]") : dark ? "text-white/70" : "text-ink/60"
               }`}
             >

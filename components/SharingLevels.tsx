@@ -140,7 +140,7 @@ export function SharingLevels({ onChanged }: { onChanged?: () => void }) {
         </p>
       )}
 
-      <p className="mt-3 text-[11px] leading-relaxed text-muted">
+      <p className="mt-3 text-xs leading-relaxed text-muted">
         Tus notas del diario no se comparten con nadie, nunca, en ninguna
         configuración.
       </p>

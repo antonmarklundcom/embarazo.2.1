@@ -55,7 +55,7 @@ export function AccountStep({
   if (auth.signedIn) {
     return (
       <div className="rounded-card bg-white p-5 shadow-soft">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Tu cuenta
         </p>
         <h2 className="mt-1 text-lg font-black text-ink">Listo, ya entraste</h2>
@@ -75,7 +75,7 @@ export function AccountStep({
   if (auth.providers.length === 0) {
     return (
       <div className="rounded-card bg-white p-5 shadow-soft">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Tu cuenta
         </p>
         <h2 className="mt-1 text-lg font-black text-ink">
@@ -98,7 +98,7 @@ export function AccountStep({
   return (
     <div className="space-y-3">
       <div className="rounded-card bg-white p-5 shadow-soft">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Tu cuenta
         </p>
         <h2 className="mt-1 text-lg font-black text-ink">

@@ -6,6 +6,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import Link from "next/link";
 import { HomeHeroShell } from "@/components/home/HomeHeroShell";
 import { db } from "@/lib/db";
+import { resetTelefono } from "@/lib/i18n/es-PY/cuenta";
 import { hasPersonalSetup } from "@/lib/onboarding/hasSetup";
 import { hasOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { isPublicAppPath } from "@/lib/auth/access";
@@ -60,7 +61,29 @@ export function AccountEntryGate({ children }: { children: React.ReactNode }) {
   // mounted gate only: a reload or leaving the app layout starts over.
   const lastVerifiedAt = useRef(0);
 
+  const [resetting, setResetting] = useState(false);
+  const [resetFailed, setResetFailed] = useState(false);
+
+  async function resetPhone(expectedOwner: string) {
+    // Reached only from the mismatch panel, so no grant is held; make sure
+    // none can be reused if the wipe fails and the gate checks again.
+    lastVerifiedAt.current = 0;
+    setResetting(true);
+    setResetFailed(false);
+    try {
+      const { wipeMismatchedDevice } = await import("@/lib/sync/deviceWipe");
+      await wipeMismatchedDevice(expectedOwner);
+      window.location.replace("/cuenta");
+    } catch {
+      setResetFailed(true);
+      setResetting(false);
+    }
+  }
+
   useEffect(() => {
+    // Avoid binding the emptied phone before navigation. The wipe checks
+    // the current session independently.
+    if (resetting) return;
     // Old clients used a private destination after deletion; forward before an
     // account check can replace the server redirect with a generic login URL.
     if (pathname === "/ajustes" && new URLSearchParams(window.location.search).get("cuenta") === "borrada") {
@@ -264,7 +287,7 @@ export function AccountEntryGate({ children }: { children: React.ReactNode }) {
       window.removeEventListener("pagehide", leave);
       window.removeEventListener("pageshow", restored);
     };
-  }, [pathname, publicPage, owner]);
+  }, [pathname, publicPage, owner, resetting]);
 
   // A route change shows the new screen at once only for a verified grant of
   // the account that owns this phone's records (lib/auth/status.ts); an owner
@@ -284,6 +307,9 @@ export function AccountEntryGate({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [stuck, pathname]);
   if (publicPage) return <>{children}</>;
+  // Before any grant branch: while this phone is being emptied nothing
+  // private renders, whatever state a carried grant left behind.
+  if (resetting) return <p role="status">{resetTelefono.busy}</p>;
   if (mode === "allowed" || mode === "offline") {
     // Same child position and wrapper in both modes, so a background recheck
     // that ends offline adds the notice without remounting unsaved forms.
@@ -314,7 +340,27 @@ export function AccountEntryGate({ children }: { children: React.ReactNode }) {
       <h1 className="text-xl font-black text-ink">{mode === "mismatch" ? "Este teléfono tiene datos de otra cuenta" : "No pudimos comprobar tu cuenta"}</h1>
       <p className="mt-2 text-sm text-muted">{mode === "mismatch" ? "Volvé a entrar con la cuenta de estos registros. No los vamos a mezclar ni a subir a otra persona." : owner ? "Conectate y volvé a entrar. Tus registros guardados siguen en este teléfono." : "Conectate a internet y probá de nuevo."}</p>
       <Link href="/cuenta" className="mt-4 inline-flex min-h-[48px] items-center rounded-full bg-petrol px-5 font-bold text-white">Ir a mi cuenta</Link>
+      {mode === "mismatch" && owner && <ResetPhone key={owner} onConfirm={() => resetPhone(owner)} />}
+      {resetFailed && <p role="alert" className="mt-2 text-sm text-terracotta">{resetTelefono.error}</p>}
       <Link href="/emergencia" className="mt-3 block text-sm font-bold text-terracotta underline">Señales de alarma y ayuda</Link>
     </section>
+  );
+}
+
+function ResetPhone({ onConfirm }: { onConfirm: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) return (
+    <button type="button" className="mt-2 block min-h-11 text-sm text-muted underline" onClick={() => setConfirming(true)}>
+      {resetTelefono.action}
+    </button>
+  );
+  return (
+    <div className="mt-3 rounded-tile border border-line p-3 text-sm">
+      <p className="text-sm font-extrabold text-ink">{resetTelefono.warning}</p>
+      <div className="mt-2 flex flex-wrap gap-x-4">
+        <button type="button" className="min-h-11 font-bold text-petrol" onClick={() => setConfirming(false)}>{resetTelefono.cancel}</button>
+        <button type="button" className="min-h-11 font-bold text-terracotta underline" onClick={onConfirm}>{resetTelefono.confirm}</button>
+      </div>
+    </div>
   );
 }

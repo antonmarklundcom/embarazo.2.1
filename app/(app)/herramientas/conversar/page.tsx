@@ -79,7 +79,7 @@ export default function ConversarPage() {
         aria-labelledby="conversar-pregunta"
         className={`flex min-h-[260px] flex-col rounded-card p-5 shadow-soft ${THEME_TONE[card.theme]}`}
       >
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           {CONVERSAR_THEME_LABELS[card.theme]}
         </p>
         <p
@@ -142,7 +142,7 @@ export default function ConversarPage() {
         {COPY.share}
       </a>
 
-      <p className="text-center text-[11px] text-muted">{COPY.privacy}</p>
+      <p className="text-center text-xs text-muted">{COPY.privacy}</p>
     </div>
   );
 }

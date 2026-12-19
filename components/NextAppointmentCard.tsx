@@ -145,7 +145,7 @@ export function NextAppointmentCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p
-            className={`text-[11px] font-extrabold uppercase tracking-[1.6px] ${
+            className={`text-xs font-extrabold uppercase tracking-[1.6px] ${
               tone === "past" ? "text-terracotta" : "text-petrol"
             }`}
           >

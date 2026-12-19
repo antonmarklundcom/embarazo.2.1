@@ -387,6 +387,58 @@ for (const [label, next] of [["a different account", "other"], ["signed out", nu
   });
 }
 
+for (const outcome of ["wiped", "wipe fails"] as const) {
+  test(`1.3 + PR 191: resetting a mismatched phone never shows a carried grant's screen (${outcome})`, async ({ page, context }) => {
+    await page.clock.install();
+    const account: Account = { current: "owner", requests: 0 };
+    await signedInHome(page, context, account);
+    await tools(page).click();
+    await expect(page.getByRole("heading", { name: "Herramientas", level: 1 })).toBeVisible();
+    // The grant is carried; then the server answers for somebody else.
+    account.current = "other";
+    await page.clock.fastForward("05:01");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.getByRole("heading", { name: "Este teléfono tiene datos de otra cuenta" })).toBeVisible();
+    // From here on, nothing private may be painted again in this document.
+    await page.evaluate(() => {
+      const note = () => {
+        if (document.querySelector('nav[aria-label="Navegación principal"]') || document.body?.innerText.includes("Tip de hoy")) sessionStorage.setItem("leak", "1");
+      };
+      new MutationObserver(note).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    // The wipe re-asks the session; hold that answer to look at the screen mid-reset.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await context.route("**/api/v1/auth-status", async (route) => {
+      await held;
+      if (outcome === "wipe fails") return route.abort("internetdisconnected").catch(() => {});
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ providers: [], credentialsAvailable: false, accountRequired: true, signedIn: true, accountId: "other" }) }).catch(() => {});
+    });
+    await page.getByRole("button", { name: "Borrar los datos de este teléfono" }).click();
+    await page.getByRole("button", { name: "Sí, borrar los datos del teléfono" }).click();
+    await expect(page.getByText("Borrando los datos del teléfono…")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Herramientas", level: 1 })).toHaveCount(0);
+    // Focus and a revocation event while resetting change nothing visible.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("mibebe:account-access-revoked"));
+    });
+    await expect(page.getByText("Borrando los datos del teléfono…")).toBeVisible();
+    if (outcome === "wiped") {
+      const leaked = page.evaluate(() => sessionStorage.getItem("leak"));
+      expect(await leaked).toBeNull();
+      release();
+      await expect(page).toHaveURL(/\/cuenta$/);
+    } else {
+      release();
+      await expect(page.getByRole("alert").filter({ hasText: "No pudimos completar el borrado" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "No pudimos comprobar tu cuenta" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Herramientas", level: 1 })).toHaveCount(0);
+      expect(await page.evaluate(() => sessionStorage.getItem("leak"))).toBeNull();
+    }
+  });
+}
+
 test("1.3: a DIFFERENT account never sees the previous account's screen, not even for one frame", async ({ page, context }) => {
   await page.clock.install();
   const account: Account = { current: "owner", requests: 0 };

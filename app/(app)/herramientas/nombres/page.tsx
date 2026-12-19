@@ -111,7 +111,7 @@ export default function NombresPage() {
                 <div className="min-w-0 flex-1">
                   <p className="text-base font-extrabold text-ink">{entry.name}</p>
                   <p className="mt-0.5 text-sm text-muted">{entry.meaning}</p>
-                  <p className="mt-1 text-[11px] font-bold uppercase tracking-[1.2px] text-petrol">
+                  <p className="mt-1 text-xs font-bold uppercase tracking-[1.2px] text-petrol">
                     {ORIGIN_LABELS[entry.origin]} · {GENDER_LABELS[entry.gender]}
                   </p>
                 </div>

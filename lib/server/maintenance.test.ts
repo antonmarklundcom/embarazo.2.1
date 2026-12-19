@@ -6,18 +6,24 @@ import { runMaintenance } from "./maintenance";
 
 const storage = vi.hoisted(() => ({
   deleted: [] as string[],
+  delay: vi.fn(async () => {}),
   failures: new Set<string>(),
+  throws: new Set<string>(),
+  accounts: vi.fn(async () => 0),
+  intents: vi.fn(async () => 0),
 }));
-vi.mock("./account", () => ({ finishPendingDeletions: async () => 0 }));
+vi.mock("./account", () => ({ finishMaintenanceDeletions: storage.accounts }));
 // Keep the other independent queue still; its retained rows must never consume
 // the ordinary orphan batch, even if it has more work than one tick can finish.
 vi.mock("./photoUploadIntents", () => ({
-  retryUploadIntents: async () => 0,
+  retryUploadIntents: storage.intents,
   isUploadIntentStore: (store: string) => store.startsWith("upload:"),
 }));
 vi.mock("./photoStorage", () => ({
   deleteObject: async (_userId: string, key: string) => {
     storage.deleted.push(key);
+    await storage.delay();
+    if (storage.throws.has(key)) throw new Error(key);
     return !storage.failures.has(key);
   },
 }));
@@ -45,7 +51,7 @@ function fixture(ordinaryCount = 1) {
   const database = {
     select: () => ({ from: (table: unknown) => ({
       leftJoin: () => ({ where: (clause: unknown) => ({
-        limit: async (limit: number) => {
+        orderBy: () => ({ limit: async (limit: number) => {
           expect(table).toBe(photoBlobs);
           const { sql, params } = query(clause);
           // Apply the actual emitted WHERE before slicing, as MySQL does.
@@ -54,9 +60,14 @@ function fixture(ordinaryCount = 1) {
           const olderThan = Number(params.at(-1));
           return rows.filter((row) => row.serverUpdatedAt < olderThan &&
             (!allowedStores || allowedStores.includes(row.store))).slice(0, limit);
-        },
+        } }),
       }) }),
     }) }),
+    update: () => ({ set: ({serverUpdatedAt}: {serverUpdatedAt: number}) => ({ where: async (clause: unknown) => {
+      const { params } = query(clause);
+      const row = rows.find(item => item.recordId === params[2]);
+      if (row) row.serverUpdatedAt = serverUpdatedAt;
+    } }) }),
     delete: (table: unknown) => ({ where: async (clause: unknown) => {
       if (table === verificationTokens) return [{ affectedRows: 0 }];
       expect(table).toBe(photoBlobs);
@@ -70,12 +81,12 @@ function fixture(ordinaryCount = 1) {
   return { database: database as unknown as Database, rows };
 }
 
-beforeEach(() => { storage.deleted.length = 0; storage.failures.clear(); });
+beforeEach(() => { storage.deleted.length = 0; storage.failures.clear(); storage.throws.clear(); });
 
 describe("ordinary orphan-photo maintenance", () => {
   it("reaches an ordinary orphan behind more than 20 retained upload intents", async () => {
     const { database, rows } = fixture();
-    expect((await runMaintenance(database, NOW)).orphanPhotosDeleted).toBe(1);
+    expect((await runMaintenance(database, NOW)).orphanPhotosDeleted).toEqual({ ok: true, count: 1 });
     expect(storage.deleted).toEqual(["fotos/erased-owner/photoEntries/orphan-0"]);
     expect(rows).toHaveLength(125);
     expect(rows.every((row) => row.store.startsWith("upload:"))).toBe(true);
@@ -84,17 +95,76 @@ describe("ordinary orphan-photo maintenance", () => {
   it("keeps a failed object retry and reaches the next orphan", async () => {
     const { database, rows } = fixture(2);
     storage.failures.add("fotos/erased-owner/photoEntries/orphan-0");
-    expect((await runMaintenance(database, NOW)).orphanPhotosDeleted).toBe(1);
+    expect((await runMaintenance(database, NOW)).orphanPhotosDeleted).toEqual({ ok: false, step: "orphanPhotosDeleted" });
     expect(rows.filter((row) => !row.store.startsWith("upload:"))).toHaveLength(1);
     storage.failures.clear();
-    expect((await runMaintenance(database, NOW + 1)).orphanPhotosDeleted).toBe(1);
+    expect((await runMaintenance(database, NOW + 1)).orphanPhotosDeleted).toEqual({ ok: true, count: 0 });
+    expect((await runMaintenance(database, NOW + 1_200_001)).orphanPhotosDeleted).toEqual({ ok: true, count: 1 });
     expect(rows).toHaveLength(125);
   });
 
   it("keeps the ordinary batch bounded without consuming retained obligations", async () => {
     const { database, rows } = fixture(25);
-    expect((await runMaintenance(database, NOW)).orphanPhotosDeleted).toBe(20);
+    expect((await runMaintenance(database, NOW)).orphanPhotosDeleted).toEqual({ ok: true, count: 20 });
     expect(rows.filter((row) => !row.store.startsWith("upload:"))).toHaveLength(5);
     expect(rows.filter((row) => row.store.startsWith("upload:"))).toHaveLength(125);
   });
+});
+
+describe("independent, redacted maintenance results", () => {
+  for (const step of ["deletionsCompleted", "expiredTokens", "uploadIntents", "orphanPhotosDeleted"] as const) {
+    it("isolates a failure of " + step, async () => {
+      const { database } = fixture(2);
+      const error = new Error("private details");
+      if (step === "deletionsCompleted") storage.accounts.mockRejectedValueOnce(error);
+      if (step === "uploadIntents") storage.intents.mockRejectedValueOnce(error);
+      if (step === "expiredTokens") vi.spyOn(database, "delete").mockImplementationOnce(() => { throw error; });
+      if (step === "orphanPhotosDeleted") storage.throws.add("fotos/erased-owner/photoEntries/orphan-0");
+      const result = await runMaintenance(database, NOW);
+      expect(result).toEqual({
+        deletionsCompleted: { ok: true, count: 0 },
+        expiredTokens: { ok: true, count: 0 },
+        uploadIntents: { ok: true, count: 0 },
+        orphanPhotosDeleted: { ok: true, count: 2 },
+        [step]: { ok: false, step },
+      });
+      expect(storage.deleted.at(-1)).toContain("orphan-1");
+      expect(storage.accounts).toHaveBeenCalledWith(database, new Date(NOW - 600_000), expect.any(Number));
+    });
+  }
+
+  it("returns within the budget even on a stuck query", async () => {
+    storage.accounts.mockImplementationOnce(() => new Promise<number>(() => {}));
+    const database = fixture(0).database;
+    const result = await runMaintenance(database, NOW, performance.now() + 250);
+    expect(result.deletionsCompleted).toEqual({ ok: false, step: "deletionsCompleted" });
+    expect(result.expiredTokens.ok).toBe(true);
+  });
+
+  it("counts one ordinary row once across two simultaneous sweeps", async () => {
+    const { database } = fixture();
+    const results = await Promise.all([runMaintenance(database, NOW), runMaintenance(database, NOW)]);
+    expect(results.map(r => r.orphanPhotosDeleted)).toEqual(expect.arrayContaining([
+      { ok: true, count: 1 }, { ok: true, count: 0 },
+    ]));
+  });
+});
+
+it("does not start orphan SQL or another object delete after the timed-out call settles", async () => {
+  vi.useFakeTimers();
+  try {
+    const { database, rows } = fixture(2);
+    let finish!: () => void;
+    storage.delay.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const work = runMaintenance(database, NOW, performance.now() + 25_000);
+    await vi.advanceTimersByTimeAsync(25_001);
+    expect((await work).orphanPhotosDeleted).toEqual({ ok: false, step: "orphanPhotosDeleted" });
+    expect(storage.deleted).toHaveLength(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(storage.deleted).toHaveLength(1);
+    expect(rows.filter(row => !row.store.startsWith("upload:"))).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

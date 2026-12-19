@@ -2,6 +2,7 @@ import { forgetDeletedAccountPhotoJobs } from "./photoDeletions";
 import { db, wipeAllData } from "@/lib/db";
 import { clearPin } from "@/lib/crypto";
 import { clearSharingPendingState } from "@/lib/sharing/levels";
+import { clearPauseState } from "@/lib/pausa/state";
 import { clearOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { AUTH_STATUS_PATH } from "@/lib/auth/status";
 import { purgePrivateCaches } from "@/lib/sw/privateCaches";
@@ -46,6 +47,8 @@ export async function deleteSignedInAccount(
       forgetDeletedAccountPhotoJobs(status.accountId);
       // 0.7: the pending sharing switch-off belonged to the deleted account.
       clearSharingPendingState();
+      // 0.13: the pause belonged to the deleted account's pregnancy.
+      clearPauseState();
       await purgePrivateCaches();
       return { deviceWiped, cleanupFailed: false };
     } catch {

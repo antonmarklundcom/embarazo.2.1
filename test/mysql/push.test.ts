@@ -18,6 +18,40 @@ describe.skipIf(!mysqlEnabled)("push schedules on a disposable MySQL database", 
   const real = () => backend.drizzlePushBackend(db.db());
   const endpoint = "https://fcm.googleapis.com/disposable-test-push";
 
+  // Wave 0 item 0.13 — written, NOT RUN by the worker (needs the owner's yes).
+  it("0.13: pausedAccounts holds a paused owner and a companion whose only pregnancy is hers, not one with her own", async () => {
+    const sharing = await import("@/lib/server/sharing");
+    const backendModule = await import("@/lib/server/sharingBackend");
+    const shared = backendModule.drizzleSharingBackend(db.db());
+    const now = Date.now();
+    const preg = await sharing.ensurePregnancyForOwner(shared, "pause-owner", now);
+    for (const companion of ["pause-companion", "pause-companion-pregnant"]) {
+      const invite = await sharing.createInvite(shared, preg, "pause-owner", "partner", now);
+      expect((await sharing.acceptInvite(shared, invite.code, companion, now)).ok).toBe(true);
+    }
+    // A companion who opened Familia owns an empty pregnancy: still held.
+    await sharing.ensurePregnancyForOwner(shared, "pause-companion", now);
+    // One who tracks her own pregnancy keeps her own notifications.
+    const own = await sharing.ensurePregnancyForOwner(shared, "pause-companion-pregnant", now);
+    await sharing.publishSnapshot(shared, own, { week: 12, dueDate: null, nextAppointmentAt: null, babyName: null, updatedAt: 1 }, 0);
+
+    // Review: one who tracks her own pregnancy on this phone (synced) but
+    // never published a snapshot is not held either.
+    const invite = await sharing.createInvite(shared, preg, "pause-owner", "family", now);
+    expect((await sharing.acceptInvite(shared, invite.code, "pause-companion-synced", now)).ok).toBe(true);
+    const connection = await sql();
+    try {
+      await connection.query(
+        "INSERT INTO syncRecords (userId, store, recordId, updatedAt, serverUpdatedAt, payload) VALUES ('pause-companion-synced', 'pregnancy', 'p1', 1, 1, '{}')",
+      );
+    } finally { await connection.end(); }
+
+    const ids = ["pause-owner", "pause-companion", "pause-companion-pregnant", "pause-companion-synced", "nobody"];
+    expect([...(await real().pausedAccounts(ids))]).toEqual([]);
+    await sharing.pauseTracking(shared, preg, "66666666-6666-4666-8666-666666666666", 0, now);
+    expect([...(await real().pausedAccounts(ids))].sort()).toEqual(["pause-companion", "pause-owner"]);
+  });
+
   it("concurrent equal schedules commit only one event per category/time", async () => {
     await push.saveSubscription(real(), { endpoint, p256dh: "synthetic", auth: "synthetic", categories: ["consejos"], userId: null });
     await Promise.all(Array.from({ length: 6 }, () => push.scheduleReminders(real(), endpoint, "consejos", [100, 100, 200])));

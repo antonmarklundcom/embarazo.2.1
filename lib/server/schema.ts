@@ -186,6 +186,18 @@ export const pregnancies = mysqlTable(
     sharePeso: boolean("sharePeso").default(false).notNull(),
     sharePataditas: boolean("sharePataditas").default(false).notNull(),
     shareFotos: boolean("shareFotos").default(false).notNull(),
+
+    // Wave 0 item 0.13 — "Pausar el seguimiento", held by the SERVER (PR 186
+    // kept it on the phone and the server only inferred it). `pausedAt` is the
+    // server's clock while paused, NULL otherwise; `pauseRevision` goes up on
+    // every pause and resume (a resume must name the pause it lifts);
+    // `lastPauseId` is the phone-generated id of the last pause applied, so a
+    // replayed pause never re-pauses after she resumed. On the pregnancy, so
+    // the last companion leaving cannot erase it. Nullable or defaulted: a row
+    // written by older code means "not paused".
+    pausedAt: bigint("pausedAt", { mode: "number" }),
+    pauseRevision: int("pauseRevision").default(0).notNull(),
+    lastPauseId: varchar("lastPauseId", { length: 36 }),
   },
   (table) => ({
     // K14 — UNIQUE, not a plain index.

@@ -2,6 +2,7 @@
 
 import { db, notDeleted } from "@/lib/db";
 import { accountHeaders, ensureAccountLink } from "@/lib/sync/client";
+import { flushPendingPause, isPausedHere, rememberServerPause } from "@/lib/pausa/client";
 import { getCurrentWeek } from "@/lib/pregnancy";
 import {
   buildSnapshot,
@@ -67,6 +68,10 @@ export interface SharedView {
   extras?: SharedExtras;
   /** 0.7. Owner view only: the server's levels and their revision. */
   sharing?: { revision: number; levels: SharingPreferences };
+  /** 0.13. Owner view only: her pause as the server holds it. */
+  pause?: { paused: boolean; revision: number; pausedAt: number | null };
+  /** 0.13. Companion view: the owner paused tracking (no reason, no time). */
+  paused?: boolean;
 }
 
 /**
@@ -85,6 +90,10 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
     // is sent.
     const link = await ensureAccountLink();
     if (link.status !== "linked") return false;
+    // 0.13: a pause the server has not confirmed goes first, and while paused
+    // this phone publishes nothing at all (the server would store nothing).
+    await flushPendingPause();
+    if (isPausedHere()) return false;
     // 0.7: a switch-off the server has not confirmed goes first, always.
     await flushPendingSharing();
     const first = await publishOnce(link.accountId);
@@ -133,7 +142,10 @@ async function publishOnce(accountId: string): Promise<"ok" | "conflict" | "fail
       }),
     });
     if (res.ok) {
-      await rememberServerLevels(accountId, await res.json(), state);
+      const body = await res.json();
+      await rememberServerLevels(accountId, body, state);
+      // 0.13: paused from another phone meanwhile — learn it here.
+      if ((body as { paused?: unknown })?.paused === true) await rememberServerPause(accountId, body);
       return "ok";
     }
     if (res.status === 409) {
@@ -520,6 +532,10 @@ export async function fetchSharedViews(): Promise<SharedView[]> {
     const accountId = (await db().syncState.get("default"))?.accountId;
     if (owner?.sharing && accountId) {
       await rememberServerLevels(accountId, { sharing: owner.sharing }, null, owner.pregnancyId);
+    }
+    // 0.13: every phone of hers learns a pause or a resume from the owner view.
+    if (owner?.pause && accountId) {
+      await rememberServerPause(accountId, { pause: owner.pause, pregnancyId: owner.pregnancyId });
     }
     return views;
   } catch {

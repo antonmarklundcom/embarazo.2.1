@@ -29,6 +29,11 @@ import type { PushCategory } from "@/lib/push/categories";
 // real crypto in these tests — `send` is a fake, never `fetchSender` — so the
 // fixture only has to satisfy `vapidFromEnv`'s presence check.
 
+/** 0.13 fixtures for `pausedAccounts`. */
+const pausedUsers = new Set<string>();
+const pausedLookups: string[][] = [];
+let pausedLookupError: unknown = null;
+
 function memoryBackend(): PushBackend & {
   subs: Map<string, { id: string; endpoint: string; userId: string | null; categories: PushCategory[] }>;
   reminders: Map<string, { id: string; endpoint: string; category: PushCategory; fireAt: number; sentAt: number | null }>;
@@ -135,7 +140,16 @@ function memoryBackend(): PushBackend & {
           category: row.category,
           categories: subs.get(row.endpoint)!.categories,
           fireAt: row.fireAt,
+          userId: subs.get(row.endpoint)!.userId,
         }));
+    },
+
+    // 0.13: the paused set is decided by the SQL in pushBackend.ts (MySQL
+    // test); here it is a fixture the test sets.
+    async pausedAccounts(userIds) {
+      pausedLookups.push([...userIds]);
+      if (pausedLookupError) throw pausedLookupError;
+      return new Set(userIds.filter((id) => pausedUsers.has(id)));
     },
 
     async markSent(id, sentAt) {
@@ -700,6 +714,69 @@ describe("dispatching due reminders", () => {
 
     expect(result).toEqual({ due: 0, sent: 0, expired: 0, failed: 0 });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("0.13 — a paused pregnancy holds pregnancy notifications at dispatch", () => {
+  const ORIGINAL_ENV = { ...process.env };
+  beforeEach(() => {
+    process.env.VAPID_PUBLIC_KEY = "fixture-public-key";
+    process.env.VAPID_PRIVATE_KEY = "fixture-private-key";
+    process.env.VAPID_SUBJECT = "mailto:hola@mibebe.com.py";
+    pausedUsers.clear();
+    pausedLookups.length = 0;
+    pausedLookupError = null;
+  });
+  afterEach(() => {
+    for (const key of ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"]) {
+      if (ORIGINAL_ENV[key] === undefined) delete process.env[key];
+      else process.env[key] = ORIGINAL_ENV[key];
+    }
+  });
+
+  async function oneOf(category: PushCategory, userId: string | null) {
+    const backend = memoryBackend();
+    await saveSubscription(backend, { endpoint: ENDPOINT, p256dh: "p", auth: "a", categories: ["consejos", "recordatorios", "mimos", "avisos"], userId });
+    await scheduleReminders(backend, ENDPOINT, category, [NOW - 1000]);
+    return backend;
+  }
+
+  it.each(["consejos", "recordatorios", "mimos"] as const)("holds %s for a paused account: never sent, taken, counted", async (category) => {
+    pausedUsers.add("mother");
+    const backend = await oneOf(category, "mother");
+    const send = vi.fn(async () => "sent" as const);
+    expect(await dispatchDueReminders(backend, NOW, send)).toEqual({ due: 1, sent: 0, expired: 0, failed: 0, held: 1 });
+    expect(send).not.toHaveBeenCalled();
+    expect([...backend.reminders.values()][0]?.sentAt).toBe(NOW);
+    // A later run does not send it either.
+    pausedUsers.clear();
+    expect((await dispatchDueReminders(backend, NOW + 1, send)).sent).toBe(0);
+  });
+
+  it("does not hold product notices (avisos)", async () => {
+    pausedUsers.add("mother");
+    const backend = await oneOf("avisos", "mother");
+    expect((await dispatchDueReminders(backend, NOW, vi.fn(async () => "sent" as const))).sent).toBe(1);
+  });
+
+  it("opposite: nothing is held when the account is not paused, or for an anonymous subscription", async () => {
+    pausedUsers.add("someone-else");
+    expect((await dispatchDueReminders(await oneOf("consejos", "mother"), NOW, vi.fn(async () => "sent" as const))).sent).toBe(1);
+    expect((await dispatchDueReminders(await oneOf("consejos", null), NOW, vi.fn(async () => "sent" as const))).sent).toBe(1);
+  });
+
+  it("looks the paused accounts up once per run", async () => {
+    const backend = await oneOf("consejos", "mother");
+    await scheduleReminders(backend, ENDPOINT, "recordatorios", [NOW - 500]);
+    await dispatchDueReminders(backend, NOW, vi.fn(async () => "sent" as const));
+    expect(pausedLookups).toHaveLength(1);
+  });
+
+  it("before migration 0020 (missing column) dispatch still sends; other errors are not swallowed", async () => {
+    pausedLookupError = Object.assign(new Error("Failed query"), { cause: { errno: 1054 } });
+    expect((await dispatchDueReminders(await oneOf("consejos", "mother"), NOW, vi.fn(async () => "sent" as const))).sent).toBe(1);
+    pausedLookupError = new Error("connection lost");
+    await expect(dispatchDueReminders(await oneOf("consejos", "mother"), NOW, vi.fn(async () => "sent" as const))).rejects.toThrow("connection lost");
   });
 });
 

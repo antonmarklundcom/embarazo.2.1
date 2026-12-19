@@ -1,6 +1,7 @@
 import "server-only";
 
-import type { PushBackend } from "./pushBackend";
+import type { DueReminder, PushBackend } from "./pushBackend";
+import { isSchemaBehindError } from "./sharingBackend";
 import {
   acceptsCategory,
   normaliseCategories,
@@ -155,6 +156,8 @@ export interface DispatchResult {
   /** Endpoints the push service reported as gone; they were deleted. */
   expired: number;
   failed: number;
+  /** 0.13: pregnancy notifications not sent because her tracking is paused. */
+  held?: number;
 }
 
 /**
@@ -173,10 +176,12 @@ export async function dispatchDueReminders(
   if (!keys) return { due: 0, sent: 0, expired: 0, failed: 0 };
 
   const due = await backend.dueReminders(now, limit);
+  const paused = await pausedAccountsOf(backend, due);
 
   let sent = 0;
   let expired = 0;
   let failed = 0;
+  let held = 0;
 
   for (const row of due) {
     // The opt-in is enforced HERE, at send time, not only in the settings UI.
@@ -184,6 +189,15 @@ export async function dispatchDueReminders(
     // not an opt-out.
     if (!acceptsCategory(row.categories ?? [], row.category)) {
       await backend.markSent(row.id, now);
+      continue;
+    }
+
+    // 0.13: while her pregnancy is paused, no pregnancy notification goes to
+    // her phones or to companions who only accompany paused pregnancies —
+    // whatever any phone scheduled. Taken like a send (the endpoint-checked
+    // claim), so it is never sent later, and counted.
+    if (row.userId && paused.has(row.userId) && PAUSE_HELD_CATEGORIES.includes(row.category)) {
+      if (await backend.claim(row.id, now, row.endpoint)) held += 1;
       continue;
     }
 
@@ -217,7 +231,27 @@ export async function dispatchDueReminders(
     }
   }
 
-  return { due: due.length, sent, expired, failed };
+  return { due: due.length, sent, expired, failed, ...(held > 0 ? { held } : {}) };
+}
+
+/** 0.13: the pregnancy notifications a pause holds. Product notices (`avisos`) are not held. */
+export const PAUSE_HELD_CATEGORIES: readonly PushCategory[] = ["consejos", "recordatorios", "mimos"];
+
+/**
+ * 0.13: the paused accounts among this run's reminders, in one lookup. Code
+ * deployed before migration 0020 has no pause column: nobody can be paused
+ * yet, so nothing is held and dispatch never fails on it. Any other error
+ * is a real failure and is rethrown.
+ */
+async function pausedAccountsOf(backend: PushBackend, due: readonly DueReminder[]): Promise<Set<string>> {
+  const userIds = due.flatMap((row) => (row.userId && PAUSE_HELD_CATEGORIES.includes(row.category) ? [row.userId] : []));
+  if (userIds.length === 0) return new Set();
+  try {
+    return await backend.pausedAccounts(userIds);
+  } catch (error) {
+    if (isSchemaBehindError(error)) return new Set();
+    throw error;
+  }
 }
 
 export type SendOutcome = "sent" | "gone" | "failed";

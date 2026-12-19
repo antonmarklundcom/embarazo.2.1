@@ -1,6 +1,7 @@
 import { db, wipeAllData } from "@/lib/db";
 import { clearPin } from "@/lib/crypto";
 import { clearSharingPendingState } from "@/lib/sharing/levels";
+import { clearPauseState } from "@/lib/pausa/state";
 import { clearOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { purgePrivateCaches } from "@/lib/sw/privateCaches";
 import { AUTH_STATUS_PATH } from "@/lib/auth/status";
@@ -35,6 +36,7 @@ export async function wipeSignedOutDevice(signOut: () => Promise<unknown>): Prom
     await purgePrivateCaches();
     await wipeAllData({ expectedAccountId });
     clearSharingPendingState();
+    clearPauseState();
     clearPin();
     clearOnboardingDraft();
     // Keep coordinators stopped until the caller's full-page navigation.

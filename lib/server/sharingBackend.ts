@@ -166,7 +166,29 @@ export interface StoredSharingAuthority {
   shareFotos: boolean;
 }
 
+/** 0.13 — the pause as the server holds it. */
+export interface StoredPause {
+  pausedAt: number | null;
+  revision: number;
+  lastPauseId: string | null;
+}
+
 export interface SharingBackend {
+  // -- 0.13: the pause, on the pregnancy ------------------------------------
+  /** Null when the pregnancy does not exist. */
+  findPause(pregnancyId: string): Promise<StoredPause | null>;
+  /**
+   * Write the pause state, ONLY if the stored revision is still
+   * `expectedRevision` (in the UPDATE itself). True when it applied.
+   */
+  writePause(
+    pregnancyId: string,
+    expectedRevision: number,
+    next: { pausedAt: number; lastPauseId: string },
+  ): Promise<boolean>;
+  /** Resume: clears `pausedAt` and bumps the revision; never touches `lastPauseId`. */
+  writeResume(pregnancyId: string, expectedRevision: number): Promise<boolean>;
+
   // -- 0.7: the sharing-level authority, on the pregnancy -------------------
   /** Null when the pregnancy does not exist. */
   findSharingAuthority(pregnancyId: string): Promise<StoredSharingAuthority | null>;
@@ -366,6 +388,31 @@ function affectedRows(result: unknown): number {
 /** The real thing. Constructed once per request in `app/api/v1/sharing/route.ts`. */
 export function drizzleSharingBackend(database: Database): SharingBackend {
   return {
+    async findPause(pregnancyId) {
+      const rows = await database
+        .select({ pausedAt: pregnancies.pausedAt, revision: pregnancies.pauseRevision, lastPauseId: pregnancies.lastPauseId })
+        .from(pregnancies)
+        .where(eq(pregnancies.id, pregnancyId))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async writePause(pregnancyId, expectedRevision, next) {
+      const result = await database
+        .update(pregnancies)
+        .set({ pausedAt: next.pausedAt, lastPauseId: next.lastPauseId, pauseRevision: sql`${pregnancies.pauseRevision} + 1` })
+        .where(and(eq(pregnancies.id, pregnancyId), eq(pregnancies.pauseRevision, expectedRevision)));
+      return affectedRows(result) > 0;
+    },
+
+    async writeResume(pregnancyId, expectedRevision) {
+      const result = await database
+        .update(pregnancies)
+        .set({ pausedAt: null, pauseRevision: sql`${pregnancies.pauseRevision} + 1` })
+        .where(and(eq(pregnancies.id, pregnancyId), eq(pregnancies.pauseRevision, expectedRevision)));
+      return affectedRows(result) > 0;
+    },
+
     async findSharingAuthority(pregnancyId) {
       const rows = await database
         .select({

@@ -3,7 +3,7 @@ import "server-only";
 import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
-import { pushReminders, pushSubscriptions } from "./schema";
+import { companionSnapshots, pregnancies, pregnancyMembers, pushReminders, pushSubscriptions, syncRecords } from "./schema";
 import type { PushCategory } from "@/lib/push/categories";
 import { AccountWriteDenied } from "./accountWrite";
 
@@ -33,6 +33,8 @@ export interface DueReminder {
   categories: PushCategory[] | null;
   /** When it was due — N5's give-up rule needs it. */
   fireAt: number;
+  /** 0.13: the subscription's account, or null for an anonymous one. */
+  userId: string | null;
 }
 
 export interface PushBackend {
@@ -73,6 +75,16 @@ export interface PushBackend {
   pruneSentBefore(before: number): Promise<void>;
   /** Every endpoint this account currently has subscribed. */
   subscriptionEndpointsOf(userId: string): Promise<string[]>;
+  /**
+   * 0.13 — which of these accounts get no pregnancy notifications right now:
+   *  (a) the owner of a paused pregnancy;
+   *  (b) a live non-owner member all of whose accompanied pregnancies are
+   *      paused, and whose own pregnancy (any signed-in user who opened
+   *      Familia has one) carries no snapshot with a week or a due date.
+   * One batched lookup per dispatch run. Throws as the database throws; the
+   * caller treats only a schema that is behind as "nobody paused".
+   */
+  pausedAccounts(userIds: readonly string[]): Promise<Set<string>>;
   /**
    * The stored owner and opt-ins of one endpoint, or null when it is not
    * subscribed. Used by `rotateSubscription` to carry them to the new endpoint.
@@ -232,6 +244,7 @@ export function drizzlePushBackend(database: Database, guardedOwners?: readonly 
           category: pushReminders.category,
           categories: pushSubscriptions.categories,
           fireAt: pushReminders.fireAt,
+          userId: pushSubscriptions.userId,
         })
         .from(pushReminders)
         .innerJoin(
@@ -273,6 +286,65 @@ export function drizzlePushBackend(database: Database, guardedOwners?: readonly 
         .from(pushSubscriptions)
         .where(eq(pushSubscriptions.userId, userId));
       return rows.map((row) => row.endpoint);
+    },
+
+    async pausedAccounts(userIds) {
+      const ids = [...new Set(userIds)];
+      if (ids.length === 0) return new Set();
+      // (a) owners of a paused pregnancy, and every user's own pregnancy with
+      // whether it carries real data (a companion who opened Familia owns an
+      // empty one).
+      const owned = await database
+        .select({
+          ownerUserId: pregnancies.ownerUserId,
+          pausedAt: pregnancies.pausedAt,
+          week: companionSnapshots.week,
+          dueDate: companionSnapshots.dueDate,
+        })
+        .from(pregnancies)
+        .leftJoin(companionSnapshots, eq(companionSnapshots.pregnancyId, pregnancies.id))
+        .where(inArray(pregnancies.ownerUserId, ids));
+      const paused = new Set<string>();
+      const ownsActive = new Set<string>();
+      for (const row of owned) {
+        if (row.pausedAt !== null) paused.add(row.ownerUserId);
+        else if (row.week !== null || row.dueDate !== null) ownsActive.add(row.ownerUserId);
+      }
+      // (b) live non-owner members, and whether each accompanied pregnancy is paused.
+      const accompanied = await database
+        .select({ userId: pregnancyMembers.userId, pausedAt: pregnancies.pausedAt })
+        .from(pregnancyMembers)
+        .innerJoin(pregnancies, eq(pregnancies.id, pregnancyMembers.pregnancyId))
+        .where(and(
+          inArray(pregnancyMembers.userId, ids),
+          isNull(pregnancyMembers.revokedAt),
+          sql`${pregnancyMembers.role} <> 'owner'`,
+        ));
+      const anyLive = new Set<string>();
+      const anyPaused = new Set<string>();
+      for (const row of accompanied) {
+        if (row.pausedAt === null) anyLive.add(row.userId);
+        else anyPaused.add(row.userId);
+      }
+      const candidates = [...anyPaused].filter((userId) => !anyLive.has(userId) && !ownsActive.has(userId));
+      if (candidates.length === 0) return paused;
+      // Review: a pregnant user who accepted someone's invite but never
+      // published a snapshot still tracks her own pregnancy if this phone
+      // syncs one. Her own reminders are never held for someone else's pause;
+      // her phone silences the companion's part itself.
+      const tracking = await database
+        .select({ userId: syncRecords.userId })
+        .from(syncRecords)
+        .where(and(
+          inArray(syncRecords.userId, candidates),
+          eq(syncRecords.store, "pregnancy"),
+          isNull(syncRecords.deletedAt),
+        ));
+      const tracksOwn = new Set(tracking.map((row) => row.userId));
+      for (const userId of candidates) {
+        if (!tracksOwn.has(userId)) paused.add(userId);
+      }
+      return paused;
     },
 
     async subscriptionOf(endpoint) {

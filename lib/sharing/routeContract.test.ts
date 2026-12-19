@@ -239,3 +239,42 @@ describe("family is excluded by the server, not by the UI", () => {
     expect(body).toMatch(/membership\.role !== "owner"/);
   });
 });
+
+describe("0.13 — the pause is held by the server", () => {
+  it("pause carries the phone's own id and the revision it saw; resume names a revision; both strict", () => {
+    const union = ROUTE.slice(ROUTE.indexOf("z.discriminatedUnion"));
+    const pause = union.slice(union.indexOf('action: z.literal("pause")'));
+    expect(pause.slice(0, pause.indexOf(".strict()"))).toContain("pauseId: z.string().uuid()");
+    const resume = union.slice(union.indexOf('action: z.literal("resume")'));
+    expect(resume.slice(0, resume.indexOf(".strict()"))).toContain("revision:");
+    // No reason is asked or stored (decision 10).
+    expect(pause.slice(0, pause.indexOf(".strict()"))).not.toMatch(/reason|motivo/);
+  });
+
+  it("answers a refused pause or resume with 409, never 200", () => {
+    for (const action of ["pause", "resume"]) {
+      const at = ROUTE.indexOf(`if (data.action === "${action}")`);
+      expect(at).toBeGreaterThan(-1);
+      const block = ROUTE.slice(at, ROUTE.indexOf("\n  }\n", at));
+      expect(block).toContain("status: outcome.ok ? 200 : 409");
+    }
+  });
+
+  it("both writes are conditional on the pause revision in the UPDATE itself", () => {
+    for (const method of ["writePause", "writeResume"]) {
+      const body = methodBody(BACKEND, method);
+      expect(body).toContain("eq(pregnancies.pauseRevision, expectedRevision)");
+      expect(body).toContain("affectedRows(result) > 0");
+    }
+  });
+
+  it("a resume never touches lastPauseId, so a replayed pause stays a no-op", () => {
+    expect(methodBody(BACKEND, "writeResume")).not.toContain("lastPauseId");
+  });
+
+  it("a companion read during a pause gets no snapshot and no extras", () => {
+    const read = fnBody(SERVER, "readSnapshotFor");
+    expect(read).toContain("paused: true");
+    expect(read).toContain("snapshot: null");
+  });
+});

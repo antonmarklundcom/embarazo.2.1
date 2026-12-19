@@ -477,9 +477,11 @@ test("0.7: a level switched off on another phone stays off; this phone shows the
   server.sharing = { revision: 4, levels: { peso: false, pataditas: false, fotos: false } };
   await page.reload();
   await expect(peso).toHaveAttribute("aria-checked", "false");
-  await expect.poll(() => server.posts.filter((p) => p.action === "publish").length).toBeGreaterThan(1);
+  // 0.13: wait for the publish at the new revision. Waiting for "more than one
+  // publish" was met by the publishes before the reload (a 409 retry can make
+  // two), so the assertion below raced the reload's publish.
+  await expect.poll(() => server.posts.filter((p) => p.action === "publish").at(-1)?.revision).toBe(4);
   const last = server.posts.filter((p) => p.action === "publish").at(-1)!;
-  expect(last.revision).toBe(4);
   expect((last.extras as { weightGrams: number | null }).weightGrams).toBeNull();
   expect(server.sharing.levels.peso).toBe(false);
 

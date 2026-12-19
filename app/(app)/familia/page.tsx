@@ -26,6 +26,7 @@ import { fetchAuthStatus, type AuthStatus } from "@/lib/auth/status";
 import { SignInCard } from "@/components/SignInCard";
 import { EditorialPicture } from "@/components/EditorialPicture";
 import { CONVERSAR_COPY } from "@/lib/i18n/es-PY/conversar";
+import { PAUSA_COPY } from "@/lib/i18n/es-PY/pausa";
 
 // BUILD-PLAN E1 — one screen, both sides of sharing.
 //
@@ -209,15 +210,19 @@ export default function FamiliaPage() {
             Estás acompañando
           </p>
           <h2 className="mt-1 text-xl font-black text-ink">
-            {view.snapshot?.week
-              ? `Semana ${view.snapshot.week}`
-              : "Todavía sin datos"}
+            {/* Piece 0.13 (decision 10): paused — the neutral line, no reason. */}
+            {view.paused
+              ? PAUSA_COPY.companionLine
+              : view.snapshot?.week
+                ? `Semana ${view.snapshot.week}`
+                : "Todavía sin datos"}
           </h2>
-          {view.snapshot?.babyName && (
+          {!view.paused && view.snapshot?.babyName && (
             <p className="text-sm font-bold text-terracotta">
               {view.snapshot.babyName}
             </p>
           )}
+          {!view.paused && (
           <dl className="mt-3 space-y-1 text-sm">
             <div className="flex justify-between">
               <dt className="text-muted">Fecha probable de parto</dt>
@@ -232,6 +237,7 @@ export default function FamiliaPage() {
               </dd>
             </div>
           </dl>
+          )}
           <p className="mt-3 text-[11px] leading-relaxed text-muted">
             Esto es todo lo que compartimos con vos. Sus notas, sus síntomas y
             sus fotos no salen de su teléfono.

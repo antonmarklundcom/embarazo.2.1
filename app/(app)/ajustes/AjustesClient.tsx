@@ -147,7 +147,7 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
       </SettingsGroup>
 
       <SettingsGroup title="Embarazo">
-        <ModeSettings mode={profile.mode} hasPregnancy={profile.hasPregnancy} />
+        <ModeSettings mode={profile.mode} hasPregnancy={profile.hasPregnancy} birthDate={profile.birthDate} />
         <RoleSettings role={profile.role} />
         <DepartmentSettings profileDepartment={profile.department} />
         <SituationSettings

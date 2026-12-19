@@ -427,8 +427,103 @@ export async function changeSharingLevels(
 }
 
 export type PublishOutcome =
-  | { ok: true; sharing: SharingAuthority }
+  | { ok: true; sharing: SharingAuthority; paused?: true }
   | { ok: false; reason: "revision-conflict"; sharing: SharingAuthority };
+
+// ---------------------------------------------------------------------------
+// 0.13 — "Pausar el seguimiento": the server is the authority
+// ---------------------------------------------------------------------------
+
+export interface PauseState {
+  paused: boolean;
+  /** The server's clock when the pause was applied; null when not paused. */
+  pausedAt: number | null;
+  revision: number;
+}
+
+export async function readPause(backend: SharingBackend, pregnancyId: string): Promise<PauseState> {
+  const row = await backend.findPause(pregnancyId);
+  if (!row) return { paused: false, pausedAt: null, revision: 0 };
+  return { paused: row.pausedAt !== null, pausedAt: row.pausedAt, revision: row.revision };
+}
+
+export async function isPregnancyPaused(backend: SharingBackend, pregnancyId: string): Promise<boolean> {
+  return (await readPause(backend, pregnancyId)).paused;
+}
+
+export type PauseOutcome =
+  | { ok: true; pause: PauseState }
+  | { ok: false; reason: "pause-conflict"; pause: PauseState };
+
+/**
+ * Pause. Call inside the owner's `withAccountWrite`.
+ *
+ * - already paused, or `pauseId` is the last pause applied (an exact replay):
+ *   a no-op that reports the current state;
+ * - not paused and `revision` (what the phone saw when she tapped) is older
+ *   than the current one: a resume happened after the phone's view, so this
+ *   is a late pause. Refused with the state, never applied: a delayed pause
+ *   never re-pauses her after she resumed (PR 186 blocker 4, critique 3);
+ * - otherwise: paused now, by the server's clock. The companion snapshot is
+ *   deleted in the same transaction (after folding a rollout switch-off into
+ *   the levels), so nothing is left to serve, even to an older build.
+ */
+export async function pauseTracking(
+  backend: SharingBackend,
+  pregnancyId: string,
+  pauseId: string,
+  revision: number | null,
+  now: number,
+): Promise<PauseOutcome> {
+  // Review: a lost conditional write (unreachable under the owner lock) is
+  // re-read and decided again, never answered as a confirmed "not paused".
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await backend.findPause(pregnancyId);
+    if (!row) return { ok: true, pause: { paused: false, pausedAt: null, revision: 0 } };
+    if (row.pausedAt !== null || row.lastPauseId === pauseId) return { ok: true, pause: await readPause(backend, pregnancyId) };
+    // `null`: the phone never saw the server's pause (new or wiped phone,
+    // offline since install), so nothing it saw can be stale: applied.
+    if (revision !== null && revision < row.revision) return { ok: false, reason: "pause-conflict", pause: await readPause(backend, pregnancyId) };
+    if (await applyPause(backend, pregnancyId, row.revision, pauseId, now)) break;
+  }
+  return { ok: true, pause: await readPause(backend, pregnancyId) };
+}
+
+async function applyPause(backend: SharingBackend, pregnancyId: string, expected: number, pauseId: string, now: number): Promise<boolean> {
+  if (await backend.writePause(pregnancyId, expected, { pausedAt: now, lastPauseId: pauseId })) {
+    // Critique 5: at sharing revision 0 the levels are only on when the
+    // snapshot also says so. Keep that before the snapshot goes.
+    const authority = await readSharingAuthority(backend, pregnancyId);
+    if (authority.revision === 0) {
+      await changeSharingLevels(backend, pregnancyId, 0, authority.levels);
+    }
+    await backend.deleteSnapshot(pregnancyId);
+    return true;
+  }
+  return false;
+}
+
+export type ResumeOutcome =
+  | { ok: true; pause: PauseState }
+  | { ok: false; reason: "pause-conflict"; pause: PauseState };
+
+/**
+ * Resume, only from the pause the phone saw (`revision`). A resume that names
+ * an older revision (she paused again on another phone since) is refused with
+ * the current state — never a silent success.
+ */
+export async function resumeTracking(
+  backend: SharingBackend,
+  pregnancyId: string,
+  revision: number,
+): Promise<ResumeOutcome> {
+  const row = await backend.findPause(pregnancyId);
+  if (!row || row.pausedAt === null) return { ok: true, pause: await readPause(backend, pregnancyId) };
+  if (row.revision !== revision || !(await backend.writeResume(pregnancyId, revision))) {
+    return { ok: false, reason: "pause-conflict", pause: await readPause(backend, pregnancyId) };
+  }
+  return { ok: true, pause: await readPause(backend, pregnancyId) };
+}
 
 // ---------------------------------------------------------------------------
 // The snapshot
@@ -457,6 +552,9 @@ export async function publishSnapshot(
   extras: SharedExtras = emptyExtras(),
 ): Promise<PublishOutcome> {
   const authority = await readSharingAuthority(backend, pregnancyId);
+  // 0.13: while paused the snapshot does not update, from any client, old or
+  // new. Answered as success so an old build neither retries nor un-pauses.
+  if (await isPregnancyPaused(backend, pregnancyId)) return { ok: true, sharing: authority, paused: true };
   if (revision !== undefined && revision !== authority.revision) {
     return { ok: false, reason: "revision-conflict", sharing: authority };
   }
@@ -510,9 +608,15 @@ export async function readSnapshotFor(
   role: MemberRole;
   snapshot: CompanionSnapshot | null;
   extras: SharedExtras | null;
+  /** 0.13: the owner paused tracking. The snapshot and extras are null. */
+  paused?: true;
 } | null> {
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership) return null;
+  // 0.13 (decision 10): a neutral answer and nothing else, whatever is stored.
+  if (await isPregnancyPaused(backend, pregnancyId)) {
+    return { role: membership.role, snapshot: null, extras: null, paused: true };
+  }
 
   const row = await backend.findSnapshot(pregnancyId);
   if (!row) return { role: membership.role, snapshot: null, extras: null };
@@ -573,6 +677,8 @@ export async function setAccompanying(
 ): Promise<boolean> {
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership || membership.role === "owner") return false;
+  // 0.13: nothing a companion does reaches her during a pause.
+  if (await isPregnancyPaused(backend, pregnancyId)) return false;
 
   await backend.setAccompanyingIfLive(userId, pregnancyId, appointmentAt);
   return true;
@@ -674,6 +780,8 @@ export async function readTasksFor(
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership) return null;
   if (!canSeeSharedTasks(membership.role)) return null;
+  // 0.13: a companion gets nothing live during a pause; she keeps her list.
+  if (membership.role !== "owner" && await isPregnancyPaused(backend, pregnancyId)) return null;
 
   const rows = await backend.tasksOf(pregnancyId);
   return rows.map((row) => ({
@@ -710,6 +818,8 @@ export async function sendCheer(
 ): Promise<string | null> {
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership || membership.role === "owner") return null;
+  // 0.13: no cheer is stored or poked during a pause.
+  if (await isPregnancyPaused(backend, pregnancyId)) return null;
 
   const ownerUserId = await backend.findPregnancyOwner(pregnancyId);
   if (!ownerUserId) return null;

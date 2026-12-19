@@ -6,6 +6,9 @@ import {
   CHEER_PAGE_SIZE,
   acceptInvite,
   changeSharingLevels,
+  isPregnancyPaused,
+  pauseTracking,
+  resumeTracking,
   findInviteByCode,
   inviteCodeDigest,
   readSharingAuthority,
@@ -70,6 +73,10 @@ interface MemoryPregnancy {
   sharePeso: boolean;
   sharePataditas: boolean;
   shareFotos: boolean;
+  /** 0.13 */
+  pausedAt?: number | null;
+  pauseRevision?: number;
+  lastPauseId?: string | null;
 }
 
 function memoryBackend(): SharingBackend & {
@@ -257,6 +264,25 @@ function memoryBackend(): SharingBackend & {
         : [...invites.values()].find((value) => value.publicId === key.publicId);
       // Scoped to the pregnancy, so one owner cannot revoke another's code.
       if (row && row.pregnancyId === pregnancyId) row.revokedAt = at;
+    },
+
+    async findPause(pregnancyId) {
+      const row = pregnancies.get(pregnancyId);
+      return row ? { pausedAt: row.pausedAt ?? null, revision: row.pauseRevision ?? 0, lastPauseId: row.lastPauseId ?? null } : null;
+    },
+
+    async writePause(pregnancyId, expectedRevision, next) {
+      const row = pregnancies.get(pregnancyId);
+      if (!row || (row.pauseRevision ?? 0) !== expectedRevision) return false;
+      Object.assign(row, { pausedAt: next.pausedAt, lastPauseId: next.lastPauseId, pauseRevision: expectedRevision + 1 });
+      return true;
+    },
+
+    async writeResume(pregnancyId, expectedRevision) {
+      const row = pregnancies.get(pregnancyId);
+      if (!row || (row.pauseRevision ?? 0) !== expectedRevision) return false;
+      Object.assign(row, { pausedAt: null, pauseRevision: expectedRevision + 1 });
+      return true;
     },
 
     async findSharingAuthority(pregnancyId) {
@@ -522,6 +548,100 @@ describe("0.7 — sharing levels have one authority and a revision", () => {
     expect(await readSharingAuthority(backend, pregnancyId)).toEqual({ revision: 1, levels: ON });
     // A phone still holding revision 0 cannot write through the now-empty snapshot.
     expect(await publishSnapshot(backend, pregnancyId, SNAPSHOT, 0, EXTRAS)).toMatchObject({ ok: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 0.13 — "Pausar el seguimiento": the server is the authority
+// ---------------------------------------------------------------------------
+
+const P1 = "11111111-1111-4111-8111-111111111111";
+const P2 = "22222222-2222-4222-8222-222222222222";
+
+describe("0.13 — the pause is held by the server", () => {
+  it("pausing deletes the snapshot; companions get a neutral answer, no tasks; publishes store nothing", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER, family: FAMILY });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    await assignTask(backend, pregnancyId, "bolso-carne", NOW);
+    expect(await pauseTracking(backend, pregnancyId, P1, 0, NOW + 1)).toEqual({ ok: true, pause: { paused: true, pausedAt: NOW + 1, revision: 1 } });
+    expect(backend.snapshots.size).toBe(0);
+    expect(await readSnapshotFor(backend, PARTNER, pregnancyId)).toEqual({ role: "partner", snapshot: null, extras: null, paused: true });
+    expect(await readTasksFor(backend, PARTNER, pregnancyId)).toBeNull();
+    // A publish from any client (old or new) stores nothing while paused.
+    expect(await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined, EXTRAS)).toMatchObject({ ok: true, paused: true });
+    expect(await publishSnapshot(backend, pregnancyId, SNAPSHOT, 1, EXTRAS)).toMatchObject({ ok: true, paused: true });
+    expect(backend.snapshots.size).toBe(0);
+    // Nothing a companion does reaches her.
+    expect(await sendCheer(backend, PARTNER, pregnancyId, "fuerza", NOW)).toBeNull();
+    expect(backend.cheers).toHaveLength(0);
+    expect(await setAccompanying(backend, PARTNER, pregnancyId, NOW + 5)).toBe(false);
+    // The owner still sees her own tasks.
+    expect(await readTasksFor(backend, OWNER, pregnancyId)).toHaveLength(1);
+  });
+
+  it("an exact replay of a pause after she resumed never re-pauses", async () => {
+    const { backend, pregnancyId } = await setUp();
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    expect(await resumeTracking(backend, pregnancyId, 1)).toMatchObject({ ok: true, pause: { paused: false, revision: 2 } });
+    expect(await pauseTracking(backend, pregnancyId, P1, 0, NOW + 9)).toMatchObject({ ok: true, pause: { paused: false } });
+  });
+
+  it("critique 3: pause p1, resume, pause p2, resume, then a late p1 is refused, not applied", async () => {
+    const { backend, pregnancyId } = await setUp();
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    await resumeTracking(backend, pregnancyId, 1);
+    await pauseTracking(backend, pregnancyId, P2, 2, NOW + 1);
+    await resumeTracking(backend, pregnancyId, 3);
+    expect(await pauseTracking(backend, pregnancyId, P1, 0, NOW + 2)).toEqual({ ok: false, reason: "pause-conflict", pause: { paused: false, pausedAt: null, revision: 4 } });
+  });
+
+  it("critique 4: a resume keeps the last pause id", async () => {
+    const { backend, pregnancyId } = await setUp();
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    await resumeTracking(backend, pregnancyId, 1);
+    expect(backend.pregnancies.get(pregnancyId)?.lastPauseId).toBe(P1);
+  });
+
+  it("a stale resume is refused with the state, never a silent success", async () => {
+    const { backend, pregnancyId } = await setUp();
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    expect(await resumeTracking(backend, pregnancyId, 0)).toEqual({ ok: false, reason: "pause-conflict", pause: { paused: true, pausedAt: NOW, revision: 1 } });
+    expect(await isPregnancyPaused(backend, pregnancyId)).toBe(true);
+  });
+
+  it("review: a pause from a phone that never saw the server's pause (revision null) is applied, not refused as late", async () => {
+    const { backend, pregnancyId } = await setUp();
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    await resumeTracking(backend, pregnancyId, 1); // revision 2
+    const outcome = await pauseTracking(backend, pregnancyId, "a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2", null, NOW + 1);
+    expect(outcome).toEqual({ ok: true, pause: { paused: true, pausedAt: NOW + 1, revision: 3 } });
+    // Opposite: a known older revision is still refused.
+    await resumeTracking(backend, pregnancyId, 3);
+    expect(await pauseTracking(backend, pregnancyId, "b3b3b3b3-b3b3-4b3b-8b3b-b3b3b3b3b3b3", 2, NOW)).toMatchObject({ ok: false, reason: "pause-conflict" });
+  });
+
+  it("the pause survives the last companion leaving", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    await revokeMembership(backend, pregnancyId, PARTNER);
+    expect(await isPregnancyPaused(backend, pregnancyId)).toBe(true);
+  });
+
+  it("critique 5: pausing keeps a 0.7-rollout switch-off when it deletes the snapshot", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    Object.assign(backend.pregnancies.get(pregnancyId)!, { sharePeso: true });
+    backend.snapshots.set(pregnancyId, { pregnancyId, ...SNAPSHOT, sharePeso: false, sharePataditas: false, shareFotos: false, ...EXTRAS });
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    expect((await readSharingAuthority(backend, pregnancyId)).levels.peso).toBe(false);
+  });
+
+  it("opposite: after resuming, publishing and reading work exactly as before", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
+    await resumeTracking(backend, pregnancyId, 1);
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    expect((await readSnapshotFor(backend, PARTNER, pregnancyId))?.snapshot?.week).toBe(24);
+    expect(await sendCheer(backend, PARTNER, pregnancyId, "fuerza", NOW)).toBe(OWNER);
   });
 });
 
@@ -1560,6 +1680,13 @@ describe("the rules do not reach around the backend", () => {
           "(adminMetrics.test.ts and admin.test.ts scan for the fields)",
       ],
       ["adminMetrics.ts", "aggregate counts only — no row, no id, no name"],
+      [
+        "pushBackend.ts",
+        "0.13: dispatch reads ONLY whether an account's pregnancy is paused " +
+          "(`pausedAccounts`: pausedAt, membership role, and whether a snapshot " +
+          "has a week or due date) to hold notifications; it returns a set of " +
+          "user ids and never a snapshot value (push.test.ts, test/mysql/push.test.ts)",
+      ],
       ["support.ts", "U6's support console: who can see whose pregnancy, as metadata"],
       [
         "supportBackend.ts",

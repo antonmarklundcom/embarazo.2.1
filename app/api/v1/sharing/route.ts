@@ -19,6 +19,10 @@ import {
   membershipsOf,
   publishSnapshot,
   changeSharingLevels,
+  isPregnancyPaused,
+  pauseTracking,
+  readPause,
+  resumeTracking,
   findInviteByCode,
   readSharingAuthority,
   revokeInviteById,
@@ -93,6 +97,23 @@ const ActionSchema = z.discriminatedUnion("action", [
       // Exactly one; checked in the handler.
       code: z.string().min(1).max(32).optional(),
       inviteId: z.string().regex(/^[0-9a-f]{24}$/).optional(),
+    })
+    .strict(),
+  // 0.13 — "Pausar el seguimiento". A pause carries the phone's own id for it
+  // (a replay never re-pauses); a resume names the pause revision it lifts.
+  z
+    .object({
+      action: z.literal("pause"),
+      pauseId: z.string().uuid(),
+      // The pause revision this phone saw when she tapped (critique 3), or
+      // null when it never saw the server's pause (then it cannot be late).
+      revision: z.number().int().min(0).max(2_147_483_647).nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("resume"),
+      revision: z.number().int().min(0).max(2_147_483_647),
     })
     .strict(),
   // 0.7 (A07) — changing the pareja's sharing levels is its own action,
@@ -261,7 +282,8 @@ async function handleGET(req: NextRequest) {
         // K8. The caller's own "yo la acompaño" marker. On an owner view this
         // is always null — she is not accompanying herself — and who else is
         // coming reaches her through `members` below, by role only.
-        accompanyingAt: membership.accompanyingAt ?? null,
+        // 0.13: during a pause a companion's own marker is not served either.
+        accompanyingAt: result?.paused ? null : membership.accompanyingAt ?? null,
         snapshot: result?.snapshot ?? null,
         // K3. Null for everyone but the pareja, and null per field for every
         // level the owner has not turned on. `readSnapshotFor` decides both —
@@ -280,6 +302,13 @@ async function handleGET(req: NextRequest) {
           membership.role === "owner"
             ? await readSharingAuthority(ctx.sharing, membership.pregnancyId)
             : undefined,
+        // 0.13: the owner's own pause state, so every phone of hers applies
+        // it; a companion gets only `paused` (decision 10: no reason, no time).
+        pause:
+          membership.role === "owner"
+            ? await readPause(ctx.sharing, membership.pregnancyId)
+            : undefined,
+        paused: result?.paused === true ? true : undefined,
         // K2. `readTasksFor` returns null — not [] — for a `family` member:
         // "there is nothing assigned" is itself an answer, and family is not
         // entitled to it. The owner sees her own list so she can manage it.
@@ -395,7 +424,8 @@ async function performSharingAction(
       ctx.userId,
       data.pregnancyId,
     );
-    if (!membership || !canCompleteSharedTask(membership.role)) {
+    // 0.13: nothing a companion does reaches her during a pause.
+    if (!membership || !canCompleteSharedTask(membership.role) || await isPregnancyPaused(ctx.sharing, data.pregnancyId)) {
       return NextResponse.json(
         { error: "no disponible" },
         { status: 404, headers: HEADERS },
@@ -471,6 +501,16 @@ async function performSharingAction(
     return NextResponse.json(invite, { headers: HEADERS });
   }
 
+  if (data.action === "pause") {
+    const outcome = await pauseTracking(ctx.sharing, pregnancyId, data.pauseId, data.revision, now);
+    return NextResponse.json({ ...outcome, pregnancyId }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
+  }
+
+  if (data.action === "resume") {
+    const outcome = await resumeTracking(ctx.sharing, pregnancyId, data.revision);
+    return NextResponse.json({ ...outcome, pregnancyId }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
+  }
+
   if (data.action === "set-levels") {
     const change = await changeSharingLevels(ctx.sharing, pregnancyId, data.revision, data.levels);
     return NextResponse.json({ ...change, pregnancyId }, { status: change.ok ? 200 : 409, headers: HEADERS });
@@ -495,7 +535,9 @@ async function performSharingAction(
     );
     // A stale revision: 409 with the current levels, so the phone can show
     // them and republish with what they allow.
-    return NextResponse.json({ ...outcome, pregnancyId }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
+    // 0.13: a paused publish keeps the 0.7 answer and adds the pause state.
+    const pause = outcome.ok && outcome.paused ? await readPause(ctx.sharing, pregnancyId) : undefined;
+    return NextResponse.json({ ...outcome, pregnancyId, ...(pause ? { pause } : {}) }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
   }
 
   if (data.action === "assign-task") {

@@ -75,6 +75,8 @@ export const FIXED_PAGE_ROUTES: readonly string[] = [
   // static "use client" page with no session, cookie or fetch in its render.
   // Precached like dental, so it opens on a couch with no signal.
   "/herramientas/conversar",
+  // Plan 4.3: her birth story is read and written like the diary, offline too.
+  "/herramientas/historia",
   // Night run item 5: the "Mi semana" app shortcut opens /semana, which sends
   // her on to her current week from Dexie — offline too.
   "/semana",

@@ -18,6 +18,7 @@ import {
 import { Notes } from "@/components/resumen/Notes";
 import { defaults, fmtDate, isPicked, showRecent, toggleNote, type DiaryNote, type Sections } from "@/lib/resumen/selection";
 import { PrivacyLine } from "@/components/PrivacyLine";
+import { isBirthStory } from "@/lib/journal/birthStory";
 import {
   ControlPrepPanel,
   ControlQuestionsReport,
@@ -90,9 +91,10 @@ export default function ResumenPage() {
     const weights = notDeleted(
       await db().weightEntries.orderBy("date").toArray(),
     );
+    // Plan 4.3: the birth story never goes into the control summary.
     const journal = notDeleted(
       await db().journalEntries.orderBy("createdAt").toArray(),
-    );
+    ).filter((entry) => !isBirthStory(entry));
     const kicks = notDeleted(
       await db().kickSessions.orderBy("startedAt").toArray(),
     );

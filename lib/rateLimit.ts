@@ -35,6 +35,20 @@ export const CHEAP_READ_LIMIT = 300;
  */
 export const AUTH_RATE_LIMIT = 20;
 
+/**
+ * Plan item 1.6 — `/api/v1/sync` per signed-in account, per minute.
+ *
+ * Sync used to be limited only by address, at 30 a minute, so two phones (or
+ * a whole household, or a clinic waiting room) behind one NAT shared one
+ * bucket and one person's pull pages throttled everybody else. The route now
+ * keeps a generous address limit before the session check (CHEAP_READ_LIMIT,
+ * so a flood without a session is still cut off), and this one after it,
+ * keyed by user id. 30 is the number the address bucket had: one person gets
+ * exactly the room she had before, and the people next to her no longer use
+ * it up.
+ */
+export const ACCOUNT_SYNC_LIMIT = 30;
+
 const hits = new Map<string, { count: number; windowStart: number }>();
 
 // Bound memory: forget IPs after a while so this can't grow unbounded.

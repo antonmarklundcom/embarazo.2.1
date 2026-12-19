@@ -8,7 +8,12 @@ import { AccountWriteDenied, withAccountWrite } from "@/lib/server/accountWrite"
 import { drizzleBackend, pullRecords, pushRecords } from "@/lib/server/sync";
 import { userSyncState } from "@/lib/server/support";
 import { drizzleSupportBackend } from "@/lib/server/supportBackend";
-import { clientKeyFromHeaders, isRateLimited } from "@/lib/rateLimit";
+import {
+  ACCOUNT_SYNC_LIMIT,
+  CHEAP_READ_LIMIT,
+  clientKeyFromHeaders,
+  isRateLimited,
+} from "@/lib/rateLimit";
 import {
   PULL_ALLOWED_PARAMS,
   PullQuerySchema,
@@ -40,21 +45,31 @@ function unauthorized(): NextResponse {
 /** Never cache, never set a cookie of our own. */
 const HEADERS = { "Cache-Control": "no-store" } as const;
 
+function tooMany(): NextResponse {
+  return NextResponse.json(
+    { error: "demasiadas solicitudes" },
+    { status: 429, headers: HEADERS },
+  );
+}
+
 async function context(req: NextRequest) {
   if (!isAuthAvailable()) return { error: notConfigured() } as const;
 
-  if (isRateLimited(`sync:${clientKeyFromHeaders(req.headers)}`)) {
-    return {
-      error: NextResponse.json(
-        { error: "demasiadas solicitudes" },
-        { status: 429, headers: HEADERS },
-      ),
-    } as const;
+  // Plan item 1.6: a generous per-address limit before the session check, so a
+  // flood with no session is still cut off without people behind one NAT
+  // sharing a 30-a-minute bucket...
+  const now = Date.now();
+  if (isRateLimited(`sync:${clientKeyFromHeaders(req.headers)}`, now, CHEAP_READ_LIMIT)) {
+    return { error: tooMany() } as const;
   }
 
   const session = await getSession();
   const userId = session?.user?.id;
   if (!userId) return { error: unauthorized() } as const;
+  // ...and the real limit per account, from the session, never the request.
+  if (isRateLimited(`sync-user:${userId}`, now, ACCOUNT_SYNC_LIMIT)) {
+    return { error: tooMany() } as const;
+  }
   // F01: the device said which account its data belongs to; refuse another.
   const otherAccount = refuseOtherAccount(req, userId);
   if (otherAccount) return { error: otherAccount } as const;

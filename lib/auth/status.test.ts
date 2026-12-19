@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   ACCOUNT_RECHECK_INTERVAL_MS,
+  AUTH_STATUS_OBSERVED_EVENT,
   AUTH_STATUS_REUSE_MS,
+  observedStatusRevokes,
   LOCAL_ONLY,
   accountRecheckDue,
   grantCarriesTo,
@@ -172,6 +174,29 @@ describe("AccountEntryGate recheck policy (plan 1.3)", () => {
     // Offline access always names an account; a null one is the test preview only.
     expect(grantCarriesTo({ ...verified, mode: "offline", accountId: null }, "owner", "/")).toBe(false);
     expect(grantCarriesTo({ ...verified, accountId: null }, null, "/ajustes")).toBe(true);
+  });
+  it("another screen hearing signed out or another account revokes; the same account or the preview does not", () => {
+    expect(observedStatusRevokes({ ...LOCAL_ONLY }, "owner")).toBe(true);
+    expect(observedStatusRevokes({ signedIn: true, accountId: "other", accountRequired: true }, "owner")).toBe(true);
+    expect(observedStatusRevokes({ signedIn: true, accountId: null, accountRequired: true }, "owner")).toBe(true);
+    expect(observedStatusRevokes({ signedIn: true, accountId: "owner", accountRequired: true }, "owner")).toBe(false);
+    expect(observedStatusRevokes({ signedIn: false, accountRequired: false }, "owner")).toBe(false);
+    expect(observedStatusRevokes({ ...LOCAL_ONLY }, null)).toBe(false);
+    expect(observedStatusRevokes(null, "owner")).toBe(false);
+  });
+  it("announces each answer a screen receives, never a failed request", async () => {
+    const seen: unknown[] = [];
+    const target = new EventTarget();
+    target.addEventListener(AUTH_STATUS_OBSERVED_EVENT, (event) => seen.push((event as CustomEvent).detail));
+    vi.stubGlobal("window", target);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ signedIn: true, accountId: "owner" }), { status: 200 })));
+    await fetchAuthStatusOrNull({ fresh: true });
+    expect(seen).toEqual([expect.objectContaining({ signedIn: true, accountId: "owner" })]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
+    await fetchAuthStatusOrNull({ fresh: true });
+    expect(seen).toHaveLength(1);
+    vi.unstubAllGlobals();
+    clearAuthStatusCache();
   });
   it("sends unfinished setup through the full check, and account pages drop the grant", () => {
     expect(grantCarriesTo({ ...verified, setupReady: false }, "owner", "/herramientas/diario")).toBe(false);

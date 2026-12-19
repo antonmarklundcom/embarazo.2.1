@@ -110,6 +110,17 @@ describe("local evidence for the gate's in-memory grant (plan 1.3)", () => {
     vi.stubGlobal("localStorage", { getItem: () => { throw new Error("blocked"); } });
     expect(storedVerifiedAccountId()).toBeUndefined();
   });
+  it("a grant that could not be written (storage full) is not read as a sign-out elsewhere; a real sign-out is", () => {
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: () => { throw new Error("QuotaExceededError"); },
+      removeItem: (key: string) => values.delete(key),
+    });
+    rememberVerifiedAccount("owner");
+    expect(storedVerifiedAccountId()).toBeUndefined();
+    clearOfflineAccess();
+    expect(storedVerifiedAccountId()).toBeNull();
+  });
   it("another tab's sign-out, clear or other-account grant revokes this tab's screen", () => {
     expect(storageEventRevokes({ key: null, newValue: null }, "owner")).toBe(true);
     expect(storageEventRevokes({ key: VERIFIED_KEY, newValue: null }, "owner")).toBe(true);

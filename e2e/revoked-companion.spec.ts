@@ -370,6 +370,23 @@ test("1.3: a sign-out elsewhere while reading a public page is not carried back 
   expect(await page.evaluate(() => sessionStorage.getItem("tip"))).toBeNull();
 });
 
+for (const [label, next] of [["a different account", "other"], ["signed out", null]] as const) {
+  test(`1.3: a screen's own auth-status answer of ${label} closes a carried grant at once`, async ({ page, context }) => {
+    // E.g. /familia's inline sign-in card: a sign-in there soft-navigates
+    // without passing through /cuenta, so the gate must hear other screens.
+    const account: Account = { current: "owner", requests: 0 };
+    await signedInHome(page, context, account);
+    await page.goto("/ajustes");
+    const familia = page.locator('main a[href="/familia"]').first();
+    await expect(familia).toBeVisible();
+    account.current = next;
+    await familia.click();
+    if (next === null) await expect(page).toHaveURL(/\/cuenta\?returnTo=/);
+    else await expect(page.getByRole("heading", { name: "Este teléfono tiene datos de otra cuenta" })).toBeVisible();
+    await expect(page.locator('nav[aria-label="Navegación principal"]')).toHaveCount(next === null ? 1 : 0);
+  });
+}
+
 test("1.3: a DIFFERENT account never sees the previous account's screen, not even for one frame", async ({ page, context }) => {
   await page.clock.install();
   const account: Account = { current: "owner", requests: 0 };

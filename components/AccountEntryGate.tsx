@@ -9,7 +9,9 @@ import { db } from "@/lib/db";
 import { hasPersonalSetup } from "@/lib/onboarding/hasSetup";
 import { hasOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { isPublicAppPath } from "@/lib/auth/access";
-import { accountRecheckDue, grantCarriesTo, parseAuthStatus, routeDropsAccountGrant } from "@/lib/auth/status";
+import {
+  AUTH_STATUS_OBSERVED_EVENT, accountRecheckDue, grantCarriesTo, observedStatusRevokes, parseAuthStatus, routeDropsAccountGrant,
+} from "@/lib/auth/status";
 import {
   ACCESS_REVOKED_EVENT, bindVerifiedDeviceAccount, clearOfflineAccess, verifiedOfflineAccountId,
   rememberHandoff, rememberVerifiedAccount, storageEventRevokes, storedVerifiedAccountId,
@@ -173,6 +175,13 @@ export function AccountEntryGate({ children }: { children: React.ReactNode }) {
     const storageChanged = (event: StorageEvent) => {
       if (storageEventRevokes(event, latest.current.accountId)) revoke();
     };
+    // Another screen asked the server (lib/auth/status.ts) and heard signed
+    // out or a different account: the grant on screen is no longer trusted.
+    const observed = (event: Event) => {
+      if (leaving) return;
+      const held = latest.current;
+      if ((held.mode === "allowed" || held.mode === "offline") && observedStatusRevokes((event as CustomEvent).detail, held.accountId)) reopen();
+    };
     // A tab that was frozen can miss Dexie's broadcast; reread the owner.
     const confirmOwner = async (held: AccessState) => {
       if (held.accountId === null) return;
@@ -241,8 +250,10 @@ export function AccountEntryGate({ children }: { children: React.ReactNode }) {
     window.addEventListener("pagehide", leave);
     window.addEventListener("pageshow", restored);
     document.addEventListener("visibilitychange", visible);
+    window.addEventListener(AUTH_STATUS_OBSERVED_EVENT, observed);
     return () => {
       document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener(AUTH_STATUS_OBSERVED_EVENT, observed);
       active = false;
       ++sequence;
       controller?.abort();

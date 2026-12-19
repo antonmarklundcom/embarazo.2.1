@@ -12,6 +12,7 @@ const OFFLINE_WINDOW = 7 * 24 * 60 * 60 * 1000;
 const HANDOFF_WINDOW = 60 * 60 * 1000;
 
 export function clearOfflineAccess(): void {
+  verifiedWriteFailed = false;
   try { localStorage.removeItem(VERIFIED_KEY); } catch { /* Storage unavailable. */ }
   // A tab does not receive its own storage event: hide private screens during sign-out.
   try { window.dispatchEvent(new Event(ACCESS_REVOKED_EVENT)); } catch { /* No window. */ }
@@ -31,8 +32,15 @@ export async function bindVerifiedDeviceAccount(accountId: string): Promise<bool
   });
 }
 
+// Set when the last grant could not be written (storage full or blocked), so
+// a missing key is not read as "signed out elsewhere" by this tab.
+let verifiedWriteFailed = false;
+
 export function rememberVerifiedAccount(accountId: string): void {
-  try { localStorage.setItem(VERIFIED_KEY, JSON.stringify({ accountId, at: Date.now() })); } catch { /* Online use still works. */ }
+  try {
+    localStorage.setItem(VERIFIED_KEY, JSON.stringify({ accountId, at: Date.now() }));
+    verifiedWriteFailed = false;
+  } catch { verifiedWriteFailed = true; /* Online use still works. */ }
 }
 
 /**
@@ -46,6 +54,7 @@ export function rememberVerifiedAccount(accountId: string): void {
 export function storedVerifiedAccountId(): string | null | undefined {
   let raw: string | null;
   try { raw = localStorage.getItem(VERIFIED_KEY); } catch { return undefined; }
+  if (raw === null && verifiedWriteFailed) return undefined;
   try {
     const cached = JSON.parse(raw ?? "null") as { accountId?: unknown } | null;
     return cached && typeof cached.accountId === "string" && cached.accountId ? cached.accountId : null;

@@ -66,14 +66,32 @@ export const AUTH_STATUS_REUSE_MS = 2_000;
 let inflight: Promise<AuthStatus | null> | null = null;
 let recent: { status: AuthStatus; at: number } | null = null;
 
+/**
+ * Fired with the parsed `AuthStatus` as `detail` whenever a screen's own
+ * auth-status request gets an answer. The account gate listens: an answer
+ * that says signed out, or names another account, closes a carried grant at
+ * once (plan 1.3; e.g. a sign-in from a card on a private page).
+ */
+export const AUTH_STATUS_OBSERVED_EVENT = "mibebe:auth-status-observed";
+
 async function requestAuthStatus(): Promise<AuthStatus | null> {
   try {
     const res = await fetch(AUTH_STATUS_PATH, { cache: "no-store" });
     if (!res.ok) return null;
-    return parseAuthStatus(await res.json());
+    const status = parseAuthStatus(await res.json());
+    try { window.dispatchEvent(new CustomEvent(AUTH_STATUS_OBSERVED_EVENT, { detail: status })); } catch { /* No window. */ }
+    return status;
   } catch {
     return null;
   }
+}
+
+/** Whether another screen's answer contradicts the account the gate is showing. */
+export function observedStatusRevokes(observed: unknown, heldAccountId: string | null): boolean {
+  if (heldAccountId === null || typeof observed !== "object" || observed === null) return false;
+  const status = observed as Partial<AuthStatus>;
+  if (status.accountRequired === false) return false;
+  return status.signedIn !== true || status.accountId !== heldAccountId;
 }
 
 /** Forget any shared/recent answer. Call on sign-in, sign-out or revocation. */

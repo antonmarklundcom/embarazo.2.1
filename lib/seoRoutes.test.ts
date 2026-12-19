@@ -12,15 +12,15 @@ const manifest = JSON.parse(readFileSync(join(process.cwd(), "app", "manifest.we
 const twa = JSON.parse(readFileSync(join(process.cwd(), "android", "twa-manifest.json"), "utf8"));
 
 describe("sitemap", () => {
-  it("lists only pages a signed-out crawler can open", () => {
-    for (const entry of sitemap()) {
+  it("lists only pages a signed-out crawler can open", async () => {
+    for (const entry of await sitemap()) {
       const path = new URL(entry.url).pathname;
       expect(isPublicAppPath(path), path).toBe(true);
     }
   });
 
-  it("falls back to the production origin, never the old placeholder", () => {
-    const urls = sitemap().map((e) => e.url);
+  it("falls back to the production origin, never the old placeholder", async () => {
+    const urls = (await sitemap()).map((e) => e.url);
     for (const url of urls) expect(url).not.toContain("mibebe.app");
     expect(String(robots().sitemap)).not.toContain("mibebe.app");
   });

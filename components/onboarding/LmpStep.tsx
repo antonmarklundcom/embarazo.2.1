@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 import {
   MAX_WEEK,
   formatCompletedGestation,
@@ -38,6 +40,9 @@ export function LmpStep({
   onContinue,
   onBack,
   onChangeRole,
+  saving = false,
+  onPlanning,
+  onInvited,
 }: {
   answers: OnboardingAnswers;
   error: string;
@@ -48,14 +53,29 @@ export function LmpStep({
   resolvedLmp: number | null;
   onChange: (patch: Partial<OnboardingAnswers>) => void;
   onContinue: () => void;
-  onBack: () => void;
+  /** Absent when this is her first screen (plan 2.1). */
+  onBack?: () => void;
   /**
    * Night run item 10 — present when the role question was stepped over
    * ("Estoy embarazada" defaults it to mamá). Opens the role step, so the
    * answer that was assumed stays visible and one tap from changing.
    */
   onChangeRole?: () => void;
+  /** Plan 2.1: the device row is written on "Empezar". */
+  saving?: boolean;
+  /** Plan 2.1: the planning and invitation entrances, from the old first screen. */
+  onPlanning?: () => void;
+  onInvited?: () => void;
 }) {
+  // Plan 2.1: the two dates most women have, as two buttons; "No sé" opens
+  // the other ways to work it out (the full list, FIV and concepción too).
+  const primary = answers.method === "lmp" || answers.method === "ecografia";
+  const [others, setOthers] = useState(!primary);
+  const choose = (method: DueDateMethod) => {
+    onChange({ method });
+    setOthers(false);
+  };
+
   return (
     <div className="rounded-card bg-white p-5 shadow-soft">
       {onChangeRole && (
@@ -73,26 +93,69 @@ export function LmpStep({
           </button>
         </p>
       )}
-      <label htmlFor="method" className="block text-sm font-extrabold text-ink">
-        ¿Cómo sabés tu fecha?
-      </label>
-      <select
-        id="method"
-        value={answers.method}
-        onChange={(e) => onChange({ method: e.target.value as DueDateMethod })}
-        className={`mt-2 ${FIELD_CLASS}`}
-      >
-        {(Object.keys(METHOD_LABELS) as DueDateMethod[]).map((m) => (
-          <option key={m} value={m}>
-            {METHOD_LABELS[m]}
-          </option>
+      <h2 className="text-lg font-black text-ink">Tu fecha</h2>
+      <p className="mt-1 text-sm text-muted">¿Qué fecha sabés?</p>
+      <div role="group" aria-label="¿Qué fecha sabés?" className="mt-3 grid grid-cols-2 gap-2">
+        {(
+          [
+            ["lmp", "Primer día de tu última regla"],
+            ["ecografia", "Fecha probable de parto"],
+          ] as const
+        ).map(([method, label]) => (
+          <button
+            key={method}
+            type="button"
+            aria-pressed={!others && answers.method === method}
+            onClick={() => choose(method)}
+            className={`min-h-[56px] rounded-tile border px-3 py-2 text-left text-sm font-extrabold transition ${
+              !others && answers.method === method
+                ? "border-petrol bg-petrol text-white"
+                : "border-line bg-white text-ink"
+            }`}
+          >
+            {label}
+          </button>
         ))}
-      </select>
+      </div>
+      {!others && (
+        <button
+          type="button"
+          aria-expanded={false}
+          onClick={() => setOthers(true)}
+          className="mt-2 min-h-[44px] px-1 text-sm font-extrabold text-petrol underline underline-offset-4"
+        >
+          No sé
+        </button>
+      )}
+
+      {others && (
+        <div className="mt-4 rounded-tile bg-cream p-3">
+          <label htmlFor="method" className="block text-sm font-extrabold text-ink">
+            ¿Cómo sabés tu fecha?
+          </label>
+          <select
+            id="method"
+            value={answers.method}
+            onChange={(e) => onChange({ method: e.target.value as DueDateMethod })}
+            className={`mt-2 ${FIELD_CLASS}`}
+          >
+            {(Object.keys(METHOD_LABELS) as DueDateMethod[]).map((m) => (
+              <option key={m} value={m}>
+                {METHOD_LABELS[m]}
+              </option>
+            ))}
+          </select>
+          <p className="mt-2 text-xs text-muted">
+            Si todavía no sabés ninguna fecha, poné una aproximada: la podés
+            corregir cuando quieras en Ajustes.
+          </p>
+        </div>
+      )}
 
       {answers.method === "lmp" && (
         <>
           <label htmlFor="lmp" className="mt-4 block text-sm font-extrabold text-ink">
-            ¿Cuándo fue el primer día de tu última menstruación?
+            ¿Cuándo fue el primer día de tu última regla?
           </label>
           <p className="mt-1 text-xs text-muted">
             Con esto calculamos tu semana de embarazo. Si no la recordás
@@ -185,8 +248,36 @@ export function LmpStep({
 
       {error && <p className="mt-2 text-sm text-terracotta">{error}</p>}
 
-      <PrimaryButton disabled={!canContinue} onClick={onContinue} label="Continuar" />
-      <BackButton onClick={onBack} />
+      <PrimaryButton
+        disabled={!canContinue || saving}
+        onClick={onContinue}
+        label={saving ? "Guardando…" : "Empezar"}
+      />
+      {onBack && <BackButton onClick={onBack} />}
+
+      {(onPlanning || onInvited) && (
+        <div className="mt-5 space-y-2 border-t border-line pt-4">
+          <p className="px-1 text-xs font-bold text-muted">¿Otra situación?</p>
+          {onPlanning && (
+            <button
+              type="button"
+              onClick={onPlanning}
+              className="block min-h-[44px] w-full rounded-tile border border-line bg-white px-4 py-2.5 text-left text-sm font-extrabold text-ink"
+            >
+              Estoy planeando / buscando
+            </button>
+          )}
+          {onInvited && (
+            <button
+              type="button"
+              onClick={onInvited}
+              className="block min-h-[44px] w-full rounded-tile border border-line bg-pastel-celeste px-4 py-2.5 text-left text-sm font-extrabold text-ink"
+            >
+              Me invitaron / tengo un código
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

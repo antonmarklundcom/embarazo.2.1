@@ -1,6 +1,7 @@
 "use client";
 
 import { DEPARTMENTS } from "@/lib/departments";
+import { PUBLISHED_DIRECTORY } from "@/lib/seed/directory";
 import type { OnboardingAnswers } from "@/lib/onboarding/progress";
 
 import { BackButton, FIELD_CLASS, PrimaryButton } from "./controls";
@@ -33,8 +34,12 @@ export function DepartmentStep({
       <label htmlFor="dep" className="block text-sm font-extrabold text-ink">
         ¿En qué departamento vivís?
       </label>
+      {/* Plan 2.1: no promise the app cannot keep yet. While the directory
+          has no published entries, it says what the answer is for today. */}
       <p className="mt-1 text-xs text-muted">
-        Lo usamos para mostrarte sanatorios y recursos cerca tuyo.
+        {PUBLISHED_DIRECTORY.length > 0
+          ? "Lo usamos para mostrarte sanatorios y recursos cerca tuyo."
+          : "Es opcional. Cuando sumemos sanatorios y recursos de tu zona, te los vamos a mostrar según tu departamento."}
       </p>
       <select
         id="dep"

@@ -34,22 +34,18 @@ import {
   nextStep,
   previousStep,
   resumeStep,
+  shownStep,
   skipsAccountStep as skipsAccountStepFor,
   skipsRoleStep,
   stepProgress,
+  walkedSteps,
   type OnboardingAnswers,
   type OnboardingContext,
   type OnboardingStep,
 } from "@/lib/onboarding/progress";
 import { AccountStep } from "./onboarding/AccountStep";
-import { BabyStep } from "./onboarding/BabyStep";
 import { CodigoStep } from "./onboarding/CodigoStep";
-import { DepartmentStep } from "./onboarding/DepartmentStep";
-import { InviteStep } from "./onboarding/InviteStep";
-import { AvisosStep } from "./onboarding/AvisosStep";
 import { LmpStep } from "./onboarding/LmpStep";
-import { ModeStep } from "./onboarding/ModeStep";
-import { PerfilStep } from "./onboarding/PerfilStep";
 import { RoleStep } from "./onboarding/RoleStep";
 
 // BUILD-PLAN K1 (docs/archive/FABLE-PLAN-2026-08.md §3) — account-first onboarding.
@@ -115,7 +111,6 @@ export function Onboarding({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
 
-  const step = answers.step;
   const context: OnboardingContext = useMemo(
     () => ({
       mode: answers.mode,
@@ -125,6 +120,12 @@ export function Onboarding({
     }),
     [answers.mode, answers.invited, answers.role, auth?.signedIn],
   );
+  // Plan 2.1: the screen on display. A stored step that is no longer walked
+  // (a draft from before) maps onto one that is, and a signed-in person steps
+  // over the account screen, without the stored step changing — so showing
+  // the first screen still never writes a draft.
+  const step = shownStep(resumeStep(answers.step, context), context);
+  const firstScreen = walkedSteps(context)[0] === step;
   const progress = stepProgress(step, context);
 
   // Each step is swapped in place, not routed, so the browser keeps the
@@ -158,9 +159,11 @@ export function Onboarding({
   // flow replaced underneath her.
   useEffect(() => {
     if (!hydrated || !initialCode) return;
+    // Plan 2.1: the invited path starts on the account screen too, which
+    // explains what the code is for before anyone signs in.
     setAnswers((current) =>
       isBlankAnswers(current)
-        ? { ...current, invited: true, step: "role" }
+        ? { ...current, invited: true, step: "cuenta" }
         : current,
     );
   }, [hydrated, initialCode]);
@@ -303,11 +306,39 @@ export function Onboarding({
   // (`skipsRoleStep`) in both directions; "Cambiar" on the date step opens it.
   const skipsRole = skipsRoleStep(context);
 
-  function goBack() {
+  /** The screen after the account one, stepping over the role on her own path. */
+  function afterAccount(signedIn: boolean): Step | null {
+    const ctx = { ...context, signedIn };
+    const next = nextStep("cuenta", ctx);
+    return next === "role" && skipsRoleStep(ctx) ? nextStep("role", ctx) : next;
+  }
+
+  function backTarget(): Step | null {
+    // The role question on her own path is only opened by the date screen's
+    // "Cambiar", so it goes back there.
+    if (step === "role" && answers.mode === "embarazada" && !answers.invited) return "lmp";
+    // Planning is entered from the date screen; `goBack` returns there.
+    if (step === "role" && answers.mode === "planeando") return null;
     let target = previousStep(step, context);
-    if (target === "cuenta" && skipsAccountStep) target = previousStep("cuenta", context);
     if (target === "role" && skipsRole) target = previousStep("role", context);
-    if (target) goTo(target);
+    if (target === "cuenta" && skipsAccountStep) target = previousStep("cuenta", context);
+    return target;
+  }
+
+  /**
+   * Plan 2.1: the date screen is where the planning and invitation entrances
+   * live, so "Volver" from the first screen of those paths returns to it.
+   */
+  const ownPath = answers.mode === "embarazada" && !answers.invited;
+  const canGoBack = backTarget() !== null || !ownPath;
+
+  function goBack() {
+    const target = backTarget();
+    if (target) {
+      goTo(target);
+      return;
+    }
+    if (!ownPath) chooseMode("embarazada");
   }
 
   function chooseMode(mode: AppMode) {
@@ -363,7 +394,11 @@ export function Onboarding({
       );
       return;
     }
-    goTo(nextStep("lmp", context));
+    // Plan 2.1: the date is the last question, so the device row is written
+    // here. A failed write keeps her on the date with the message.
+    void persistProfile().then((saved) => {
+      if (saved) goTo(nextStep("lmp", context));
+    });
   }
 
   // --- the device row ------------------------------------------------------
@@ -423,6 +458,9 @@ export function Onboarding({
         // K9-F5. Absent stays absent: `answeredProfileFields` turns a skipped
         // question into `undefined` rather than into a default.
         ...answeredProfileFields(current),
+        // Plan 2.1: a nickname typed in a draft from before (the old "bebe"
+        // step) is kept rather than dropped on the way to Hoy.
+        ...(current.babyName.trim() ? { babies: [{ name: current.babyName.trim() }] } : {}),
       };
       if (existingProfile?.id) {
         await db().profile.update(existingProfile.id, fields);
@@ -443,43 +481,21 @@ export function Onboarding({
   }
 
   async function continueFromRole(role: Role) {
-    if (!answers.invited) {
+    if (!answers.invited && answers.mode === "embarazada") {
       chooseRole(role);
       return;
     }
     setAnswers((prev) => ({ ...prev, role }));
-    // The invited flow skips departamento, so this is where the row lands.
-    // A failed write still moves on: the message is shown, and the account
-    // step is not where somebody should be stuck re-tapping "papá".
-    await persistProfile({ role });
-    goTo(nextStep("role", { ...context, role }));
-  }
-
-  async function continueFromDepartment() {
-    if (!answers.department) return;
-    if (!(await persistProfile())) return;
-    const next = nextStep("department", context);
-    goTo(next === "cuenta" && skipsAccountStep ? nextStep("cuenta", context) : next);
-  }
-
-  /** The baby's nickname lands on the profile row that already exists. */
-  async function continueFromBabyName() {
-    setSaving(true);
-    setSaveError("");
-    try {
-      const name = answers.babyName.trim();
-      const existing = (await db().profile.toArray())[0];
-      if (existing?.id) {
-        await db().profile.update(existing.id, {
-          babies: name ? [{ name }] : undefined,
-        });
-      }
-    } catch {
-      // A nickname is decoration; failing to store it must not block the flow.
-    } finally {
-      setSaving(false);
-    }
-    goTo(nextStep("bebe", context));
+    // The invited and planning paths have no date screen, so this is where
+    // the row lands (plan 2.1: the departamento step that used to write it
+    // for planning is a Hoy card now). A failed write on the invited path
+    // still moves on: the message is shown, and the código step is not where
+    // somebody should be stuck re-tapping "papá". Planning finishes here, so
+    // a failed write keeps her on the screen with the message.
+    const saved = await persistProfile({ role });
+    const next = nextStep("role", { ...context, role });
+    if (!saved && next === null) return;
+    goTo(next);
   }
 
   return (
@@ -487,10 +503,10 @@ export function Onboarding({
       {/* The full welcome is for the first question. After it, the heading
           steps back so each question sits near the top of a phone screen,
           and a count says how much is left. */}
-      <div className={step === "mode" ? "mb-6 text-center" : "mb-4 text-center"}>
+      <div className={firstScreen ? "mb-6 text-center" : "mb-4 text-center"}>
         <h1
           className={
-            step === "mode"
+            firstScreen
               ? "text-2xl font-black tracking-tight text-ink"
               : "text-base font-extrabold tracking-tight text-ink"
           }
@@ -501,11 +517,12 @@ export function Onboarding({
             ? `Te damos la bienvenida a ${APP_NAME}`
             : `Bienvenida a ${APP_NAME}`}
         </h1>
-        {step === "mode" ? (
+        {firstScreen && (
           <p className="mt-2 text-sm text-muted">
             Tu embarazo y tu familia, en una sola app — hecha para Paraguay.
           </p>
-        ) : progress ? (
+        )}
+        {progress ? (
           <div className="mx-auto mt-2 max-w-[16rem]">
             <p className="text-xs font-bold text-muted">
               Paso {progress.current} de {progress.total}
@@ -527,10 +544,6 @@ export function Onboarding({
         ) : null}
       </div>
 
-      {step === "mode" && (
-        <ModeStep onChoose={chooseMode} onInvited={chooseInvited} />
-      )}
-
       {step === "role" && (
         <RoleStep
           invited={answers.invited}
@@ -549,28 +562,11 @@ export function Onboarding({
           resolvedLmp={resolveLmpDate()}
           onChange={update}
           onContinue={continueFromLmp}
-          onBack={goBack}
+          onBack={canGoBack ? goBack : undefined}
           onChangeRole={skipsRole ? () => goTo("role") : undefined}
-        />
-      )}
-
-      {step === "perfil" && (
-        <PerfilStep
-          answers={answers}
-          onChange={update}
-          onContinue={() => goTo(nextStep("perfil", context))}
-          onBack={goBack}
-        />
-      )}
-
-      {step === "department" && (
-        <DepartmentStep
-          answers={answers}
           saving={saving}
-          error={saveError}
-          onChange={update}
-          onContinue={() => void continueFromDepartment()}
-          onBack={goBack}
+          onPlanning={() => chooseMode("planeando")}
+          onInvited={chooseInvited}
         />
       )}
 
@@ -579,9 +575,9 @@ export function Onboarding({
           auth={auth}
           isLast={isLastStep("cuenta", context)}
           invited={answers.invited}
-          onSkip={() => goTo(nextStep("cuenta", { ...context, signedIn: false }))}
-          onContinue={() => goTo(nextStep("cuenta", context))}
-          onBack={goBack}
+          onSkip={() => goTo(afterAccount(false))}
+          onContinue={() => goTo(afterAccount(context.signedIn))}
+          onBack={canGoBack ? goBack : undefined}
         />
       )}
 
@@ -594,32 +590,13 @@ export function Onboarding({
         />
       )}
 
-      {step === "bebe" && (
-        <BabyStep
-          answers={answers}
-          saving={saving}
-          isLast={isLastStep("bebe", context)}
-          onChange={update}
-          onContinue={() => void continueFromBabyName()}
-          onBack={goBack}
-        />
-      )}
-
-      {step === "invitar" && (
-        <InviteStep onFinish={() => goTo(nextStep("invitar", context))} onBack={goBack} />
-      )}
-
-      {step === "avisos" && (
-        <AvisosStep onFinish={() => goTo(null)} onBack={goBack} />
-      )}
-
-      {saveError && step !== "department" && (
+      {saveError && (
         <p className="mt-3 px-1 text-sm text-terracotta">{saveError}</p>
       )}
 
-      {/* What the account does for her, where it is relevant: on the first
-          screen and next to the account step, not under every question. */}
-      {(step === "mode" || step === "cuenta") && (
+      {/* What the account does for her, where it is relevant: next to the
+          account step, not under every question. */}
+      {step === "cuenta" && (
         <div className="mt-6 rounded-card border border-sage/30 bg-sage/5 p-4">
           <p className="text-xs leading-relaxed text-ink/80">
             Tu cuenta permite recuperar tus registros cuando cambiás de teléfono.

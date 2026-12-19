@@ -9,12 +9,13 @@ import { PrivacyLine } from "@/components/PrivacyLine";
 
 import { MedicalReviewByline } from "./dynamicSections";
 
-export function HomeFooter({ department }: { department: string }) {
+export function HomeFooter({ department }: { department?: string }) {
   return (
     <>
       <div className="flex items-center justify-between pt-2">
         <MedicalReviewByline />
-        <span className="text-xs text-muted">{departmentName(department)}</span>
+        {/* Plan 2.1: the department is optional now. */}
+        {department && <span className="text-xs text-muted">{departmentName(department)}</span>}
       </div>
       <PrivacyLine />
     </>

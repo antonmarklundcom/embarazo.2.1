@@ -172,17 +172,18 @@ const INSTALL_LABELS: Record<InstallKey, string> = {
   standalone: "Abrió como app",
 };
 
+// Plan 2.1: the retired steps keep their column so past weeks stay readable.
 const STEP_LABELS: Record<OnboardingStep, string> = {
-  mode: "Modo",
+  cuenta: "Cuenta",
+  mode: "Modo (hasta 2.1)",
   role: "Rol",
   lmp: "Fecha",
-  perfil: "Perfil",
-  department: "Depto.",
-  cuenta: "Cuenta",
   codigo: "Código",
-  bebe: "Bebé",
-  invitar: "Invitar",
-  avisos: "Avisos",
+  perfil: "Perfil (hasta 2.1)",
+  department: "Depto. (hasta 2.1)",
+  bebe: "Bebé (hasta 2.1)",
+  invitar: "Invitar (hasta 2.1)",
+  avisos: "Avisos (hasta 2.1)",
 };
 
 function WeeklyCounts<K extends string>({
@@ -316,7 +317,7 @@ export default async function AdminMetricsPage() {
 
       <Card
         title="Onboarding, paso por paso"
-        note="Cuántos teléfonos llegaron a cada paso, una vez por paso. La caída entre columnas es dónde se va la gente. No todos los caminos tienen todos los pasos: «Código» es solo para quien llega con una invitación, «Perfil» solo para la mamá, «Invitar» solo con cuenta."
+        note="Cuántos teléfonos llegaron a cada paso, una vez por paso. La caída entre columnas es dónde se va la gente. Desde el plan 2.1 (diciembre 2026) el onboarding son tres pantallas: Cuenta → Fecha → Hoy (más Rol y Código para quien llega con una invitación, y Rol para quien planea). «Cuenta» solo cuenta a quien la vio sin sesión; con sesión se salta. Las columnas marcadas «hasta 2.1» dejaron de ser pasos y ya no suman: esas preguntas son tarjetas en Hoy y no se cuentan. Para comparar semanas antes y después, mirá «Fecha»: es el mismo paso en los dos flujos, y «Modo» de antes equivale a la primera pantalla de ahora."
       >
         <WeeklyCounts rows={installRows} keys={ONBOARDING_STEPS} labels={STEP_LABELS} pick={(w) => w.steps} />
       </Card>

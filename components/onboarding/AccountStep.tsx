@@ -33,7 +33,8 @@ export function AccountStep({
   invited: boolean;
   onSkip: () => void;
   onContinue: () => void;
-  onBack: () => void;
+  /** Absent on the first screen (plan 2.1): there is nothing to go back to. */
+  onBack?: () => void;
 }) {
   const [state, formAction, pending] = useActionState<SignInState, FormData>(
     startSignIn,
@@ -90,7 +91,7 @@ export function AccountStep({
           <Link href="/cuenta" className="mt-4 flex min-h-[48px] items-center justify-center rounded-full bg-petrol px-4 font-bold text-white">Ir al ingreso</Link>
         ) : <PrimaryButton onClick={onSkip} label="Seguir sin cuenta" />}
         <Link href="/guias" className="mt-3 block text-center text-sm font-bold text-petrol underline">Leer las guías</Link>
-        <BackButton onClick={onBack} />
+        {onBack && <BackButton onClick={onBack} />}
       </div>
     );
   }
@@ -184,6 +185,18 @@ export function AccountStep({
           );
         })}
 
+        {/* Plan 2.1: the email way in, for whoever has no Google account. A
+            plain link to the existing /cuenta form (which keeps its own
+            consent and validation); nothing about signing in changes here. */}
+        {auth.credentialsAvailable && (
+          <Link
+            href="/cuenta?ingreso=1&returnTo=%2F"
+            className="block min-h-[44px] py-3 text-center text-sm font-bold text-petrol underline"
+          >
+            o con tu correo
+          </Link>
+        )}
+
         {!consented && (
           <p className="px-1 text-xs text-muted">
             {state.error ? "Para volver a intentarlo, marcá otra vez la casilla de consentimiento." : "Marcá la casilla de arriba para poder crear tu cuenta."}
@@ -208,7 +221,7 @@ export function AccountStep({
         {invited ? "Seguir sin cuenta (tu código queda para después)" : "Seguir sin cuenta"}
       </button>}
       <Link href="/guias" className="block min-h-[44px] py-3 text-center text-sm font-bold text-petrol underline">Leer las guías</Link>
-      <BackButton onClick={onBack} />
+      {onBack && <BackButton onClick={onBack} />}
     </div>
   );
 }

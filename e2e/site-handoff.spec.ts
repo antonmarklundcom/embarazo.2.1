@@ -9,8 +9,10 @@ import { localDateInput } from "./helpers/dates";
 const isoDaysFromToday = (days: number) => localDateInput(days);
 
 async function reachDateStep(page: Page): Promise<void> {
-  // Night run item 10: mamá is preselected, so this lands on the date.
-  await page.getByRole("button", { name: "Estoy embarazada" }).click();
+  // Plan 2.1: past the account screen (the local preview's "Seguir sin
+  // cuenta"), the date is the next screen, mamá preselected.
+  await page.getByRole("button", { name: "Seguir sin cuenta", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Tu fecha" })).toBeVisible();
 }
 
 test("a FUM from the calculator arrives as a FUM, and never in a request", async ({ page }) => {
@@ -21,7 +23,7 @@ test("a FUM from the calculator arrives as a FUM, and never in a request", async
   await page.goto(`/#fum=${fum}`);
   await reachDateStep(page);
 
-  await expect(page.locator("#method")).toHaveValue("lmp");
+  await expect(page.getByRole("button", { name: "Primer día de tu última regla" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#lmp")).toHaveValue(fum);
   expect(await page.evaluate(() => location.hash)).toBe("");
   expect(requested.filter((url) => url.includes(fum))).toEqual([]);
@@ -32,7 +34,7 @@ test("a due date from the calculator prefills the due-date step", async ({ page 
   await page.goto(`/#fpp=${fpp}`);
   await reachDateStep(page);
 
-  await expect(page.locator("#method")).toHaveValue("ecografia");
+  await expect(page.getByRole("button", { name: "Fecha probable de parto" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#due")).toHaveValue(fpp);
 });
 

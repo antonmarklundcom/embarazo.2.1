@@ -69,27 +69,16 @@ test("signed-in tool entry completes a fresh profile before opening the tool", a
   await serveAccount(context, { current: "owner" });
   await page.goto("/herramientas/resumen");
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("button", { name: /^Estoy embarazada\b/ })).toBeVisible();
+  // Plan 2.1: already authenticated, so the account screen is stepped over and
+  // the date is the only screen — no guest option, no "Listo, ya entraste",
+  // and no "Volver" to an account step she never saw.
+  await expect(page.getByRole("heading", { name: "Tu fecha" })).toBeVisible();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("mibebe.auth.handoff.v1") ?? "null").returnTo)).toBe("/herramientas/resumen");
-  await page.getByRole("button",{name:/^Estoy embarazada\b/}).click();
-  await page.locator("#lmp").fill(localDateInput(-70));
-  await page.getByRole("button",{name:"Continuar",exact:true}).click();
-  await page.getByRole("button",{name:"Continuar",exact:true}).click();
-  await page.locator("#dep").selectOption({index:1});
-  await page.getByRole("button",{name:"Continuar",exact:true}).click();
-  // Already authenticated: the account step has nothing to ask, so setup
-  // goes straight on to the baby's name — no guest option, no extra tap.
-  await expect(page.locator("#babyName")).toBeVisible();
   await expect(page.getByRole("heading",{name:"Listo, ya entraste"})).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Seguir sin cuenta"})).toHaveCount(0);
-  // Going back from the name skips the account step too.
-  await page.getByRole("button",{name:/^Volver/}).click();
-  await expect(page.locator("#dep")).toBeVisible();
-  await page.getByRole("button",{name:"Continuar",exact:true}).click();
-  await expect(page.locator("#babyName")).toBeVisible();
-  await page.getByRole("button",{name:"Continuar",exact:true}).click();
+  await expect(page.getByRole("button",{name:/^Volver/})).toHaveCount(0);
+  await page.locator("#lmp").fill(localDateInput(-70));
   await page.getByRole("button",{name:"Empezar",exact:true}).click();
-  await page.getByRole("button",{name:"Ahora no",exact:true}).click();
   await expect(page).toHaveURL(/\/herramientas\/resumen$/);
   await expect(page.locator("main h1")).toContainText(/control/i);
 });
@@ -217,7 +206,7 @@ test("offline continuation belongs to the verified owner and ends immediately on
 test("a contact-only imported profile does not bypass personal setup",async({page,context})=>{
   await serveAccount(context,{current:"owner"});
   await page.goto("/");
-  await expect(page.getByRole("button",{name:/^Estoy embarazada\b/})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Tu fecha"})).toBeVisible();
   await page.goto("/emergencia");
   await page.evaluate(async()=>{
     const database=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open("mibebe");r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
@@ -226,14 +215,14 @@ test("a contact-only imported profile does not bypass personal setup",async({pag
   });
   await page.goto("/herramientas/resumen");
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("button",{name:/^Estoy embarazada\b/})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Tu fecha"})).toBeVisible();
 });
 
 test("a signed-in calculator arrival keeps its date through ownership setup",async({page,context})=>{
   await serveAccount(context,{current:"owner"});
   const fum=localDateInput(-70);
   await page.goto('/#fum='+fum);
-  await page.getByRole("button",{name:/^Estoy embarazada\b/}).click();
+  await expect(page.getByRole("heading",{name:"Tu fecha"})).toBeVisible();
   await expect(page.locator("#lmp")).toHaveValue(fum);
   expect(new URL(page.url()).hash).toBe("");
 });

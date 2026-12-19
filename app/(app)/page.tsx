@@ -67,6 +67,7 @@ import { WeekHero } from "@/components/home/WeekHero";
 import { StoryRail } from "@/components/home/StoryRail";
 import { NewWeekCard } from "@/components/home/NewWeekCard";
 import { TodayAction } from "@/components/home/TodayAction";
+import { SetupCards } from "@/components/home/SetupCards";
 import { controlLeads } from "@/lib/home/todayAction";
 import { BirthCard } from "@/components/baby/BirthCard";
 import { clearHandoff, completeHandoff, readHandoff, rememberHandoff } from "@/lib/auth/access.client";
@@ -247,7 +248,8 @@ export default function InicioPage() {
 
   const week = profile.week!;
   const trimester = profile.trimester!;
-  const department = profile.department!;
+  // Plan 2.1: optional since onboarding stopped asking for it.
+  const department = profile.department;
 
   // Growth plan item 9 (G2): once she has said the baby was born, Hoy is about
   // the baby. The mood check-in (and its Línea 155 card), the tools and the
@@ -336,6 +338,8 @@ export default function InicioPage() {
             companionAppointmentAt={companionAppointmentAt}
           />
         )}
+        {/* Plan 2.1: what onboarding no longer asks, one card at a time. */}
+        <SetupCards profile={profile} />
         <DailyTipCard text={tip.text} tipId={tip.id} />
         {/* Asked of her, so not of a partner or family member who set up
             the app with her dates. */}

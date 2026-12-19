@@ -11,6 +11,7 @@ import { useProfile } from "@/lib/useProfile";
 import {
   CompanionHome,
   DailyQuestionCard,
+  TrimesterToDoCard,
   InstallCard,
   InviteFriend,
   MoodCheckIn,
@@ -324,6 +325,8 @@ export default function InicioPage() {
         {/* Asked of her, so not of a partner or family member who set up
             the app with her dates. */}
         {isSelfCentered(profile.role) && <DailyQuestionCard week={week} trimester={trimester} />}
+        {/* Wave 3 item 3.5: her own to-do list, so hers alone, like the question. */}
+        {isSelfCentered(profile.role) && <TrimesterToDoCard trimester={trimester} week={week} />}
         <MoodCheckIn role={profile.role} week={week} />
       </section>
 

@@ -68,6 +68,9 @@ export const NextAppointmentCard = dynamic(() =>
 export const DailyQuestionCard = dynamic(() =>
   import("@/components/home/DailyQuestionCard").then((m) => m.DailyQuestionCard),
 );
+export const TrimesterToDoCard = dynamic(() =>
+  import("@/components/home/TrimesterToDoCard").then((m) => m.TrimesterToDoCard),
+);
 export const MoodCheckIn = dynamic(() =>
   import("@/components/MoodCheckIn").then((m) => m.MoodCheckIn),
 );

@@ -59,6 +59,7 @@ const PUBLIC_ROUTES = [
   "/derechos",
   "/preguntas",
   "/borrar-cuenta",
+  "/conversar",
   "/privacidad",
   "/terminos",
 ];

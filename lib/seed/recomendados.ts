@@ -1,6 +1,5 @@
 import type { Recommendation } from "../content/schemas";
 import { publishedOnly } from "./gate";
-import { RecommendationSchema, validateContentArray } from "../content/schemas";
 import rawRecomendados from "./recomendados.json";
 
 // U3 — "Recomendados" rail (replaces E4). Curated free public resources only
@@ -9,18 +8,9 @@ import rawRecomendados from "./recomendados.json";
 // could not be verified would carry the word "placeholder" so `publishedOnly`
 // hides it, same mechanism as the directory and events (BUILD-PLAN Z1).
 
-const { valid, errors } = validateContentArray(
-  "lib/seed/recomendados.json",
-  rawRecomendados as unknown[],
-  RecommendationSchema,
-);
-if (errors.length > 0) {
-  throw new Error(
-    `Contenido inválido en lib/seed/recomendados.json:\n${errors.join("\n")}`,
-  );
-}
-
-export const RECOMENDADOS: Recommendation[] = valid;
+// Validated at BUILD time only (plan 1.9): `npm run validate:content` (run by
+// `prebuild`) and lib/seed/seedContent.test.ts, not at import in the browser.
+export const RECOMENDADOS = rawRecomendados as Recommendation[];
 
 // The rail is also gated by useFlag("recomendados") (default off) — this
 // filter only removes unverified/placeholder entries, same as every other

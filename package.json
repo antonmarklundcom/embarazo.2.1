@@ -26,7 +26,7 @@
     "gen:og": "node scripts/gen-og.mjs",
     "gen:screenshots": "node scripts/gen-screenshots.mjs",
     "perf": "node scripts/perf.mjs",
-    "prebuild": "node --experimental-strip-types scripts/build-article-index.mts",
+    "prebuild": "node --experimental-strip-types scripts/build-article-index.mts && node --experimental-strip-types scripts/validate-content.mts",
     "gen:article-index": "node --experimental-strip-types scripts/build-article-index.mts",
     "gen:guarani-review": "node --experimental-strip-types scripts/gen-guarani-review.mts",
     "export:weeks": "node --experimental-strip-types scripts/export-weeks.mts",

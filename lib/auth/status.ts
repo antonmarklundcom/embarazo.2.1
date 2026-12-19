@@ -112,3 +112,62 @@ export async function fetchAuthStatus(options: { fresh?: boolean } = {}): Promis
   // Neither a network failure nor missing server authenticates a first-time user.
   return (await fetchAuthStatusOrNull(options)) ?? LOCAL_ONLY;
 }
+
+// ---------------------------------------------------------------------------
+// AccountEntryGate recheck policy (plan item 1.3). Pure, so it is unit tested
+// here; the gate itself decides with exactly these functions at render time
+// and in its effect, so the two can never disagree.
+//
+// A verified account keeps its screens on a route change and rechecks in the
+// background: once when the gate first mounts, then at most every
+// ACCOUNT_RECHECK_INTERVAL_MS on focus/online/route change. Revocation never
+// waits for this interval: sign-out, deletion, wipe, restore and an owner
+// change close the screen through their own events.
+export const ACCOUNT_RECHECK_INTERVAL_MS = 5 * 60_000;
+
+/** Whether the server must be asked again. Unknown or future stamps are always due. */
+export function accountRecheckDue(lastVerifiedAt: number, now: number): boolean {
+  if (!Number.isFinite(lastVerifiedAt) || lastVerifiedAt <= 0) return true;
+  if (!Number.isFinite(now) || now < lastVerifiedAt) return true;
+  return now - lastVerifiedAt >= ACCOUNT_RECHECK_INTERVAL_MS;
+}
+
+/** The part of the gate's state that a route change may carry over. */
+export interface HeldAccountGrant {
+  mode: string;
+  /** null only for the `accountRequired:false` local test preview. */
+  accountId: string | null;
+  /** Personal setup was complete (and no onboarding draft) when last verified. */
+  setupReady: boolean;
+}
+
+/**
+ * Account pages sign in, sign out and delete. Visiting one drops the grant, so
+ * a different account signed in there (a soft navigation back into the app)
+ * always meets a full check before any private screen renders.
+ */
+export function routeDropsAccountGrant(pathname: string): boolean {
+  return /^\/(?:cuenta(?:\/|$)|borrar-cuenta$)/.test(pathname);
+}
+
+/**
+ * Whether a grant verified on one route may show `pathname` at once.
+ * Only a verified grant (`allowed`/`offline`) for the account that owns this
+ * phone's records carries; a route other than `/` also needs completed setup,
+ * because the full check would have sent her to onboarding.
+ */
+export function grantCarriesTo(
+  held: HeldAccountGrant,
+  owner: string | null | undefined,
+  pathname: string,
+): boolean {
+  if (held.mode !== "allowed" && held.mode !== "offline") return false;
+  if (routeDropsAccountGrant(pathname)) return false;
+  if (held.accountId === null) {
+    // Test preview only (production refuses `accountRequired:false`).
+    if (held.mode !== "allowed") return false;
+  } else if (owner !== held.accountId) {
+    return false;
+  }
+  return pathname === "/" || held.setupReady;
+}

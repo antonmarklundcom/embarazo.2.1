@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import {
   VERIFIED_KEY, bindVerifiedDeviceAccount, clearOfflineAccess, completeHandoff,
   mayUseOfflineRecords, readHandoff, rememberHandoff, rememberVerifiedAccount,
+  storageEventRevokes, storedVerifiedAccountId,
 } from "@/lib/auth/access.client";
 import { purgePrivateCaches } from "@/lib/sw/privateCaches";
 
@@ -90,5 +91,35 @@ describe("calculator handoff through login", () => {
     expect(completeHandoff()).toBe(true);
     expect(replace).toHaveBeenCalledWith("/herramientas/resumen");
     expect(completeHandoff()).toBe(false);
+  });
+});
+
+describe("local evidence for the gate's in-memory grant (plan 1.3)", () => {
+  it("reads the stored account without the offline window, and nothing after sign-out", () => {
+    expect(storedVerifiedAccountId()).toBeNull();
+    rememberVerifiedAccount("owner");
+    expect(storedVerifiedAccountId()).toBe("owner");
+    values.set(VERIFIED_KEY, JSON.stringify({ accountId: "owner", at: Date.now() - 30 * 86400000 }));
+    expect(storedVerifiedAccountId()).toBe("owner");
+    clearOfflineAccess();
+    expect(storedVerifiedAccountId()).toBeNull();
+    for (const raw of ["{", "null", "7", JSON.stringify({ accountId: "" }), JSON.stringify({ accountId: 7 })]) {
+      values.set(VERIFIED_KEY, raw);
+      expect(storedVerifiedAccountId()).toBeNull();
+    }
+    vi.stubGlobal("localStorage", { getItem: () => { throw new Error("blocked"); } });
+    expect(storedVerifiedAccountId()).toBeUndefined();
+  });
+  it("another tab's sign-out, clear or other-account grant revokes this tab's screen", () => {
+    expect(storageEventRevokes({ key: null, newValue: null }, "owner")).toBe(true);
+    expect(storageEventRevokes({ key: VERIFIED_KEY, newValue: null }, "owner")).toBe(true);
+    expect(storageEventRevokes({ key: VERIFIED_KEY, newValue: JSON.stringify({ accountId: "other", at: 1 }) }, "owner")).toBe(true);
+    expect(storageEventRevokes({ key: VERIFIED_KEY, newValue: "{" }, "owner")).toBe(true);
+    expect(storageEventRevokes({ key: VERIFIED_KEY, newValue: null }, null)).toBe(true);
+  });
+  it("another tab re-verifying the same account, or unrelated keys, revoke nothing", () => {
+    expect(storageEventRevokes({ key: VERIFIED_KEY, newValue: JSON.stringify({ accountId: "owner", at: 2 }) }, "owner")).toBe(false);
+    expect(storageEventRevokes({ key: "mibebe.auth.handoff.v1", newValue: null }, "owner")).toBe(false);
+    expect(storageEventRevokes({ key: VERIFIED_KEY, newValue: JSON.stringify({ accountId: "owner", at: 2 }) }, null)).toBe(false);
   });
 });

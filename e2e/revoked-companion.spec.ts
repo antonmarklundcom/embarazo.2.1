@@ -217,3 +217,183 @@ test("the public content a companion is entitled to still works offline", async 
 
   await context.close();
 });
+
+// ---------------------------------------------------------------------------
+// Plan item 1.3 — the account gate rechecks in the background.
+//
+// A phone with a verified account keeps its screens on a route change and on
+// focus; the server is asked once when the app opens and then at most every
+// five minutes. Everything that revokes access still closes the screen at
+// once. These tests drive the real gate (components/AccountEntryGate.tsx)
+// with `accountRequired: true`, as in production.
+
+type Account = { current: string | null; requests: number };
+
+async function serveGateAccount(context: BrowserContext, account: Account) {
+  await context.route("**/api/v1/auth-status", (route) => {
+    account.requests += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        providers: ["google"], credentialsAvailable: false, accountRequired: true,
+        signedIn: account.current !== null, accountId: account.current,
+      }),
+    });
+  });
+  // A signed-in sync, so the sync engine confirms the session itself and does
+  // not ask auth-status on focus: the requests counted are the gate's.
+  await context.route("**/api/v1/sync**", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify(route.request().method() === "POST"
+      ? { results: [], serverTime: Date.now(), accountId: account.current }
+      : { records: [], serverTime: Date.now(), accountId: account.current }),
+  }));
+}
+
+/** Records, from the first frame of every document, whether `text` was ever painted. */
+async function watchFor(page: Page, flag: string, text: string) {
+  await page.addInitScript(([key, needle]) => {
+    const note = () => {
+      if (document.body?.innerText.includes(needle!)) sessionStorage.setItem(key!, "1");
+    };
+    new MutationObserver(note).observe(document, { subtree: true, childList: true, characterData: true });
+  }, [flag, text] as const);
+}
+const seen = (page: Page, flag: string) => page.evaluate((key) => sessionStorage.getItem(key) === "1", flag);
+const forget = (page: Page, flag: string) => page.evaluate((key) => sessionStorage.removeItem(key), flag);
+
+async function signedInHome(page: Page, context: BrowserContext, account: Account) {
+  await completeOnboarding(page);
+  await serveGateAccount(context, account);
+  await page.goto("/");
+  await expect(page.getByText("Tip de hoy")).toBeVisible();
+}
+
+const tools = (page: Page) => page.locator('nav[aria-label="Navegación principal"] a[href="/herramientas"]');
+
+test("1.3: a route change shows the next screen at once, with no account check and no remount", async ({ page, context }) => {
+  const account: Account = { current: "owner", requests: 0 };
+  await watchFor(page, "checking", "Comprobando tu cuenta");
+  await watchFor(page, "opening", "Abriendo tu embarazo");
+  await signedInHome(page, context, account);
+  await forget(page, "checking");
+  await forget(page, "opening");
+  // The bottom nav lives inside the gate: if the gate unmounts its children,
+  // this marker is gone.
+  await page.locator('nav[aria-label="Navegación principal"]').evaluate((nav) => nav.setAttribute("data-gate-probe", "kept"));
+  const before = account.requests;
+  await tools(page).click();
+  await expect(page).toHaveURL(/\/herramientas$/);
+  await expect(page.getByRole("heading", { name: "Herramientas", level: 1 })).toBeVisible();
+  await expect(page.locator('nav[data-gate-probe="kept"]')).toHaveCount(1);
+  expect(await seen(page, "checking")).toBe(false);
+  expect(await seen(page, "opening")).toBe(false);
+  // Hoy's own late mounts may still ask auth-status; the gate itself does not.
+  // The tools page mounts nothing that asks, so the count stays put.
+  await page.waitForTimeout(500);
+  expect(account.requests).toBe(before);
+});
+
+test("1.3: focus within 5 minutes makes no request and hides nothing; after 5 minutes it rechecks in the background", async ({ page, context }) => {
+  await page.clock.install();
+  const account: Account = { current: "owner", requests: 0 };
+  await watchFor(page, "checking", "Comprobando tu cuenta");
+  await signedInHome(page, context, account);
+  await page.goto("/herramientas/diario");
+  const note = page.locator("#entrada");
+  await note.fill("Borrador sintético");
+  await page.waitForTimeout(500);
+  const before = account.requests;
+  await page.clock.fastForward("04:00");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.waitForTimeout(500);
+  expect(account.requests).toBe(before);
+  await expect(note).toBeVisible();
+
+  // The opposite failure: after five minutes the server IS asked again, and
+  // a same-account answer leaves the screen, the draft and focus untouched.
+  await note.focus();
+  await page.clock.fastForward("01:01");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => account.requests).toBe(before + 1);
+  await expect(note).toBeVisible();
+  await expect(note).toHaveValue("Borrador sintético");
+  await expect(note).toBeFocused();
+  expect(await seen(page, "checking")).toBe(false);
+});
+
+test("1.3: a background recheck that finds the account signed out closes the screen", async ({ page, context }) => {
+  await page.clock.install();
+  const account: Account = { current: "owner", requests: 0 };
+  await signedInHome(page, context, account);
+  account.current = null;
+  await page.clock.fastForward("05:01");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page).toHaveURL(/\/cuenta\?returnTo=/);
+  await expect(page.getByText("Tip de hoy")).toHaveCount(0);
+});
+
+test("1.3: revoked in another tab unmounts at once, without a request or a focus", async ({ page, context }) => {
+  const account: Account = { current: "owner", requests: 0 };
+  await signedInHome(page, context, account);
+  const second = await context.newPage();
+  await second.goto("/guias");
+  // What sign-out, account deletion and device wipe leave behind in any tab
+  // (lib/sw/privateCaches.ts → clearOfflineAccess).
+  await second.evaluate(() => localStorage.removeItem("mibebe.auth.offline.v1"));
+  await expect(page.getByRole("heading", { name: "No pudimos comprobar tu cuenta" })).toBeVisible();
+  await expect(page.getByText("Tip de hoy")).toHaveCount(0);
+});
+
+test("1.3: a sign-out elsewhere while reading a public page is not carried back into a private screen", async ({ page, context }) => {
+  const account: Account = { current: "owner", requests: 0 };
+  await signedInHome(page, context, account);
+  // Public reading keeps the grant (no request) ...
+  await page.locator('nav[aria-label="Navegación principal"] a[href="/guias"]').click();
+  await expect(page).toHaveURL(/\/guias$/);
+  // ... until another tab signs out.
+  account.current = null;
+  const second = await context.newPage();
+  await second.goto("/guias");
+  await second.evaluate(() => localStorage.removeItem("mibebe.auth.offline.v1"));
+  await second.close();
+  // A soft navigation back to Hoy must not paint her records.
+  await page.evaluate(() => {
+    const note = () => { if (document.body?.innerText.includes("Tip de hoy")) sessionStorage.setItem("tip", "1"); };
+    new MutationObserver(note).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+  await page.locator('nav[aria-label="Navegación principal"] a[href="/"]').click();
+  await expect(page).toHaveURL(/\/cuenta\?returnTo=/);
+  expect(await page.evaluate(() => sessionStorage.getItem("tip"))).toBeNull();
+});
+
+test("1.3: a DIFFERENT account never sees the previous account's screen, not even for one frame", async ({ page, context }) => {
+  await page.clock.install();
+  const account: Account = { current: "owner", requests: 0 };
+  await signedInHome(page, context, account);
+  // Somebody else signs in on this phone and opens the app.
+  account.current = "other";
+  await watchFor(page, "tip", "Tip de hoy");
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Este teléfono tiene datos de otra cuenta" })).toBeVisible();
+  expect(await seen(page, "tip")).toBe(false);
+  await page.goto("/herramientas");
+  await expect(page.getByRole("heading", { name: "Este teléfono tiene datos de otra cuenta" })).toBeVisible();
+  expect(await seen(page, "tip")).toBe(false);
+  await expect(page.getByRole("heading", { name: "Herramientas", level: 1 })).toHaveCount(0);
+
+  // The owner comes back; a background recheck that meets a different
+  // account takes her screen down instead of leaving it up for the bind.
+  account.current = "owner";
+  await page.evaluate(() => localStorage.removeItem("mibebe.auth.offline.v1"));
+  await page.goto("/herramientas");
+  await expect(page.getByRole("heading", { name: "Herramientas", level: 1 })).toBeVisible();
+  account.current = "other";
+  await page.clock.fastForward("05:01");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("heading", { name: "Este teléfono tiene datos de otra cuenta" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Herramientas", level: 1 })).toHaveCount(0);
+});

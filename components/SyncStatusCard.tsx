@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { isSyncRunning, subscribeSyncActivity, retrySyncNow } from "@/lib/sync/client";
+import { isSyncRunning, subscribeSyncActivity, retrySyncNow, type SyncStateWithRejected } from "@/lib/sync/client";
 import { syncStatusView } from "@/lib/sync/status";
 import { useLiveQuery } from "dexie-react-hooks";
 
@@ -39,7 +39,7 @@ function isOffline(): boolean { return navigator.onLine === false; }
 export function SyncStatusCard() {
   const offline = useSyncExternalStore(subscribeConnection, isOffline, () => false);
   const running = useSyncExternalStore(subscribeSyncActivity, isSyncRunning, () => false);
-  const state = useLiveQuery(() => db().syncState.get("default"), []);
+  const state = useLiveQuery(() => db().syncState.get("default") as Promise<SyncStateWithRejected | undefined>, []);
   const pending = useLiveQuery(async () => {
     // Cheap: `dirty` is indexed on every synced store (A3).
     const counts = await Promise.all(
@@ -72,7 +72,9 @@ export function SyncStatusCard() {
   // would just add noise to a local-only user's settings screen.
   if (!state.accountId) return null;
 
-  const view = syncStatusView({ running, offline, pending, lastError: state.lastError, lastSyncAt: state.lastSyncAt });
+  const view = syncStatusView({
+    running, offline, pending, lastError: state.lastError, lastSyncAt: state.lastSyncAt, rejected: state.rejected,
+  });
   return (
     <section className="rounded-card border border-line bg-white p-4 shadow-soft" aria-label="Estado de la copia en tu cuenta">
       <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
@@ -91,8 +93,13 @@ export function SyncStatusCard() {
         Tus fotos no viajan con esta sincronización. Si querés una copia de
         ellas, activá «Copia de tus fotos» en Ajustes.
       </p>
+      {view.rejected && (
+        <p className="mt-2 text-sm font-bold leading-relaxed text-terracotta" data-testid="sync-rejected">
+          {view.rejected}
+        </p>
+      )}
       {view.retry && <button type="button" className="mt-3 min-h-11 rounded-tile border border-line px-4 text-sm font-bold text-petrol" onClick={() => { void retrySyncNow(); }}>Volver a intentar</button>}
-      <p role="status" aria-live="polite" className="sr-only">{view.title}. {view.description}</p>
+      <p role="status" aria-live="polite" className="sr-only">{view.title}. {view.description}{view.rejected ? ` ${view.rejected}` : ""}</p>
     </section>
   );
 }

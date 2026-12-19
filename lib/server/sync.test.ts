@@ -569,7 +569,18 @@ describe("pushRecords", () => {
       now,
     );
     expect(result.results[0]?.outcome).toBe("rejected");
+    // 0.9: the phone learns WHY, so it can tell her to check the clock.
+    expect(result.results[0]?.reasonKind).toBe("clock");
     expect(be.rows.size).toBe(0);
+  });
+
+  it("does not give an accepted record a reason kind (0.9)", async () => {
+    const be = backend();
+    const now = 1_000_000;
+    const result = await pushRecords(be, USER, [
+      { store: "weightEntries", recordId: "w1", updatedAt: now + MAX_CLOCK_SKEW_MS, payload: { kg: 60 } },
+    ], now);
+    expect(result.results[0]).toEqual({ store: "weightEntries", recordId: "w1", outcome: "accepted" });
   });
 
   it("keeps the newest version when one batch carries a record twice", async () => {

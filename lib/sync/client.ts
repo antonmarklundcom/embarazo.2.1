@@ -21,9 +21,12 @@ import {
 import { discardSupersededConflicts, laterDeletion, pruneRecoveryData } from "./pruning";
 import {
   MAX_PUSH_RECORDS,
+  payloadTooLarge,
   pullSince,
+  rejectionKind,
   type PullResponse,
   type PushResponse,
+  type RejectReasonKind,
   type SyncRecordInput,
 } from "./protocol";
 import { ACCOUNT_MISMATCH_MESSAGE, decideAccountLink } from "./link";
@@ -41,6 +44,13 @@ const DEBOUNCE_MS = 3_000;
 
 export type SyncOutcome =
   | "ok"
+  /**
+   * 0.9 (A15): push and pull finished, but the server would not take some
+   * records (or this phone did not send them: too large). They stay dirty and
+   * on this phone; `SyncSummary.rejected` and `syncState.rejected` say how many
+   * and why. The account copy is not complete.
+   */
+  | "partial"
   | "unavailable"
   | "offline"
   | "busy"
@@ -48,11 +58,25 @@ export type SyncOutcome =
   /** A6: this phone's data belongs to a different account. Nothing was sent. */
   | "account-mismatch";
 
+/** Records the account copy is missing after a finished sync (0.9). */
+export interface RejectedRecords {
+  count: number;
+  byKind: Partial<Record<RejectReasonKind, number>>;
+}
+
+/**
+ * `syncState` plus the 0.9 count. Not an indexed field, so no Dexie schema
+ * version is needed; a row written before 0.9 simply has none.
+ */
+export type SyncStateWithRejected = SyncStateRow & { rejected?: RejectedRecords };
+
 export interface SyncSummary {
   outcome: SyncOutcome;
   pushed: number;
   pulled: number;
   conflicts: number;
+  /** Present when `outcome` is `partial`. */
+  rejected?: RejectedRecords;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,14 +135,14 @@ async function readSyncState(): Promise<SyncStateRow | undefined> {
 }
 
 async function writeSyncState(
-  patch: Partial<Omit<SyncStateRow, "key">>,
+  patch: Partial<Omit<SyncStateWithRejected, "key">>,
   expectedAccountId: string | undefined,
 ): Promise<void> {
   const instance = db();
   await instance.transaction("rw", instance.syncState, async () => {
-    const current = await instance.syncState.get("default");
+    const current = await instance.syncState.get("default") as SyncStateWithRejected | undefined;
     if (current?.accountId !== expectedAccountId) throw new LocalAccountChanged();
-    await instance.syncState.put({
+    const next: SyncStateWithRejected = {
       ...current,
       key: "default",
       lastPulledAt: patch.lastPulledAt ?? current?.lastPulledAt ?? 0,
@@ -127,7 +151,13 @@ async function writeSyncState(
       linkedAt: patch.linkedAt ?? current?.linkedAt,
       epoch: patch.epoch ?? current?.epoch,
       lastError: patch.lastError,
-    });
+    };
+    // 0.9: only a finished sync knows the count; every other write keeps it.
+    if ("rejected" in patch) {
+      if (patch.rejected) next.rejected = patch.rejected;
+      else delete next.rejected;
+    }
+    await instance.syncState.put(next);
   });
 }
 
@@ -217,19 +247,37 @@ function pendingConversion(row: LocalRow) {
   if (row.updatedAt === Math.max(stamp.at, stamp.previousUpdatedAt + 1)) return stamp;
 }
 
-async function push(accountId: string, signal: AbortSignal, staleNotes: StaleNote[], dirty: DirtyRecord[]): Promise<number> {
-  if (dirty.length === 0) return 0;
+/** A record the account copy does not have after this pass (0.9). */
+type Rejection = { kind: RejectReasonKind };
+
+async function push(
+  accountId: string,
+  signal: AbortSignal,
+  staleNotes: StaleNote[],
+  dirty: DirtyRecord[],
+  rejections: Rejection[],
+): Promise<number> {
+  // 0.9: a payload over the byte limit would be refused by the server on every
+  // sync, so it is not sent. It stays on this phone, dirty, untouched; an edit
+  // that brings it under the limit sends it as usual.
+  const sendable: { store: SyncedStore; row: LocalRow; envelope: SyncRecordInput }[] = [];
+  for (const { store, row } of dirty) {
+    const envelope = toEnvelope(store, row);
+    if (payloadTooLarge(envelope.payload)) rejections.push({ kind: "too_large" });
+    else sendable.push({ store, row, envelope });
+  }
+  if (sendable.length === 0) return 0;
 
   let pushed = 0;
-  for (let i = 0; i < dirty.length; i += MAX_PUSH_RECORDS) {
-    const batch = dirty.slice(i, i + MAX_PUSH_RECORDS);
+  for (let i = 0; i < sendable.length; i += MAX_PUSH_RECORDS) {
+    const batch = sendable.slice(i, i + MAX_PUSH_RECORDS);
     signal.throwIfAborted();
     const res = await fetch(SYNC_URL, {
       method: "POST",
       headers: accountHeaders(accountId),
       signal,
       body: JSON.stringify({
-        records: batch.map(({ store, row }) => toEnvelope(store, row)),
+        records: batch.map(({ envelope }) => envelope),
       }),
     });
     if (!res.ok) throw httpError(res.status);
@@ -244,7 +292,11 @@ async function push(accountId: string, signal: AbortSignal, staleNotes: StaleNot
 
     for (const result of body.results) {
       signal.throwIfAborted();
-      if (result.outcome === "rejected") continue;
+      if (result.outcome === "rejected") {
+        // A15: it stays dirty and on this phone; the outcome says so.
+        rejections.push({ kind: rejectionKind(result) });
+        continue;
+      }
       const updatedAt = sent.get(`${result.store} ${result.recordId}`);
       if (updatedAt === undefined) continue;
       // A stale journal edit never reached the server. Keep it dirty until
@@ -570,12 +622,54 @@ export function accountHeaders(accountId: string): Record<string, string> {
 /** Explicit exports may join an active operation instead of treating busy as success. */
 export function syncNow(options: { waitForRunning?: boolean } = {}): Promise<SyncSummary> {
   if (inFlight) return options.waitForRunning ? inFlight : Promise.resolve({ outcome: "busy", pushed: 0, pulled: 0, conflicts: 0 });
-  const task = performSync().finally(() => { if (inFlight === task) inFlight = null; });
+  const task = syncUntilSettled().finally(() => { if (inFlight === task) inFlight = null; });
   inFlight = task;
   return task;
 }
 
-async function performSync(): Promise<SyncSummary> {
+/**
+ * 0.9 (A14): an edit made while a pass runs used to wait for a later trigger.
+ * Its debounced `scheduleSync` landed on `busy` (or on the session gate's
+ * running task) and nothing queued another pass. Every pass now checks, once it
+ * has finished, whether a dirty row appeared or changed while it ran; if so,
+ * exactly one more pass runs inside the same call, so a caller that waits
+ * (backup export) waits for it too. A row that was merely refused again (same
+ * `updatedAt`) is not a change, so rejected records cannot loop. Should she
+ * still be editing during that extra pass, the ordinary debounce takes over.
+ */
+async function syncUntilSettled(): Promise<SyncSummary> {
+  const first = await performSync();
+  if (!first.changedDuringRun) return first.summary;
+  const second = await performSync();
+  if (second.changedDuringRun) scheduleSync();
+  return {
+    ...second.summary,
+    pushed: first.summary.pushed + second.summary.pushed,
+    pulled: first.summary.pulled + second.summary.pulled,
+    conflicts: first.summary.conflicts + second.summary.conflicts,
+  };
+}
+
+function rowKey(store: string, uid: string): string {
+  return `${store} ${uid}`;
+}
+
+function summarizeRejections(rejections: Rejection[]): RejectedRecords | undefined {
+  if (rejections.length === 0) return undefined;
+  const byKind: RejectedRecords["byKind"] = {};
+  for (const { kind } of rejections) byKind[kind] = (byKind[kind] ?? 0) + 1;
+  return { count: rejections.length, byKind };
+}
+
+type Pass = { summary: SyncSummary; changedDuringRun: boolean };
+
+async function performSync(): Promise<Pass> {
+  const observed = { changedDuringRun: false };
+  const summary = await runPass(observed);
+  return { summary, changedDuringRun: observed.changedDuringRun };
+}
+
+async function runPass(observed: { changedDuringRun: boolean }): Promise<SyncSummary> {
   const idle: SyncSummary = {
     outcome: "ok",
     pushed: 0,
@@ -618,15 +712,20 @@ async function performSync(): Promise<SyncSummary> {
     let pushed = 0;
     let pushError: unknown = null;
     const staleNotes: StaleNote[] = [];
+    const rejections: Rejection[] = [];
     const conversions = new Map<string, number>();
+    // What was dirty when this pass started, by `updatedAt` (A14, see below).
+    const seen = new Map<string, number>();
     try {
-      const ordinary = (await collectDirty(accountId)).filter(({ store, row }) => {
+      const dirty = await collectDirty(accountId);
+      for (const { store, row } of dirty) seen.set(rowKey(store, row.uid), row.updatedAt);
+      const ordinary = dirty.filter(({ store, row }) => {
         const conversion = store === "journalEntries" && pendingConversion(row);
         if (!conversion) return true;
         conversions.set(row.uid, conversion.at);
         return false;
       });
-      pushed = await push(accountId, operation.signal, staleNotes, ordinary);
+      pushed = await push(accountId, operation.signal, staleNotes, ordinary, rejections);
     } catch (err) {
       if (err instanceof LocalAccountChanged || operation.signal.aborted || (err instanceof SyncHttpError && (err.status === 401 || err.status === 404 || err.status === 409))) {
         throw err;
@@ -644,7 +743,7 @@ async function performSync(): Promise<SyncSummary> {
         const conversion = store === "journalEntries" && pendingConversion(row);
         return conversion && conversions.get(row.uid) === conversion.at;
       });
-      pushed += await push(accountId, operation.signal, [], surviving);
+      pushed += await push(accountId, operation.signal, [], surviving, rejections);
     }
     // A failed ordinary batch must not starve conversions after a successful pull.
     if (pushError) throw pushError;
@@ -652,7 +751,18 @@ async function performSync(): Promise<SyncSummary> {
     if (decision === "adopt") {
       await writeSyncState({ accountId, linkedAt: Date.now() }, accountId);
     }
-    return { outcome: "ok", pushed, pulled, conflicts };
+    // A15: a refused record is no longer a silent "ok". The count replaces the
+    // previous one, because this pass offered every dirty row again.
+    const rejected = summarizeRejections(rejections);
+    await writeSyncState({ rejected }, accountId);
+    // A14: a row that is dirty now but was not, or carried another
+    // `updatedAt`, when this pass collected was written while it ran.
+    observed.changedDuringRun = (await collectDirty(accountId)).some(
+      ({ store, row }) => seen.get(rowKey(store, row.uid)) !== row.updatedAt,
+    );
+    return rejected
+      ? { outcome: "partial", pushed, pulled, conflicts, rejected }
+      : { outcome: "ok", pushed, pulled, conflicts };
   } catch (err) {
     if (operation.signal.aborted) return { ...idle, outcome: "unavailable" };
     if (err instanceof LocalAccountChanged) return { ...idle, outcome: "account-mismatch" };

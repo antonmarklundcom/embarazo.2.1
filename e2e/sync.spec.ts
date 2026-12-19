@@ -31,9 +31,16 @@ function fakeServer() {
     // A6: which account this session belongs to. Reassigning it stands in for
     // signing out and back in as somebody else.
     accountId: "user-a",
+    // 0.9: a test can make the server refuse a record, with a reason kind.
+    refuse: (() => undefined) as (record: StoredRecord) => string | undefined,
     push(records: StoredRecord[]) {
       const results = [];
       for (const record of records) {
+        const kind = this.refuse(record);
+        if (kind) {
+          results.push({ store: record.store, recordId: record.recordId, outcome: "rejected", reason: "rechazado", reasonKind: kind });
+          continue;
+        }
         const key = `${record.store}|${record.recordId}`;
         const existing = rows.get(key);
         if (!existing || record.updatedAt > existing.updatedAt) {
@@ -92,17 +99,23 @@ async function serve(
 
 /**
  * Force an immediate sync instead of waiting out the three-second debounce.
- * Retries once: coming back online can let a navigation that was queued while
- * offline finish, which tears down the execution context mid-evaluate.
+ *
+ * `online` does more than wake the sync engine: the service-worker
+ * registration that @serwist/next injects (its default `reloadOnOnline`) calls
+ * `location.reload()` on every `online` event. The reload starts inside this
+ * evaluate, so the evaluate can lose its execution context, and any evaluate
+ * the test sends next can land in the middle of the reload. That is what made
+ * this helper (and the forced-resync test after it) fail now and then with
+ * "Execution context was destroyed". So: expect the reload, and wait for it;
+ * the reloaded page's own sync start does the work.
  */
 async function reconnect(page: Page) {
-  await page.waitForLoadState("domcontentloaded");
-  try {
-    await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  } catch {
-    await page.waitForLoadState("domcontentloaded");
-    await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  }
+  await page.waitForLoadState("load");
+  const reloaded = page.waitForEvent("load", { timeout: 5_000 }).catch(() => undefined);
+  await page.evaluate(() => window.dispatchEvent(new Event("online"))).catch((error: unknown) => {
+    if (!String(error).includes("Execution context was destroyed")) throw error;
+  });
+  await reloaded;
 }
 
 test("an offline edit reaches a second device on reconnect", async ({
@@ -168,6 +181,9 @@ test("a deletion propagates instead of coming back", async ({ browser }) => {
   await a.goto("/herramientas/peso");
   await a.locator("#kg").fill("62");
   await a.getByRole("button", { name: /Guardar/ }).click();
+  // Saved first: `reconnect` reloads the page (see there), and a reload that
+  // lands before the write commits loses the click.
+  await expect(a.getByText("62 kg").first()).toBeVisible();
   await reconnect(a);
   await expect
     .poll(() => [...server.rows.values()].filter((r) => r.store === "weightEntries").length)
@@ -176,6 +192,7 @@ test("a deletion propagates instead of coming back", async ({ browser }) => {
   // Delete it, sync, and confirm the tombstone — not the row — is what the
   // server holds. A hard delete would be undone by the very next pull.
   await a.getByRole("button", { name: /Borrar|Eliminar/ }).first().click();
+  await expect(a.getByText("62 kg")).toHaveCount(0);
   await reconnect(a);
   await expect
     .poll(
@@ -303,6 +320,7 @@ test("data is not uploaded into a different account", async ({ browser }) => {
   await a.goto("/herramientas/peso");
   await a.locator("#kg").fill("59");
   await a.getByRole("button", { name: /Guardar/ }).click();
+  await expect(a.getByText("59 kg").first()).toBeVisible();
   await reconnect(a);
   await expect.poll(() => server.rows.size).toBeGreaterThan(0);
 
@@ -417,6 +435,62 @@ test("a forced resync brings an emptied device's records back", async ({
   await expect(
     page.getByText("61,5 kg").or(page.getByText("61.5 kg")),
   ).toBeVisible();
+
+  await context.close();
+});
+
+/** The 0.9 count the engine keeps in `syncState`, read straight from IndexedDB. */
+async function rejectedState(page: Page): Promise<unknown> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("mibebe");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const row = await new Promise<{ rejected?: unknown } | undefined>((resolve, reject) => {
+      const request = db.transaction("syncState").objectStore("syncState").get("default");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return row?.rejected ?? null;
+  });
+}
+
+// 0.9 (A15): a record the server refuses used to be reported as a finished
+// sync. Now the engine keeps how many and why, while every other record syncs
+// as usual. The account card that shows the line renders only for a server
+// session, which this preview build has none of, so the line itself is pinned
+// in lib/sync/status.test.ts and this test pins the state it reads.
+test("a record the server refuses is counted, kept, and sent on a later retry", async ({ browser }) => {
+  const server = fakeServer();
+  server.refuse = (record) =>
+    record.store === "weightEntries" && (record.payload as { kg?: number } | null)?.kg === 77
+      ? "clock" : undefined;
+  const context = await browser.newContext();
+  await serve(context, server);
+  const page = await context.newPage();
+  await completeOnboarding(page);
+
+  await page.goto("/herramientas/peso");
+  await page.locator("#kg").fill("77");
+  await page.getByRole("button", { name: /Guardar/ }).click();
+  await expect(page.getByText("77 kg").first()).toBeVisible();
+
+  await reconnect(page);
+  // Everything else made it: profile and pregnancy are on the server.
+  await expect.poll(() => [...server.rows.values()].filter((r) => r.store === "profile").length).toBe(1);
+  await expect.poll(() => rejectedState(page)).toEqual({ count: 1, byKind: { clock: 1 } });
+  // The weight is still on this phone, not deleted or hidden.
+  expect([...server.rows.values()].some((r) => r.store === "weightEntries")).toBe(false);
+  await page.reload();
+  await expect(page.getByText("77 kg").first()).toBeVisible();
+
+  // Opposite failure: once the server takes it, the count goes away.
+  server.refuse = () => undefined;
+  await reconnect(page);
+  await expect.poll(() => [...server.rows.values()].filter((r) => r.store === "weightEntries").length).toBe(1);
+  await expect.poll(() => rejectedState(page)).toBeNull();
 
   await context.close();
 });

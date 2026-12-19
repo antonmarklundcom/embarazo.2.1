@@ -28,7 +28,12 @@ test("search finds guides, weeks and questions, forgiving accents and plurals", 
 
   await box(page).fill("nauseas");
   await expect(results(page).first()).toBeVisible();
-  await expect(page.getByRole("search").getByRole("status")).toHaveText(/^\d+ resultados?$/);
+  await expect(page.getByRole("search").getByRole("status")).toHaveText(/^\d+ resultados?(\. Te mostramos los 20 primeros\.)?$/);
+
+  // A broad word: every match is counted, the first 20 are listed.
+  await box(page).fill("semana");
+  await expect(page.getByRole("search").getByRole("status")).toHaveText(/^\d+ resultados\. Te mostramos los 20 primeros\.$/);
+  await expect(results(page)).toHaveCount(20);
   await expect(results(page).filter({ hasText: /Semana \d+/ }).first()).toBeVisible();
 
   await box(page).fill("VACUNA");

@@ -8,6 +8,9 @@ import { obstetraNote } from "@/lib/seed/obstetraNotes";
 import { perspectivesFor } from "@/lib/seed/perspectives";
 import { REVIEW_REGISTRY } from "@/lib/seed/approvals";
 import { WEEKS } from "@/lib/weeks";
+import rawFood from "@/lib/seed/food.json";
+import rawInsights from "@/lib/seed/insights.json";
+import rawNotes from "@/lib/seed/obstetraNotes.json";
 import { buildSearchIndex, plainText, serializeSearchIndex, type SearchIndexFile } from "./buildIndex";
 import { prepare, search } from "./query";
 
@@ -45,6 +48,23 @@ describe("only content she can already see is findable", () => {
     expect(REVIEW_REGISTRY.approvals.some((a) => a.contentId === "obstetra:11")).toBe(false);
     expect(committed.toLowerCase()).not.toContain("translucencia");
     expect(search(prepare(JSON.parse(committed) as SearchIndexFile), "translucencia")).toEqual([]);
+  });
+  it("holds no text of the other review-gated sources: food lookup, insights, obstetra notes", () => {
+    const sentences = (text: string) => text.split(/(?<=[.!?])\s+/).filter((s) => s.length > 40);
+    const gated = [
+      ...(rawFood as { reason: string; detail?: string }[]).flatMap((f) => [f.reason, f.detail ?? ""]),
+      ...(rawInsights as { line: string; hint: string }[]).map((i) => i.line),
+      ...(rawNotes as { note: string }[]).map((n) => n.note),
+    ].flatMap(sentences);
+    // A sentence that a visible page also says word for word (some week
+    // milestones repeat a note's first line) is findable for that reason.
+    const visible = [
+      ...WEEKS.flatMap((w) => [w.milestone, w.tip, perspectivesFor(w.week)?.vos ?? ""]),
+      ...ARTICLES.map((a) => plainText(a.html)),
+      ...PUBLISHED_FAQ.map((f) => f.answer),
+    ].join("\n");
+    expect(gated.length).toBeGreaterThan(50);
+    expect(gated.filter((sentence) => committed.includes(sentence) && !visible.includes(sentence))).toEqual([]);
   });
   it("drops placeholder questions and an unpublished week band, like their pages do", () => {
     const index = buildSearchIndex({

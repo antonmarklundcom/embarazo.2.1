@@ -1,6 +1,6 @@
 import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
-import { Serwist, CacheFirst, ExpirationPlugin, NetworkFirst, NetworkOnly, StaleWhileRevalidate } from "serwist";
+import { Serwist, CacheFirst, ExpirationPlugin, NetworkFirst, NetworkOnly } from "serwist";
 import { MIN_WEEK, MAX_WEEK, getCurrentWeek } from "@/lib/pregnancy";
 // K11: the *index*, not the articles — the service worker needs eight slugs
 // to precache, and importing the loader put every article body and zod into
@@ -196,9 +196,12 @@ const assetPictures = new CacheFirst({
   plugins: [new ExpirationPlugin({ maxEntries: 200, maxAgeSeconds: 30 * DAY_SECONDS, purgeOnQuotaError: true })],
 });
 
-const searchIndex = new StaleWhileRevalidate({
+// Network first, so after a deploy she searches the index that matches the
+// pages (a withdrawn guide is not findable); the kept copy only when offline.
+const searchIndex = new NetworkFirst({
   cacheName: "mibebe-busqueda",
-  plugins: [new ExpirationPlugin({ maxEntries: 2, purgeOnQuotaError: true })],
+  networkTimeoutSeconds: 3,
+  plugins: [new ExpirationPlugin({ maxEntries: 1, purgeOnQuotaError: true })],
 });
 
 const serwist = new Serwist({
@@ -309,8 +312,8 @@ const serwist = new Serwist({
       handler: weekPictures,
     },
     // Plan item 4.4: the offline search index. Not in the install precache;
-    // kept the first time she opens search, then served from the phone
-    // (refreshed in the background when online). It is one static file, the
+    // kept the first time she opens search, fetched fresh when online and
+    // served from the phone when not. It is one static file, the
     // same for everyone; her query never reaches the network.
     {
       matcher: ({ url, sameOrigin }) => sameOrigin && url.pathname === "/search-index.json",

@@ -12,6 +12,8 @@ import { MIN_QUERY_LENGTH, SEARCH_INDEX_URL, fold, prepare, search, type Prepare
 // or counted, and the results are plain links (no router prefetch), so typing
 // makes no request at all — e2e/offline-search.spec.ts checks it.
 
+const SHOWN_MAX = 20;
+
 let loading: Promise<PreparedEntry[]> | null = null;
 function loadIndex(): Promise<PreparedEntry[]> {
   loading ??= fetch(SEARCH_INDEX_URL)
@@ -57,19 +59,35 @@ export default function SearchPanel({ onClose }: { onClose: () => void }) {
   }, [attempt]);
 
   const enough = fold(query).replace(/ /g, "").length >= MIN_QUERY_LENGTH;
-  const hits = useMemo(() => (items && enough ? search(items, query) : []), [items, enough, query]);
+  // Every match is counted; the first SHOWN_MAX are listed.
+  const matches = useMemo(() => (items && enough ? search(items, query, Infinity) : []), [items, enough, query]);
+  const hits = useMemo(() => matches.slice(0, SHOWN_MAX), [matches]);
 
   useEffect(() => {
     let active = true;
-    void unavailableOffline(hits.map((hit) => hit.entry.u)).then((set) => { if (active) setMissing(set); });
-    return () => { active = false; };
+    const recheck = () => {
+      void unavailableOffline(hits.map((hit) => hit.entry.u)).then((set) => { if (active) setMissing(set); });
+    };
+    recheck();
+    // Losing or regaining signal with results on screen updates their labels.
+    window.addEventListener("online", recheck);
+    window.addEventListener("offline", recheck);
+    return () => {
+      active = false;
+      window.removeEventListener("online", recheck);
+      window.removeEventListener("offline", recheck);
+    };
   }, [hits]);
 
   let status = "";
   if (failed) status = SEARCH_COPY.failed;
   else if (!items) status = SEARCH_COPY.loading;
   else if (query.trim() && !enough) status = SEARCH_COPY.tooShort;
-  else if (enough) status = hits.length > 0 ? SEARCH_COPY.count(hits.length) : SEARCH_COPY.empty(query.trim());
+  else if (enough) {
+    status = matches.length === 0 ? SEARCH_COPY.empty(query.trim())
+      : matches.length > hits.length ? SEARCH_COPY.countShown(hits.length, matches.length)
+      : SEARCH_COPY.count(matches.length);
+  }
 
   return (
     <div
@@ -93,7 +111,9 @@ export default function SearchPanel({ onClose }: { onClose: () => void }) {
         className="mt-2 min-h-[48px] w-full rounded-tile border border-line bg-cream px-3 text-[16px] text-ink placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-petrol"
       />
       <p className="mt-2 text-xs text-muted">{SEARCH_COPY.privacy}</p>
-      <p id={statusId} role="status" aria-live="polite" className="mt-3 text-sm text-ink empty:hidden">{status}</p>
+      {/* Always in the page, even empty, so a screen reader announces the
+          first count instead of meeting a region that appeared with text. */}
+      <p id={statusId} role="status" aria-live="polite" className="mt-3 min-h-5 text-sm text-ink">{status}</p>
       {failed && (
         <button type="button" onClick={() => setAttempt((n) => n + 1)} className="mt-2 min-h-11 text-sm font-bold text-petrol underline">
           {SEARCH_COPY.retry}

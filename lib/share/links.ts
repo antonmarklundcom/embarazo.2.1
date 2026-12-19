@@ -48,6 +48,15 @@ export function shareLink(
   return `${origin}${path}${joiner}src=${source}`;
 }
 
+/**
+ * Plan item 4.7 — the plain link to a week: the public `/semana/N` page and
+ * nothing else. It is not an invitation: it carries no code, no id and nothing
+ * of hers, so it opens the week for anyone and grants no family access.
+ */
+export function plainWeekLink(appUrl: string | undefined, week: number): string | null {
+  return weekShareLink(appUrl, week, "semana");
+}
+
 /** The public week page, for a share of that week's text. */
 export function weekShareLink(
   appUrl: string | undefined,

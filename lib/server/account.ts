@@ -477,7 +477,8 @@ export function drizzleAccountExecutor(
 
     async deletePhotoBackupConsent(userId) {
       try {
-        return affected(await database.delete(photoBackupConsent).where(eq(photoBackupConsent.userId, userId)));
+        // connection(): gated by PR 191's maintenance deadline like the rest.
+        return affected(await connection().delete(photoBackupConsent).where(eq(photoBackupConsent.userId, userId)));
       } catch (error) {
         // Code deployed before migration 0018: no table, so no row of hers.
         // Account deletion must never fail on that.

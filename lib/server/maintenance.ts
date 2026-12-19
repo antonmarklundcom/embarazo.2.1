@@ -76,7 +76,9 @@ export async function runMaintenance(
       } catch (error) {
         failure = error;
       }
-      await expireDeletionMarkers(database, now);
+      // No new SQL after the cutoff (PR 191): a timed-out call that settles
+      // late must not start the marker DELETE.
+      if (performance.now() < deadline) await expireDeletionMarkers(database, now);
       if (failure) throw failure;
       return count;
     },

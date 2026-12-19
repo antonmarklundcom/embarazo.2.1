@@ -144,6 +144,20 @@ describe("independent, redacted maintenance results", () => {
     });
   }
 
+  it("0.6 merge: a retired-generation call that settles after the cutoff starts no marker DELETE", async () => {
+    let settle!: () => void;
+    storage.retired.mockImplementationOnce(() => new Promise<number>((resolve) => { settle = () => resolve(0); }));
+    storage.markers.mockClear();
+    const database = fixture(0).database;
+    // The step rotation puts retiredGenerations first at this tick.
+    const at = 3 * 15 * 60_000;
+    const result = await runMaintenance(database, at, performance.now() + 250);
+    expect(result.retiredGenerations).toEqual({ ok: false, step: "retiredGenerations" });
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(storage.markers).not.toHaveBeenCalled();
+  });
+
   it("returns within the budget even on a stuck query", async () => {
     storage.accounts.mockImplementationOnce(() => new Promise<number>(() => {}));
     const database = fixture(0).database;

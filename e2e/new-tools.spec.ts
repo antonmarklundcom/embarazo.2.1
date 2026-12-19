@@ -32,6 +32,9 @@ test("a Guaraní name can be found by its meaning and kept", async ({ page }) =>
   await expect(page.getByText("Yasy")).toBeVisible();
 
   await page.getByRole("button", { name: "Guardar Yasy" }).click();
+  // The button changes once the favourite is stored. Reloading straight after
+  // the click raced the write and failed about once in thirty runs under load.
+  await expect(page.getByRole("button", { name: "Quitar Yasy de favoritos" })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("button", { name: "Quitar Yasy de favoritos" })).toBeVisible();
 });

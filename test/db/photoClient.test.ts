@@ -362,6 +362,23 @@ describe("0.6 — off means off, on this phone and from another", () => {
     expect(state.fixture.signed.at(-1)).toMatch(/\.g1$/);
   });
 
+  it("a switch-off superseded by a newer switch-on elsewhere says so instead of claiming off", async () => {
+    await backupOn(); // this phone agreed to generation 0
+    // Meanwhile another phone switched off (generation 1) and on again.
+    await photosPOST(new NextRequest("http://app.test/api/v1/photos", {
+      method: "POST", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" },
+      body: JSON.stringify({ action: "delete-all", generation: 0 }),
+    }));
+    await setPhotoBackupOnServer();
+
+    expect(await setPhotoBackup(false)).toBe("superseded");
+    expect(localStorage.getItem("mibebe.photos.offSuperseded")).toBe(ME);
+    // Switching on here then off again ends the current generation for everyone.
+    expect(await setPhotoBackup(true)).toBe("done");
+    expect(await setPhotoBackup(false)).toBe("done");
+    expect(backend.consent.get(ME)).toMatchObject({ enabled: false, generation: 2 });
+  });
+
   it("switching on needs a connection: offline nothing is stored as agreed", async () => {
     await db().profile.add({ photoBackup: false, createdAt: 1 } as never);
     await db().syncState.put({ key: "default", lastPulledAt: 0, accountId: ME });

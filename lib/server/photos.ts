@@ -141,13 +141,14 @@ export async function listPhotos(
 export async function allObjectKeys(
   backend: PhotosBackend,
   userId: string,
-): Promise<{ store: string; recordId: string; objectKey: string }[]> {
+): Promise<{ store: string; recordId: string; objectKey: string; deletedAt: number | null }[]> {
   const rows = await backend.allKeys(userId);
 
   return rows.map((row) => ({
     store: row.store,
     recordId: row.recordId,
     objectKey: row.objectKey,
+    deletedAt: row.deletedAt ?? null,
   }));
 }
 
@@ -293,7 +294,10 @@ export async function deletePhoto(
     keys.add(row.objectKey);
   } else if (intents.length > 0) {
     await backend.insertMarker({
-      userId, store, recordId, objectKey: intents[0] ?? markerKey,
+      // Always the current generation's key (review finding: an intent of an
+      // older generation could be returned first and make the marker look
+      // like a retired copy).
+      userId, store, recordId, objectKey: markerKey,
       contentType: DELETION_MARKER_CONTENT_TYPE, deletedAt: now,
     });
   }

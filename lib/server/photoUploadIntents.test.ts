@@ -50,7 +50,7 @@ function fixture() {
     return photos.flatMap((row) => {
       const account = consent.find((value) => value.userId === row.userId);
       const generation = Number(account?.generation ?? 0);
-      return account && generation > 0 && ["photoEntries", "carnePhotos"].includes(String(row.store))
+      return account && generation > 0 && ["photoEntries", "carnePhotos"].includes(String(row.store)) && row.deletedAt == null
         && !String(row.objectKey).endsWith(`.g${generation}`) && Number(row.serverUpdatedAt) < olderThan
         ? [{ ...row, generation } as Row] : [];
     });
@@ -247,6 +247,14 @@ describe("0.6 — finishing a switch-off whose storage deletion failed", () => {
     expect(await retryRetiredGenerations(database, NOW + RETIRED_GENERATION_GRACE_MS + 1)).toBe(0);
     expect(photos).toHaveLength(2);
     expect(storage.deleted).toEqual([KEY]);
+  });
+
+  it("never removes a tombstone or marker, whatever generation its key names", async () => {
+    const { database, photos, consent } = fixture();
+    consent.push({ userId: "owner", enabled: true, generation: 1 });
+    photos.push({ ...live(KEY), deletedAt: NOW });
+    expect(await retryRetiredGenerations(database, NOW + RETIRED_GENERATION_GRACE_MS + 1)).toBe(0);
+    expect(photos).toHaveLength(1);
   });
 
   it("does nothing for an account that never switched off", async () => {

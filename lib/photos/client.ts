@@ -15,6 +15,8 @@ import {
   writePhotoUploadAgreement,
   readPhotoAgreementEndedElsewhere,
   writePhotoAgreementEndedElsewhere,
+  readPhotoOffSuperseded,
+  writePhotoOffSuperseded,
 } from "@/lib/sync/photoDeletions";
 import {
   isAllowedContentType,
@@ -126,6 +128,11 @@ export function hasPhotoUploadAgreement(): boolean {
   return readPhotoUploadAgreement() !== null;
 }
 
+/** Ajustes: was this phone's switch-off superseded by a newer switch-on elsewhere? */
+export function photoOffSupersededFor(accountId: string | undefined): boolean {
+  return Boolean(accountId) && readPhotoOffSuperseded() === accountId;
+}
+
 /** Ajustes: was this phone's uploading ended by a switch-off on another phone? */
 export function photoUploadEndedElsewhere(accountId: string | undefined): boolean {
   return Boolean(accountId) && readPhotoAgreementEndedElsewhere() === accountId;
@@ -190,6 +197,8 @@ export type PhotoBackupChange =
   | "pending"
   /** This phone's photos belong to another account: nothing was sent. */
   | "account-mismatch"
+  /** 0.6: off here, but another phone switched the account on again after the setting this phone ended. */
+  | "superseded"
   /** 0.6: switching ON needs the server's answer (the generation); no connection now. */
   | "needs-connection"
   /** The preference itself could not be stored. */
@@ -237,7 +246,8 @@ export async function setPhotoBackup(enabled: boolean): Promise<PhotoBackupChang
     // Signed in as B while holding A's data: retain A's obligation, send nothing.
     if (link.status === "mismatch") return "account-mismatch";
     if (link.status !== "linked") return "pending";
-    return (await flushDeleteAll(link.accountId, operation.signal)) ? "done" : "pending";
+    if (!(await flushDeleteAll(link.accountId, operation.signal))) return "pending";
+    return readPhotoOffSuperseded() === link.accountId ? "superseded" : "done";
   } catch {
     return "failed";
   } finally {
@@ -275,6 +285,7 @@ async function switchOnHere(signal: AbortSignal): Promise<PhotoBackupChange> {
   if (!backup?.enabled) return "failed";
   writePhotoUploadAgreement({ accountId: link.accountId, generation: backup.generation });
   writePhotoAgreementEndedElsewhere(null);
+  writePhotoOffSuperseded(null);
   return (await writePreference(true)) ? "done" : "failed";
 }
 
@@ -315,6 +326,15 @@ async function flushDeleteAll(accountId: string, signal: AbortSignal): Promise<b
       body: JSON.stringify(generation === undefined ? { action: "delete-all" } : { action: "delete-all", generation }),
     });
     if (!res.ok) return false;
+    // Review finding (0.6): a switch-off of an older generation changes
+    // nothing when another phone switched backup on again since. The server
+    // cannot tell that apart from a delayed retry, so the phone says it.
+    try {
+      const backup = serverBackupState(((await res.clone().json()) as { backup?: unknown }).backup);
+      writePhotoOffSuperseded(backup?.enabled ? accountId : null);
+    } catch {
+      // An answer without a body (an older server) proves nothing either way.
+    }
   } catch {
     return false;
   }

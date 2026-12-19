@@ -67,7 +67,7 @@ export function memoryPhotosBackend(): MemoryPhotosBackend {
     async allKeys(userId) {
       return [...rows.values()]
         .filter((row) => row.userId === userId)
-        .map(({ store, recordId, objectKey }) => ({ store, recordId, objectKey }));
+        .map(({ store, recordId, objectKey, deletedAt }) => ({ store, recordId, objectKey, deletedAt }));
     },
     async deleteAllRows(userId) {
       for (const [k, row] of rows) if (row.userId === userId) rows.delete(k);

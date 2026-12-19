@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, eq, gt, inArray, like, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, like, lt, sql } from "drizzle-orm";
 import { generationOfKey, PHOTO_STORES, type PhotoStore } from "@/lib/photos/keys";
 import type { Database } from "./db";
 import { deleteObject, UPLOAD_URL_TTL_SECONDS } from "./photoStorage";
@@ -22,8 +22,14 @@ import { DELETION_MARKER_CONTENT_TYPE, isMissingTableError } from "./photos";
 const PREFIX = "upload:";
 export const UPLOAD_COMPLETION_GRACE_MS = 20 * 60 * 1000;
 export const UPLOAD_CLEANUP_RETRY_MS = 20 * 60 * 1000;
-/** 0.6: a confirm must follow its signed URL's expiry within this window. */
-export const CONFIRM_WINDOW_MS = 24 * 60 * 60 * 1000;
+/**
+ * 0.6: a confirm must follow its signed URL's expiry within this window. It
+ * is shorter than UPLOAD_COMPLETION_GRACE_MS on purpose: maintenance deletes
+ * an unconfirmed upload's object from expiry + grace on, so a confirm accepted
+ * later would index a photo whose bytes are already gone. A later confirm is
+ * refused ("upload-expired") and the phone signs and uploads again.
+ */
+export const CONFIRM_WINDOW_MS = 10 * 60 * 1000;
 /**
  * 0.6: a deletion that arrived before the first confirm leaves a payload-free
  * marker. Maintenance removes it after this long — longer than
@@ -143,6 +149,10 @@ export async function retryRetiredGenerations(database: Database, now: number, l
       .innerJoin(photoBackupConsent, eq(photoBackupConsent.userId, photoBlobs.userId))
       .where(and(
         inArray(photoBlobs.store, [...PHOTO_STORES]),
+        // Live copies only. A tombstone or deletion marker is final whatever
+        // generation its key names: removing it would let a late confirm of
+        // a photo she deleted create a live row again.
+        isNull(photoBlobs.deletedAt),
         gt(photoBackupConsent.generation, 0),
         // Keys never name a generation newer than the account's, so "not the
         // current generation's suffix" is "an older generation".

@@ -221,7 +221,8 @@ describe("the opt-out", () => {
 
     const keys = await allObjectKeys(backend, OWNER);
 
-    expect(keys).toEqual([{ store: STORE, recordId: "r1", objectKey: "mine.jpg" }]);
+    // 0.6: with deletedAt, so a switch-off keeps tombstones while deleting their objects.
+    expect(keys).toEqual([{ store: STORE, recordId: "r1", objectKey: "mine.jpg", deletedAt: null }]);
   });
 
   it("drops every row for the account, and none of another's", async () => {

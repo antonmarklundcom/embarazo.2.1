@@ -193,6 +193,61 @@ describe("A06 — a deletion before the first confirm defeats the late confirm",
   });
 });
 
+describe("review findings (0.6 self-review): deletions stay final across generations", () => {
+  it("a marker written in generation 1 survives an old delete-all retry, and the late confirm is still refused", async () => {
+    await post({ action: "enable" });
+    await post(upload("r1", 0)); // signed in generation 0, never confirmed
+    await post({ action: "delete-all", generation: 0 });
+    await post({ action: "enable" });
+    await post(upload("r1", 1));
+    await post({ action: "delete", store: "photoEntries", recordId: "r1" });
+    const marker = state.fixture.backend.rows.get(`${U}|photoEntries|r1`);
+    expect(marker).toMatchObject({ objectKey: key("r1", 1), deletedAt: expect.any(Number) });
+    // A delayed retry of the first switch-off arrives.
+    await post({ action: "delete-all", generation: 0 });
+    expect(state.fixture.backend.rows.get(`${U}|photoEntries|r1`)?.deletedAt).not.toBeNull();
+    state.fixture.bucket.set(key("r1", 1), Uint8Array.of(1));
+    expect((await post(confirm("r1", 1))).status).toBe(410);
+    expect(liveRow("r1")).toBeUndefined();
+  });
+
+  it("a tombstone survives a switch-off: the deleted record is never signed again", async () => {
+    await post({ action: "enable" });
+    await backUp("r1", 0);
+    await post({ action: "delete", store: "photoEntries", recordId: "r1" });
+    await post({ action: "delete-all", generation: 0 });
+    await post({ action: "enable" });
+    expect((await post(upload("r1", 1))).status).toBe(410);
+    expect(state.fixture.signed.filter((signed) => signed === key("r1", 1))).toEqual([]);
+  });
+
+  it("a confirm later than the cleanup grace allows is refused, so no live row points at deleted bytes", async () => {
+    await post({ action: "enable" });
+    const start = Date.now();
+    await post(upload("r1", 0));
+    const spy = vi.spyOn(Date, "now").mockReturnValue(start + 15 * 60_000 + 10 * 60_000 + 1);
+    try {
+      expect(await post(confirm("r1", 0))).toMatchObject({ status: 409, body: { reason: "upload-expired" } });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(liveRow("r1")).toBeUndefined();
+  });
+
+  it("re-pointing a retired live copy keeps a durable cleanup pointer for its old object", async () => {
+    // A photo from before upload intents existed: a live row, no intent.
+    state.fixture.backend.rows.set(`${U}|photoEntries|r1`, {
+      userId: U, store: "photoEntries", recordId: "r1", objectKey: KEY0, contentType: "image/jpeg",
+      bytes: 3, payload: null, updatedAt: 1, deletedAt: null, serverUpdatedAt: 1,
+    });
+    state.fixture.failDeletes.add(KEY0);
+    await post({ action: "delete-all", generation: 0 }); // storage fails: the row stays
+    await post({ action: "enable" });
+    expect((await backUp("r1", 1)).status).toBe(200);
+    expect(state.fixture.backend.rows.get(`${U}|upload:photoEntries|r1`)?.objectKey).toBe(KEY0);
+  });
+});
+
 describe("old installed clients (no generation in the request)", () => {
   it("are refused for signing and confirming with a status they do not read as deleted", async () => {
     await post({ action: "enable" });

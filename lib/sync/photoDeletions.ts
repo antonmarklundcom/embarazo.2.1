@@ -137,6 +137,26 @@ export function writePhotoAgreementEndedElsewhere(accountId: string | null): voi
   else localStorage.setItem(AGREEMENT_ENDED_KEY, accountId);
 }
 
+/**
+ * The account where this phone's switch-off was already superseded: it ended
+ * an older generation, but another phone had switched backup on again since,
+ * so the account is still on. Ajustes says so instead of claiming "off".
+ */
+const OFF_SUPERSEDED_KEY = "mibebe.photos.offSuperseded";
+
+export function readPhotoOffSuperseded(): string | null {
+  try {
+    return owner(localStorage.getItem(OFF_SUPERSEDED_KEY)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePhotoOffSuperseded(accountId: string | null): void {
+  if (!accountId) localStorage.removeItem(OFF_SUPERSEDED_KEY);
+  else localStorage.setItem(OFF_SUPERSEDED_KEY, accountId);
+}
+
 /** The generation a queued switch-off is for, per account (absent: unknown). */
 export function readPhotoDeleteAllGeneration(accountId: string): number | undefined {
   try {

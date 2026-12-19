@@ -62,7 +62,7 @@ export interface PhotosBackend {
   listSince(userId: string, since: number): Promise<StoredPhotoRow[]>;
   allKeys(
     userId: string,
-  ): Promise<{ store: string; recordId: string; objectKey: string }[]>;
+  ): Promise<{ store: string; recordId: string; objectKey: string; deletedAt?: number | null }[]>;
   deleteAllRows(userId: string): Promise<void>;
 
   // Wave 0 item 0.6 — the server-held consent and the upload intents.
@@ -217,6 +217,7 @@ export function drizzlePhotosBackend(database: Database): PhotosBackend {
           store: photoBlobs.store,
           recordId: photoBlobs.recordId,
           objectKey: photoBlobs.objectKey,
+          deletedAt: photoBlobs.deletedAt,
         })
         .from(photoBlobs)
         .where(eq(photoBlobs.userId, userId));

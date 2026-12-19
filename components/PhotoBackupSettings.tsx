@@ -6,6 +6,7 @@ import {
   hasPhotoUploadAgreement,
   pendingPhotoDeletions,
   photoUploadAgreementFor,
+  photoOffSupersededFor,
   photoUploadEndedElsewhere,
   setPhotoBackup,
   syncPhotos,
@@ -128,6 +129,8 @@ export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
         setMessage(
           "Todavía no pudimos confirmar que se borraron algunas copias del servidor. Lo seguimos intentando cada vez que abrís la app con internet.",
         );
+      } else if (available && !onHere && backup?.enabled && link?.status === "linked" && photoOffSupersededFor(link.accountId)) {
+        setMessage(PHOTO_BACKUP_COPY.offSuperseded);
       } else if (available && !onHere && (agreed !== null ||
         (link?.status === "linked" && photoUploadEndedElsewhere(link.accountId)))) {
         setMessage(PHOTO_BACKUP_COPY.stoppedElsewhere);
@@ -186,7 +189,9 @@ export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
     }
     setState("off");
     setMessage(
-      change === "done"
+      change === "superseded"
+        ? PHOTO_BACKUP_COPY.offSuperseded
+        : change === "done"
         ? "Apagado. Borramos las copias del servidor. Las fotos de este teléfono siguen acá."
         : change === "account-mismatch"
           ? "Lo apagamos en este teléfono. Sus fotos son de otra cuenta, así que no tocamos las copias de la cuenta con la que entraste."

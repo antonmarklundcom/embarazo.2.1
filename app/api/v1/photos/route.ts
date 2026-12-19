@@ -364,6 +364,10 @@ async function performPhotoAction(
         for (const row of rows) {
           if (outcome.get(row.objectKey)) {
             if (isUploadIntentStore(row.store)) continue; // Durable retry key; no photo payload.
+            // A tombstone or deletion marker is final: its object goes, the
+            // row stays, so a late confirm of a photo she deleted is still
+            // refused after a switch-off (record ids are never reused).
+            if (row.deletedAt !== null) continue;
             // Outside the lock: only while the row still points at the object
             // just deleted, never at a newer generation's copy of the record.
             await forgetPhotoRow(ctx.pool, ctx.userId, row.store, row.recordId, row.objectKey);
@@ -383,8 +387,7 @@ async function performPhotoAction(
 
   // Every key is built here, from the session's user id. A caller can name a
   // record; it cannot name a user.
-  const markerKey = objectKeyFor(ctx.userId, data.store, data.recordId);
-  if (!markerKey) {
+  if (!objectKeyFor(ctx.userId, data.store, data.recordId)) {
     return answer(NextResponse.json(
       { error: "pedido inválido" },
       { status: 400, headers: HEADERS },
@@ -398,6 +401,11 @@ async function performPhotoAction(
     // keeps the deletion queued until it hears 200) finishes the job. The row
     // survives so a second device learns the photo is gone rather than
     // re-uploading it forever; its payload does not.
+    // A marker carries the CURRENT generation's key (never an older one), so
+    // no retired-generation sweep can ever mistake it for an old copy. Without
+    // the consent table the generation is 0.
+    const generation = (await readPhotoConsent(ctx.photos, ctx.userId))?.generation ?? 0;
+    const markerKey = objectKeyFor(ctx.userId, data.store, data.recordId, generation)!;
     const keys = await deletePhoto(ctx.photos, ctx.userId, data.store, data.recordId, markerKey, now);
     return {
       response: NextResponse.json({ ok: true }, { headers: HEADERS }),
@@ -432,7 +440,8 @@ async function performPhotoAction(
     // F03: a record deleted on any device is never uploaded into again. Ids
     // are never reused for a new photo, so this is always a stale upload.
     const existing = await photoRow(ctx.photos, ctx.userId, data.store, data.recordId);
-    if (existing?.deletedAt != null && !isRetiredKey(existing.objectKey, consent)) return answer(gone());
+    // A tombstone is final whatever generation its key names (0.6).
+    if (existing?.deletedAt != null) return answer(gone());
     // `bytes` is signed as Content-Length, so the PUT must be exactly the size
     // the schema above just bounded — see `uploadUrl`.
     const mintedAt = Date.now();
@@ -448,13 +457,20 @@ async function performPhotoAction(
   // nothing; the object is left alone (it may be a valid copy) and the phone
   // signs again on its next run.
   const intent = await ctx.photos.findIntent(ctx.userId, uploadIntentStore(data.store, consent.generation), data.recordId);
-  if (!intent || intent.objectKey !== objectKey || intent.updatedAt + CONFIRM_WINDOW_MS < now) {
+  if (!intent || intent.objectKey !== objectKey || intent.updatedAt + CONFIRM_WINDOW_MS <= now) {
     return answer(NextResponse.json(
       { error: "subida vencida", reason: "upload-expired" },
       { status: 409, headers: HEADERS },
     ));
   }
   const before = await photoRow(ctx.photos, ctx.userId, data.store, data.recordId);
+  // A live copy of a switched-off generation is about to be re-pointed. Keep
+  // a durable cleanup pointer for its object first (a photo uploaded before
+  // upload intents existed has none), so a failed delete below is retried by
+  // maintenance instead of leaving bytes nothing points to.
+  if (before && before.deletedAt === null && before.objectKey !== objectKey && isRetiredKey(before.objectKey, consent)) {
+    await ctx.photos.rememberIntent(ctx.userId, data.store, data.recordId, before.objectKey, generationOfKey(before.objectKey), now);
+  }
   {
     await recordPhoto(
       ctx.photos,

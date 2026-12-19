@@ -23,6 +23,9 @@ export const PHOTO_BACKUP_COPY = {
   /** 0.6: it was switched off on another phone, so this phone stopped uploading. */
   stoppedElsewhere:
     "La copia se apagó desde otro teléfono, así que este ya no sube fotos. Las fotos de este teléfono siguen acá.",
+  /** 0.6: her switch-off here ended an older setting; another phone had switched it on again since. */
+  offSuperseded:
+    "La apagaste en este teléfono, pero desde otro teléfono la volvieron a activar después, así que en tu cuenta sigue activada. Para apagarla para todos, activala acá y volvé a apagarla.",
   /** 0.6: switching on needs the server's answer. */
   needsConnection: "Para activarla necesitás internet. Probá de nuevo cuando tengas conexión.",
 } as const;

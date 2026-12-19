@@ -90,7 +90,7 @@ export function ThemeSheet({
                 <span className="relative block h-16 w-full overflow-hidden rounded-tile">
                   <ThemeBackdrop theme={id} />
                 </span>
-                <span className="mt-1 block text-[11px] font-bold text-ink">
+                <span className="mt-1 block text-xs font-bold text-ink">
                   {theme.label}
                 </span>
               </button>

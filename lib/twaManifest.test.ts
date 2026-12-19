@@ -27,6 +27,11 @@ describe("the Play wrapper config", () => {
     expect(twa.startUrl).toBe(web.start_url);
   });
 
+  it("lets the phone turn to landscape (WCAG 1.3.4, plan 2.8)", () => {
+    expect(web.orientation).toBe("any");
+    expect(twa.orientation).toBe("any");
+  });
+
   it("points at the production app origin and its icons", () => {
     expect(twa.host).toBe("app.embarazo.com.py");
     expect(twa.fullScopeUrl).toBe(`https://${twa.host}/`);

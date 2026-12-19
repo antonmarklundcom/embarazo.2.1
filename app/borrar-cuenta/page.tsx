@@ -73,7 +73,7 @@ export default function BorrarCuentaPage() {
 
   return (
     <main className="mx-auto min-h-dvh max-w-2xl bg-cream px-5 py-10 text-ink">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         {APP_NAME}
       </p>
       <h1 className="mt-2 text-3xl font-black tracking-tight">

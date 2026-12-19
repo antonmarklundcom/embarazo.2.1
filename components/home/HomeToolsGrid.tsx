@@ -16,7 +16,7 @@ export function HomeToolsGrid({ baby = false }: { baby?: boolean }) {
     <section aria-labelledby="herramientas" className="space-y-2.5 pt-1">
       <h2
         id="herramientas"
-        className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+        className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
       >
         Herramientas
       </h2>

@@ -173,7 +173,7 @@ function PriceCard({
         })}
       </dl>
 
-      <p className="mt-3 text-[11px] leading-relaxed text-muted">
+      <p className="mt-3 text-xs leading-relaxed text-muted">
         Fuente: {entry.source} · Precios de {sourceMonthLabel(entry.sourceDate)}.
       </p>
     </article>

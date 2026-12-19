@@ -99,7 +99,7 @@ export default async function GuiaDetailPage({
           href={related.href}
           className="block rounded-card border border-line bg-pastel-arena p-4 transition active:scale-[0.99]"
         >
-          <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             Te puede servir
           </p>
           <p className="mt-1 text-base font-extrabold text-ink">{related.label}</p>
@@ -108,7 +108,7 @@ export default async function GuiaDetailPage({
       )}
 
       <div className="mt-6 rounded-card border border-sage/30 bg-sage/5 p-4">
-        <p className="text-[11px] leading-relaxed text-muted">
+        <p className="text-xs leading-relaxed text-muted">
           Esta guía es solo informativa y no reemplaza la atención de un
           profesional de la salud. No realiza diagnósticos. Ante cualquier duda o
           síntoma, contactá a tu médico/a, hospital o sanatorio.

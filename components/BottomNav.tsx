@@ -61,7 +61,7 @@ export function BottomNav({ showNearby }: { showNearby: boolean }) {
             <li key={tab.href} className="min-w-0 flex-1">
               <Link
                 href={tab.href}
-                className={`group flex min-h-[68px] flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2.5 text-[11px] transition hover:bg-cream ${
+                className={`group flex min-h-[68px] flex-col items-center justify-center gap-1 rounded-2xl px-1 py-2.5 text-xs transition hover:bg-cream ${
                   active ? "font-extrabold text-petrol" : "font-bold text-muted"
                 }`}
                 aria-current={active ? "page" : undefined}

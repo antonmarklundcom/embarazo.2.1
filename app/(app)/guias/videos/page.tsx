@@ -108,7 +108,7 @@ export default function VideosPage() {
         </div>
       )}
 
-      <p className="text-[11px] leading-relaxed text-muted">
+      <p className="text-xs leading-relaxed text-muted">
         Los videos se reproducen desde YouTube en modo de privacidad mejorada.
         Son contenido informativo y no reemplazan la atención de un profesional.
       </p>

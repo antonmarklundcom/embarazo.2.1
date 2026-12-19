@@ -48,7 +48,7 @@ export function TrimesterToDos({ current }: { current?: Trimester }) {
         ))}
       </div>
 
-      <h3 className="mt-4 text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <h3 className="mt-4 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         {TRIMESTER_LABELS[trimester]}
       </h3>
       <ul className="mt-2 space-y-2">
@@ -58,7 +58,7 @@ export function TrimesterToDos({ current }: { current?: Trimester }) {
               href={item.href}
               className="block rounded-tile border border-line bg-cream px-3 py-2.5 transition active:bg-black/5"
             >
-              <span className="block text-[11px] font-extrabold uppercase tracking-[1px] text-petrol">
+              <span className="block text-xs font-extrabold uppercase tracking-[1px] text-petrol">
                 {COPY.week(item.week)}
               </span>
               <span className="mt-0.5 block text-sm text-ink">{item.text}</span>

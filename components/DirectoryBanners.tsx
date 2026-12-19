@@ -27,7 +27,7 @@ export function DirectoryBanners({
     <section aria-labelledby="categorias" className="space-y-2.5">
       <h2
         id="categorias"
-        className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+        className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
       >
         Categorías
       </h2>
@@ -86,7 +86,7 @@ function Banner({
         {banner.title}
       </span>
       <span
-        className={`relative mt-0.5 text-[11px] font-bold ${
+        className={`relative mt-0.5 text-xs font-bold ${
           noImage ? "text-ink/70" : "text-white/90"
         }`}
       >

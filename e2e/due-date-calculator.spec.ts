@@ -19,7 +19,7 @@ async function signedOut(context: BrowserContext) {
 }
 
 const dateField = (page: Page) => page.locator('input[type="date"]');
-const result = (page: Page) => page.getByRole("region", { name: "¿De cuántas semanas estás?" });
+const result = (page: Page) => page.getByRole("region", { name: "Tu semana y tu fecha probable de parto" });
 
 async function calculatorText(page: Page, method: "lmp" | "ecografia", value: string): Promise<string> {
   await page.goto(PATH);
@@ -46,6 +46,8 @@ test("a signed-out visitor gets her week and due date, and lands on that week's 
   await expect(page.getByRole("heading", { name: "¿De cuántas semanas estás?", level: 1 })).toBeVisible();
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", new RegExp(`${PATH}$`));
   await expect(page).toHaveTitle(/Calculadora de semanas de embarazo/);
+  // Shared on WhatsApp it still has a picture (its openGraph block replaces the root's).
+  await expect(page.locator('meta[property="og:image"]')).toHaveAttribute("content", /\/og\.png$/);
 
   // 70 days since her last period: 10 weeks and 0 days, week 11.
   await dateField(page).fill(localDateInput(-70));
@@ -69,8 +71,14 @@ test("a due date from the ecografía gives the week it implies", async ({ page, 
 
 test("refuses the dates onboarding refuses, in the same words", async ({ page }) => {
   await page.goto(PATH);
+  // A year still being typed is not judged: no refusal flashes.
+  await dateField(page).fill("0002-05-10");
+  await expect(dateField(page)).not.toHaveAttribute("aria-invalid", "true");
   await dateField(page).fill(localDateInput(1));
-  await expect(page.getByText("Esa fecha no puede estar en el futuro.")).toBeVisible();
+  const refusal = page.getByText("Esa fecha no puede estar en el futuro.");
+  await expect(refusal).toBeVisible();
+  // Announced as it appears, since she has not pressed any button.
+  await expect(refusal).toHaveAttribute("aria-live", "polite");
   await expect(dateField(page)).toHaveAttribute("aria-invalid", "true");
   await expect(result(page)).toHaveCount(0);
   await dateField(page).fill(localDateInput(-294));

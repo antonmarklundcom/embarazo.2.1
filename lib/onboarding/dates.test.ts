@@ -78,6 +78,27 @@ describe.each(["America/Asuncion", "America/New_York", "UTC"])("calculator and o
   });
 });
 
+describe("onboarding's four methods resolve to the LMP they always did (pinned values)", () => {
+  it("lmp, ecografía, FIV day 3 and day 5, and conception", () => {
+    vi.stubEnv("TZ", "America/Asuncion");
+    const lmp = new Date(2026, 2, 1).getTime();
+    expect(resolveLmp(answers({ lmp: "2026-03-01" }))).toBe(lmp);
+    // 280 days after 1 March 2026 is 6 December 2026.
+    expect(resolveLmp(answers({ method: "ecografia", dueDateInput: "2026-12-06" }))).toBe(lmp);
+    // Transfer day − (14 + embryo age): 20 March with a day-5 embryo, 18 March with a day-3 one.
+    expect(resolveLmp(answers({ method: "fiv", fivTransferDate: "2026-03-20", fivEmbryoDay: 5 }))).toBe(lmp);
+    expect(resolveLmp(answers({ method: "fiv", fivTransferDate: "2026-03-18", fivEmbryoDay: 3 }))).toBe(lmp);
+    // Conception − 14 days.
+    expect(resolveLmp(answers({ method: "conception", conceptionDateInput: "2026-03-15" }))).toBe(lmp);
+    for (const method of ["lmp", "ecografia", "fiv", "conception"] as const) {
+      expect(resolveLmp(answers({ method }))).toBeNull();
+    }
+    // Week 11 on 10 May 2026 (70 days), and the preview's due date.
+    const may10 = new Date(2026, 4, 10).getTime();
+    expect(gestationSummary(lmp, may10)).toEqual({ gestation: { weeks: 10, days: 0 }, week: 11, dueDate: new Date(2026, 11, 6).getTime() });
+  });
+});
+
 describe("one implementation", () => {
   it("onboarding and the calculator both use lib/onboarding/dates, not their own date math", () => {
     const read = (file: string) => readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8");

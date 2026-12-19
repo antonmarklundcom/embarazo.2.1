@@ -3,6 +3,8 @@
 // does: the date questions and hints come from ./fechas.ts, and a due date is
 // always "probable". docs/CONTENT-COUNTRY-RULE.md §3.
 
+import { APP_NAME } from "@/lib/brand";
+
 export const CALCULATOR_COPY = {
   metaTitle: "Calculadora de semanas de embarazo",
   metaDescription:
@@ -10,11 +12,12 @@ export const CALCULATOR_COPY = {
   title: "¿De cuántas semanas estás?",
   intro: "Poné una de las dos fechas y te decimos tu semana de embarazo y tu fecha probable de parto.",
   methodLegend: "¿Qué fecha sabés?",
-  privacy: "Se calcula en tu teléfono. No guardamos ni enviamos la fecha.",
+  privacy: "Se calcula en tu dispositivo. No guardamos ni enviamos la fecha.",
+  resultLabel: "Tu semana y tu fecha probable de parto",
   resultLead: "Estás de",
   resultWeek: (week: number) => `(semana ${week}).`,
   resultDue: "Fecha probable de parto:",
   weekLink: (week: number) => `Ver la semana ${week}`,
-  invite: "Si querés, guardá tu embarazo en Mi Bebé y te acompañamos semana a semana.",
-  inviteLink: "Empezar en Mi Bebé",
+  invite: `Si querés, guardá tu embarazo en ${APP_NAME} y te acompañamos semana a semana.`,
+  inviteLink: `Empezar en ${APP_NAME}`,
 } as const;

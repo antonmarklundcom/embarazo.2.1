@@ -33,9 +33,12 @@ export function DueDateCalculator() {
   }, []);
 
   const value = method === "lmp" ? lmp : due;
+  // Typing a year digit by digit passes through "0002", "0020"…; judge the
+  // date only once it is a real four-digit year, so no refusal flashes.
+  const complete = /^\d{4}-\d{2}-\d{2}$/.test(value) && Number(value.slice(0, 4)) >= 1900;
   const resolved = resolveLmp({ method, lmp, dueDateInput: due, fivTransferDate: "", fivEmbryoDay: 5, conceptionDateInput: "" });
-  const refusal = value ? lmpError(resolved) : null;
-  const summary = value ? gestationSummary(resolved) : null;
+  const refusal = complete ? lmpError(resolved) : null;
+  const summary = complete ? gestationSummary(resolved) : null;
   const errorId = `${id}-error`;
   const hintId = `${id}-hint`;
   const inputId = `${id}-date`;
@@ -83,13 +86,14 @@ export function DueDateCalculator() {
           aria-invalid={refusal ? true : undefined}
           className={FIELD_CLASS}
         />
-        {refusal && <p id={errorId} className="mt-2 text-sm font-bold text-terracotta">{refusal}</p>}
+        {/* Announced: the refusal appears as she types, not after a button. */}
+        <p id={errorId} aria-live="polite" className="mt-2 text-sm font-bold text-terracotta empty:mt-0">{refusal ?? ""}</p>
         <p className="mt-4 text-xs text-muted">{CALCULATOR_COPY.privacy}</p>
       </div>
 
       <div aria-live="polite">
         {summary && (
-          <section aria-label={CALCULATOR_COPY.title} className="rounded-card bg-pastel-salvia p-5 text-ink">
+          <section aria-label={CALCULATOR_COPY.resultLabel} className="rounded-card bg-pastel-salvia p-5 text-ink">
             <p className="text-[17px] leading-relaxed">
               {CALCULATOR_COPY.resultLead} <strong>{formatCompletedGestation(summary.gestation)}</strong>{" "}
               {CALCULATOR_COPY.resultWeek(summary.week)} {CALCULATOR_COPY.resultDue}{" "}

@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { DueDateCalculator } from "@/components/calculator/DueDateCalculator";
 import { APP_NAME } from "@/lib/brand";
 import { CALCULATOR_COPY } from "@/lib/i18n/es-PY/calculadora";
-import { pageSocialMetadata } from "@/lib/seo/openGraph";
+import { DEFAULT_OG_IMAGE, pageSocialMetadata } from "@/lib/seo/openGraph";
 
 // Plan item 4.2 — a public due-date calculator that ends on her week.
 //
@@ -22,6 +22,8 @@ export const metadata: Metadata = {
     title: `${CALCULATOR_COPY.metaTitle} · ${APP_NAME}`,
     description: CALCULATOR_COPY.metaDescription,
     url: canonical,
+    // This block replaces the root's, so the default card is named again.
+    images: [DEFAULT_OG_IMAGE],
   }),
 };
 

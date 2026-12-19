@@ -179,7 +179,7 @@ function DiaryEntry({ entry }: { entry: JournalEntry }) {
   return (
     <article className="rounded-card border border-line bg-white p-4">
       <div className="flex items-start justify-between gap-3">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           {entry.week > 0 ? `Semana ${entry.week} · ` : ""}
           {new Date(entry.createdAt).toLocaleDateString("es-PY", {
             day: "numeric",

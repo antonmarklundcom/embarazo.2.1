@@ -57,7 +57,7 @@ export function InviteFriend() {
         {copied ? "Link copiado" : "Compartir la app"}
       </button>
       {error && <p className="mt-1 text-sm text-terracotta">{error}</p>}
-      <p className="mt-2 text-[11px] leading-relaxed text-muted">
+      <p className="mt-2 text-xs leading-relaxed text-muted">
         El mensaje lleva solo el link de la app. Nada de tu embarazo va en él.
       </p>
     </section>

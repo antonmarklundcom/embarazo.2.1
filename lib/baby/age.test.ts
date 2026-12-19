@@ -10,6 +10,7 @@ import {
   isValidBirthDate,
   localDay,
   offersBirthCard,
+  offersBirthLink,
   parseDateInput,
 } from "./age";
 
@@ -85,6 +86,24 @@ describe("the Hoy card and the undo", () => {
     expect(offersBirthCard(42, undefined)).toBe(true);
     expect(offersBirthCard(38, at(2026, 9, 1))).toBe(false);
     expect(offersBirthCard(undefined, undefined)).toBe(false);
+  });
+
+  it("offers the quiet link from 22+0 until the card takes over at week 37", () => {
+    const lmp = at(2026, 1, 1);
+    const day = (n: number) => lmp + n * 86_400_000;
+    // 21+6: no date could be accepted yet, so no link.
+    expect(offersBirthLink(22, undefined, lmp, day(153))).toBe(false);
+    // 22+0: the earliest date the form accepts is today.
+    expect(offersBirthLink(23, undefined, lmp, day(154))).toBe(true);
+    expect(offersBirthLink(36, undefined, lmp, day(251))).toBe(true);
+  });
+
+  it("does not offer the link once the card shows or a birth date exists", () => {
+    const lmp = at(2026, 1, 1);
+    const day = (n: number) => lmp + n * 86_400_000;
+    expect(offersBirthLink(37, undefined, lmp, day(252))).toBe(false);
+    expect(offersBirthLink(30, at(2026, 8, 1), lmp, day(210))).toBe(false);
+    expect(offersBirthLink(undefined, undefined, lmp, day(210))).toBe(false);
   });
 
   it("lets a mistaken tap be undone for 30 days", () => {

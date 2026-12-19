@@ -72,7 +72,7 @@ export function SymptomInsight() {
     >
       <h2
         id="patron-sintomas"
-        className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+        className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
       >
         Lo que venís anotando
       </h2>
@@ -80,7 +80,7 @@ export function SymptomInsight() {
         {rendered.line}
       </p>
       <p className="mt-2 text-sm leading-relaxed text-muted">{rendered.hint}</p>
-      <p className="mt-2 text-[11px] leading-relaxed text-muted">
+      <p className="mt-2 text-xs leading-relaxed text-muted">
         Esto sale de lo que vos anotaste en este teléfono. No es un diagnóstico
         y no reemplaza la consulta. Frase revisada por {approved.review.reviewerName},{" "}
         {approved.review.profession}.

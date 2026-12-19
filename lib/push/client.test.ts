@@ -93,6 +93,101 @@ describe("weekly notification consent", () => {
     expect(saved[0]).not.toHaveProperty("reminders");
   });
 
+  it("distinguishes anonymous opt-in from startup, schedule and full resync", async () => {
+    const client = await import("./client");
+    await client.enableOnboardingNotices(["consejos"]);
+    existing = subscription;
+    await client.refreshWeeklyTips();
+    await client.refreshReminders();
+    storage.set("mibebe.push.resync", "1");
+    await client.refreshWeeklyTips();
+    await client.enableWeekStartNotice();
+    await client.setCategories(["consejos", "mimos"]);
+    await client.setCategories(["mimos"]);
+    const modes = vi.mocked(fetch).mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([, init]) => new Headers(init?.headers).get("X-Push-Mode"));
+    expect(modes).toEqual(["opt-in", "refresh", "refresh", "refresh", "opt-in", "opt-in", "refresh"]);
+  });
+
+  it("retries failed opt-in across restart until the server creates the row, then refreshes", async () => {
+    const client = await import("./client");
+    existing = subscription;
+    let row = false;
+    const modes: string[] = [];
+    const original = fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "POST") return original(input, init);
+      const mode = new Headers(init.headers).get("X-Push-Mode")!;
+      modes.push(mode);
+      if (modes.length === 1) throw new TypeError("offline");
+      if (modes.length === 2) return { ok: false };
+      if (mode === "opt-in") row = true;
+      return { ok: row };
+    });
+    expect(await client.enableOnboardingNotices(["consejos"])).toBe("on");
+    expect(client.pushResyncPending()).toBe(true);
+    vi.resetModules();
+    const restarted = await import("./client");
+    await restarted.refreshReminders();
+    await restarted.refreshWeeklyTips();
+    expect(modes).toEqual(["opt-in", "opt-in", "opt-in"]);
+    expect(row).toBe(true);
+    expect(restarted.pushResyncPending()).toBe(false);
+    await restarted.refreshWeeklyTips();
+    expect(modes.at(-1)).toBe("refresh");
+  });
+
+  it("forgets pending opt-in even if the failed POST settles after sign-out", async () => {
+    const client = await import("./client");
+    existing = subscription;
+    let finish!: () => void;
+    const waiting = new Promise<void>(resolve => { finish = resolve; });
+    const original = fetch;
+    const modes: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "POST") return original(input, init);
+      modes.push(new Headers(init.headers).get("X-Push-Mode")!);
+      await waiting;
+      return { ok: false };
+    });
+    const enabling = client.enablePush(["consejos"]);
+    await vi.waitFor(() => expect(modes).toHaveLength(1));
+    await client.endPushForSignOut();
+    finish();
+    await enabling;
+    expect(storage.has("mibebe.push.resync")).toBe(false);
+    await client.refreshWeeklyTips();
+    expect(modes).toEqual(["opt-in"]);
+    storage.set("mibebe.push.categories", '["consejos"]');
+    await client.refreshWeeklyTips();
+    expect(modes).toEqual(["opt-in", "refresh"]);
+  });
+
+  it("cannot restore pending consent if a settings subscription read fails after sign-out", async () => {
+    const client = await import("./client");
+    let rejectRead!: () => void;
+    const getSubscription = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectRead = () => reject(new Error("browser"));
+    })).mockResolvedValue(null);
+    vi.stubGlobal("navigator", { serviceWorker: { ready: Promise.resolve({ pushManager: { getSubscription } }) } });
+    const setting = client.setCategories(["consejos"]);
+    await vi.waitFor(() => expect(getSubscription).toHaveBeenCalledOnce());
+    await client.endPushForSignOut();
+    rejectRead();
+    await setting;
+    expect(storage.has("mibebe.push.resync")).toBe(false);
+  });
+
+  it("treats selecting a default category with no stored choices as opt-in", async () => {
+    const client = await import("./client");
+    existing = subscription;
+    expect(storage.has("mibebe.push.categories")).toBe(false);
+    await client.setCategories(["recordatorios"]);
+    const post = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "POST");
+    expect(new Headers(post?.[1]?.headers).get("X-Push-Mode")).toBe("opt-in");
+  });
+
   it("retains a pending resync when the server refuses the subscription", async () => {
     saveOk = false;
     const client = await import("./client");

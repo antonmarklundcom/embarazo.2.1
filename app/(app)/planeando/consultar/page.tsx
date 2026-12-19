@@ -73,7 +73,7 @@ export default function ConsultarFertilidadPage() {
       )}
 
       <MedicalReviewByline />
-      <p className="text-[11px] leading-relaxed text-muted">
+      <p className="text-xs leading-relaxed text-muted">
         Esta información es orientativa y general, no es un diagnóstico. Cada
         persona y cada pareja es distinta: tu profesional de salud es quien puede
         evaluar tu caso.

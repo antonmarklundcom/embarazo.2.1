@@ -26,7 +26,7 @@ export function QueEsperarCard({ week, answers }: { week: number; answers?: Preg
     <section aria-labelledby="que-esperar" className="rounded-card border border-line/70 bg-white p-4">
       {/* The week number stays out of the region's name: "semana N" regions
           belong to the new-week card, and e2e/new-week.spec.ts counts them. */}
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol" aria-hidden>
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol" aria-hidden>
         Semana {week}
       </p>
       <h2 id="que-esperar" className="mt-0.5 text-lg font-extrabold leading-snug text-ink">
@@ -42,7 +42,7 @@ export function QueEsperarCard({ week, answers }: { week: number; answers?: Preg
               <span className={`flex h-12 w-12 items-center justify-center rounded-full text-petrol ${item.tone}`} aria-hidden>
                 <ToolIcon name={item.icon} size={24} />
               </span>
-              <span className="text-[11px] font-bold leading-tight text-ink">{item.label}</span>
+              <span className="text-xs font-bold leading-tight text-ink">{item.label}</span>
             </Link>
           </li>
         ))}

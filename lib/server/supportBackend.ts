@@ -83,7 +83,7 @@ export interface SupportBackend {
 }
 
 /** The real thing. Constructed once per request. */
-export function drizzleSupportBackend(database: Database): SupportBackend {
+export function drizzleSupportBackend(database: Pick<Database, "select" | "update" | "delete">): SupportBackend {
   return {
     async ownedPregnancyIds(userId) {
       const owned = await database
@@ -124,7 +124,7 @@ export function drizzleSupportBackend(database: Database): SupportBackend {
         })
         .from(pregnancyMembers)
         .where(eq(pregnancyMembers.id, membershipId))
-        .limit(1);
+        .limit(1).for("update");
       return row ?? null;
     },
 
@@ -166,7 +166,7 @@ export function drizzleSupportBackend(database: Database): SupportBackend {
             eq(pushSubscriptions.userId, userId),
           ),
         )
-        .limit(1);
+        .limit(1).for("update");
       return row ?? null;
     },
 
@@ -177,17 +177,19 @@ export function drizzleSupportBackend(database: Database): SupportBackend {
     },
 
     async bumpSessionVersion(userId) {
-      await database
+      const [result] = await database
         .update(users)
         .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
         .where(eq(users.id, userId));
+      if (!result.affectedRows) throw new Error("Missing support account");
     },
 
     async bumpSyncEpoch(userId) {
-      await database
+      const [result] = await database
         .update(users)
         .set({ syncEpoch: sql`${users.syncEpoch} + 1` })
         .where(eq(users.id, userId));
+      if (!result.affectedRows) throw new Error("Missing support account");
     },
 
     async syncState(userId) {
@@ -237,7 +239,7 @@ export function drizzleSupportBackend(database: Database): SupportBackend {
             isNotNull(syncRecords.deletedAt),
           ),
         )
-        .limit(1);
+        .limit(1).for("update");
       return row !== undefined;
     },
 

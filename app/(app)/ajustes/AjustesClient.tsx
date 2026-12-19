@@ -191,7 +191,7 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
           wrapper would leave an empty "NOTIFICACIONES" header behind, which is
           the exact thing B4's comment warns against. */}
       <PushSettings
-        groupTitle="Notificaciones"
+        groupTitle="Avisos"
         companionAppointmentAt={companionAppointmentAt}
         companionDueDate={companionView?.snapshot?.dueDate ?? null}
       />

@@ -46,7 +46,7 @@ export function AccountCard({
 
   return (
     <section className="rounded-card border border-line bg-white p-4 shadow-soft">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Tu cuenta
       </p>
       <div className="mt-2 flex items-center gap-3">

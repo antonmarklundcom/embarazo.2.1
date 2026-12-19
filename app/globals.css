@@ -13,6 +13,15 @@
   /* rose/sage stay mid-tone: used as text color in ~20 places. */
   --color-rose: #E0A4A0;
   --color-sage: #6F8A66;
+  /* Plan 2.8: TEXT only, through Tailwind's `--text-color-*` namespace, so
+     `text-terracotta` / `text-sage` darken while every fill, border and tint
+     (the SOS pill, buttons, `bg-sage/5`) keeps the colour above. Each is the
+     lightest shade of the same hue that reaches 4.5:1 where it is read:
+     terracotta 3.65:1 → 4.51:1 on pastel-rosa (its worst tint; arena 3.87 →
+     4.78, white 4.86 → 6.00); sage 3.82:1 → 4.71:1 on white, 3.69 → 4.56 on
+     cream (its "Guardado" messages sit on white cards). */
+  --text-color-terracotta: #9F4A33;
+  --text-color-sage: #627A5B;
   --color-ink: #322E29;
   /* 2026-10-17: was #7A7369, which fell to ~3.5:1 on the pastel and tinted
      cards (axe color-contrast). #655F56 keeps the same warm grey and passes

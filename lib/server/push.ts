@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { PushBackend } from "./pushBackend";
+import type { DueReminder, PushBackend } from "./pushBackend";
 import {
   acceptsCategory,
   normaliseCategories,
@@ -38,6 +38,7 @@ export function publicVapidKey(): string | null {
 // ---------------------------------------------------------------------------
 
 export interface SubscriptionInput {
+  refreshOnly?: boolean;
   endpoint: string;
   p256dh: string;
   auth: string;
@@ -149,8 +150,15 @@ export async function scheduleReminders(
 /** N5: how long a reminder that keeps failing is retried before it is dropped. */
 export const GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
 
+// Allow a final 10 s fetch plus pruning and maintenance within the route.
+export const CLAIM_BUDGET_MS = 20_000;
+export const DISPATCH_CONCURRENCY = 4;
+
 export interface DispatchResult {
+  /** Due at the snapshot, including rows beyond the batch limit. */
   due: number;
+  /** Snapshot backlog not attempted before the batch or time limit. */
+  left: number;
   sent: number;
   /** Endpoints the push service reported as gone; they were deleted. */
   expired: number;
@@ -158,7 +166,7 @@ export interface DispatchResult {
 }
 
 /**
- * Send every reminder that is due.
+ * Dispatch a bounded batch of due reminders.
  *
  * Called by a scheduled request to `/api/v1/push/dispatch`. Each poke carries
  * no body — the service worker decides what to say.
@@ -170,54 +178,77 @@ export async function dispatchDueReminders(
   limit = 200,
 ): Promise<DispatchResult> {
   const keys = vapidFromEnv(process.env);
-  if (!keys) return { due: 0, sent: 0, expired: 0, failed: 0 };
+  if (!keys) return { due: 0, sent: 0, expired: 0, failed: 0, left: 0 };
 
-  const due = await backend.dueReminders(now, limit);
-
+  const start = performance.now();
+  let due: DueReminder[];
+  try {
+    due = await backend.dueReminders(now, limit);
+  } catch {
+    // No rows were observed. Count the failed read once and let the route
+    // continue with pruning and maintenance.
+    return { due: 0, sent: 0, expired: 0, failed: 1, left: 0 };
+  }
+  const total = due[0]?.totalDue ?? 0;
+  let cursor = 0;
+  let deferred = 0;
   let sent = 0;
   let expired = 0;
   let failed = 0;
 
-  for (const row of due) {
-    // The opt-in is enforced HERE, at send time, not only in the settings UI.
-    // A toggle that merely hides a notification the phone already received is
-    // not an opt-out.
-    if (!acceptsCategory(row.categories ?? [], row.category)) {
-      await backend.markSent(row.id, now);
-      continue;
-    }
+  async function worker(signingKeys: VapidKeys) {
+    while (cursor < due.length) {
+      const elapsed = Math.floor(performance.now() - start);
+      if (elapsed >= CLAIM_BUDGET_MS) return;
+      const row = due[cursor++]!;
+      let lease: number | undefined;
+      let restore: number | null | undefined;
+      try {
+        const claim = await backend.claim(row, now + elapsed);
+        if (!claim) continue; // cancelled, moved, or taken by another worker
+        lease = claim.lease;
+        // A lock wait may outlast the budget. Preserve the queue position
+        // because this worker never attempted delivery.
+        if (performance.now() - start >= CLAIM_BUDGET_MS) {
+          deferred += 1;
+          restore = row.sentAt;
+          await backend.release(row.id, lease, restore);
+          return;
+        }
 
-    // N5: claim before sending. Two runs overlapping (a slow run and the next
-    // cron tick) used to send the same poke twice. The claim is the "sent"
-    // stamp, written conditionally; a failed send gives it back below.
-    // A due snapshot can predate endpoint rotation. Do not claim a moved ID
-    // and then deliver to the obsolete endpoint from that snapshot.
-    if (!(await backend.claim(row.id, now, row.endpoint))) continue;
+        // The locked subscription supplies opt-ins, never the due snapshot.
+        // Exactly 24 h is still eligible. Even 1 ms later is too late.
+        if (now - row.fireAt > GIVE_UP_AFTER_MS || !acceptsCategory(claim.categories ?? [], row.category)) {
+          await backend.markSent(row.id, lease, now);
+          continue;
+        }
 
-    const outcome = await send(row.endpoint, keys, now);
-
-    if (outcome === "gone") {
-      // 404/410 means the browser threw the subscription away. Keeping it
-      // would mean retrying forever against an endpoint that cannot exist.
-      await deleteSubscription(backend, row.endpoint);
-      expired += 1;
-      continue;
-    }
-
-    if (outcome === "sent") {
-      sent += 1;
-    } else {
-      failed += 1;
-      // N5: a failure used to stay due forever. Enough of them (a VAPID key
-      // rotation makes every old subscription answer 403) filled the
-      // unordered LIMIT and starved every healthy reminder behind them. Now a
-      // failure is retried by later runs for a day, then given up: it keeps
-      // its stamp and is pruned with the sent ones.
-      if (now - row.fireAt < GIVE_UP_AFTER_MS) await backend.release(row.id);
+        const outcome = await send(row.endpoint, signingKeys, now);
+        if (outcome === "gone") {
+          await backend.expireSubscription(row, lease);
+          expired += 1;
+        } else if (outcome === "sent") {
+          await backend.markSent(row.id, lease, now);
+          sent += 1;
+        } else {
+          await backend.release(row.id, lease);
+          failed += 1;
+        }
+      } catch {
+        failed += 1;
+        if (lease !== undefined) {
+          try {
+            await backend.release(row.id, lease, restore);
+          } catch {
+            // If storage is still unavailable the lease expires on its own.
+          }
+        }
+      }
     }
   }
 
-  return { due: due.length, sent, expired, failed };
+  await Promise.all(Array.from({ length: Math.min(DISPATCH_CONCURRENCY, due.length) }, () => worker(keys)));
+  return { due: total, sent, expired, failed, left: total - cursor + deferred };
 }
 
 export type SendOutcome = "sent" | "gone" | "failed";

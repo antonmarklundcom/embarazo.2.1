@@ -43,7 +43,7 @@ export function DeleteAccountCard() {
       </h2>
       <p className="mt-1 text-sm leading-relaxed text-muted">
         Borramos del servidor todo lo tuyo: tus registros sincronizados, tu
-        embarazo, las personas invitadas, las notificaciones y las imágenes
+        embarazo, las personas invitadas, los avisos y las imágenes
         generadas. Esta acción elimina los datos activos de la cuenta y no se puede deshacer.
       </p>
 

@@ -12,6 +12,8 @@ import { ShareCard } from "@/components/ShareCard";
 export default function FotosPage() {
   const profile = useProfile();
   const week = profile.week ?? 1;
+  // Plan 2.7: once the birth is recorded, the screen stops talking about the bump.
+  const born = !profile.loading && profile.birthDate !== undefined;
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState<PhotoEntry | null>(null);
@@ -70,10 +72,12 @@ export default function FotosPage() {
     <div className="space-y-5">
       <header>
         <h1 className="text-2xl font-black tracking-tight text-ink">
-          Diario de fotos
+          Fotos
         </h1>
         <p className="text-sm text-muted">
-          Seguí el crecimiento de tu panza semana a semana.
+          {born
+            ? "Guardá los recuerdos de tu bebé."
+            : "Seguí el crecimiento de tu panza semana a semana."}
         </p>
       </header>
 
@@ -124,7 +128,7 @@ export default function FotosPage() {
       ))}
 
       {viewing && (
-        <PhotoViewer photo={viewing} onClose={() => setViewing(null)} onRemove={remove} />
+        <PhotoViewer photo={viewing} born={born} onClose={() => setViewing(null)} onRemove={remove} />
       )}
     </div>
   );
@@ -163,10 +167,12 @@ function PhotoThumb({
 
 function PhotoViewer({
   photo,
+  born,
   onClose,
   onRemove,
 }: {
   photo: PhotoEntry;
+  born: boolean;
   onClose: () => void;
   onRemove: (id?: number) => void;
 }) {
@@ -194,7 +200,7 @@ function PhotoViewer({
           // eslint-disable-next-line @next/next/no-img-element -- blob: URL from IndexedDB, next/image can't optimize it.
           <img
             src={url}
-            alt={`Foto de tu panza, semana ${photo.week}, ${new Date(
+            alt={`${born ? "Foto" : "Foto de tu panza"}, semana ${photo.week}, ${new Date(
               photo.createdAt,
             ).toLocaleDateString("es-PY", { day: "numeric", month: "long" })}`}
             className="max-h-full max-w-full rounded-card object-contain"

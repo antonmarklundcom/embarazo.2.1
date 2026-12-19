@@ -15,6 +15,8 @@ export interface GridTool {
   href: string;
   title: string;
   desc: string;
+  /** Plan 2.7: read instead of `desc` once the birth is recorded. */
+  babyDesc?: string;
   icon: ToolIconName;
   tone: string;
 }
@@ -26,7 +28,7 @@ export interface GridGroup {
 
 const PREGNANCY_ONLY = new Set(["/herramientas/pataditas", "/herramientas/contracciones"]);
 
-function ToolTile({ tool }: { tool: GridTool }) {
+function ToolTile({ tool, born }: { tool: GridTool; born: boolean }) {
   return (
     <Link
       href={tool.href}
@@ -37,7 +39,7 @@ function ToolTile({ tool }: { tool: GridTool }) {
       </span>
       <span className="text-[12px] font-extrabold leading-tight text-ink">{tool.title}</span>
       {/* Kept for screen readers and for anyone who needs the sentence. */}
-      <span className="sr-only">{tool.desc}</span>
+      <span className="sr-only">{born && tool.babyDesc ? tool.babyDesc : tool.desc}</span>
     </Link>
   );
 }
@@ -61,7 +63,7 @@ export function ToolsGrid({ groups }: { groups: GridGroup[] }) {
           </h2>
           <div className="grid grid-cols-3 gap-3">
             {group.tools.map((tool) => (
-              <ToolTile key={tool.href} tool={tool} />
+              <ToolTile key={tool.href} tool={tool} born={born} />
             ))}
           </div>
         </section>

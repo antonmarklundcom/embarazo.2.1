@@ -28,7 +28,12 @@ export function HomeToolsGrid({ baby = false }: { baby?: boolean }) {
           </>
         )}
         <ToolCard href="/herramientas/peso" title="Peso" subtitle="Seguí tu progreso" icon="scale" />
-        <ToolCard href="/herramientas/fotos" title="Fotos" subtitle="Diario de tu panza" icon="camera" />
+        <ToolCard
+          href="/herramientas/fotos"
+          title="Fotos"
+          subtitle={baby ? "Recuerdos de tu bebé" : "Diario de tu panza"}
+          icon="camera"
+        />
         {/* The food list is gated on a medical reviewer and ships empty until
             one signs it. Featuring it on Hoy sent her from the first screen
             to "todavía no fue revisada"; the toolbox still lists it. */}

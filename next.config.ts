@@ -12,6 +12,15 @@ const withSerwist = withSerwistInit({
   swDest: "public/sw.js",
   // Serwist is disabled in development to avoid caching headaches while iterating.
   disable: process.env.NODE_ENV === "development",
+  // A23: Serwist's injected client script otherwise adds
+  // `window.addEventListener("online", () => location.reload())`. Offline,
+  // a tab tap falls back to a browser navigation (the RSC fetch fails), and
+  // Chromium fires `online` then `offline` on the old document while that
+  // navigation commits — the reload cancelled the tap and she stayed on Hoy.
+  // On a real phone any network flap did the same, and threw away whatever
+  // she was typing. Sync, photos and the account gate already listen for
+  // `online` themselves; nothing needs a whole-page reload.
+  reloadOnOnline: false,
 });
 
 // K14 — response headers.

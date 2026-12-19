@@ -59,6 +59,7 @@ export function WeekHero({
   babies,
   role,
   weeklyOverview,
+  today,
 }: {
   week: number;
   weekPlusDay: string;
@@ -74,6 +75,8 @@ export function WeekHero({
   babies: BabyIdentity[];
   role: Role;
   weeklyOverview?: ReactNode;
+  /** Plan 2.11: the one "what today" action, between the week strip and the ring. */
+  today?: ReactNode;
 }) {
   const showFruit = useShowComparison();
   const themeId = useHeroTheme();
@@ -101,6 +104,8 @@ export function WeekHero({
       <div aria-hidden className="absolute inset-x-0 bottom-0 -z-10 h-28 bg-gradient-to-b from-transparent to-cream md:hidden" />
 
       <WeekStrip tone={dark ? "dark" : "light"} />
+
+      {today}
 
       <Link
         href={`/semana/${week}`}

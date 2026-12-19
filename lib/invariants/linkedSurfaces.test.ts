@@ -75,6 +75,10 @@ const UNLINKED: Record<string, string> = {
   // "enlace inválido" — worse than no link. Step 1, `/cuenta/olvide`, IS linked
   // from the sign-in form, and that is the reachable entry point.
   "/cuenta/restablecer": "reached only from the emailed reset link, which carries the token",
+  // The installed app's "Mi semana" shortcut (app/manifest.webmanifest). It
+  // used to pass this scan only because app/sw.ts named it in its precache
+  // list; that list now lives in lib/sw/pageRoutes.ts, outside the scan.
+  "/semana": "the home-screen shortcut in app/manifest.webmanifest; sends her on to her current week",
 };
 
 describe("every screen is reachable from inside the app", () => {

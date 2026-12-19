@@ -65,6 +65,8 @@ export async function wipeMismatchedDevice(expectedAccountId: string): Promise<v
     await wipeAllData({ expectedAccountId });
     // 0.7: the previous account's pending sharing switch-offs (merge review).
     clearSharingPendingState();
+    // 0.13: and its pause state.
+    clearPauseState();
     clearPin();
     clearOnboardingDraft();
     await endPushForSignOut();

@@ -6,6 +6,7 @@ import { deleteRemotePhoto, syncPhotos } from "@/lib/photos/client";
 import { db, type CarnePhoto } from "@/lib/db";
 import { downscaleImage } from "@/lib/images";
 import { PrivacyLine } from "@/components/PrivacyLine";
+import { PhotoViewer } from "@/components/PhotoViewer";
 
 const BLOOD_TYPES = ["O+", "O−", "A+", "A−", "B+", "B−", "AB+", "AB−"];
 
@@ -291,7 +292,7 @@ function CarneThumb({
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       {url && <img src={url} alt="" className="h-full w-full object-cover" />}
-      <span className="absolute bottom-1 left-1 rounded-full bg-black/50 px-1.5 text-[10px] text-white">
+      <span className="absolute bottom-1 left-1 rounded-full bg-black/50 px-1.5 text-xs text-white">
         {index}
       </span>
     </button>
@@ -309,46 +310,22 @@ function CarneViewer({
   onClose: () => void;
   onRemove: (id?: number) => void;
 }) {
-  const url = useBlobUrl(photo.blob);
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-black/80 p-4"
-      role="dialog"
-      aria-modal="true"
-      onClick={onClose}
+    <PhotoViewer
+      blob={photo.blob}
+      alt={`Página ${index} de tu carné perinatal, ${new Date(
+        photo.createdAt,
+      ).toLocaleDateString("es-PY", { day: "numeric", month: "long" })}`}
+      label={`Página ${index} del carné`}
+      onClose={onClose}
     >
-      <div className="flex items-center justify-end text-white">
-        <button
-          type="button"
-          onClick={onClose}
-          className="min-h-[44px] px-3 text-sm"
-          aria-label="Cerrar"
-        >
-          Cerrar
-        </button>
-      </div>
-      <div className="flex flex-1 items-center justify-center">
-        {url && (
-          // eslint-disable-next-line @next/next/no-img-element -- blob: URL from IndexedDB, next/image can't optimize it.
-          <img
-            src={url}
-            alt={`Página ${index} de tu carné perinatal, ${new Date(
-              photo.createdAt,
-            ).toLocaleDateString("es-PY", { day: "numeric", month: "long" })}`}
-            className="max-h-full max-w-full rounded-card object-contain"
-          />
-        )}
-      </div>
       <button
         type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onRemove(photo.id);
-        }}
-        className="mx-auto mt-2 min-h-[44px] rounded-tile bg-white px-4 py-2.5 text-sm font-medium text-terracotta"
+        onClick={() => onRemove(photo.id)}
+        className="mx-auto min-h-[44px] rounded-tile bg-white px-4 py-2.5 text-sm font-medium text-terracotta"
       >
         Borrar esta foto
       </button>
-    </div>
+    </PhotoViewer>
   );
 }

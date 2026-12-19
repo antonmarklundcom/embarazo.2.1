@@ -198,7 +198,7 @@ export default function FamiliaPage() {
           key={view.pregnancyId}
           className="rounded-card bg-white p-4 shadow-soft"
         >
-          <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             Estás acompañando
           </p>
           <h2 className="mt-1 text-xl font-black text-ink">
@@ -225,7 +225,7 @@ export default function FamiliaPage() {
               </dd>
             </div>
           </dl>
-          <p className="mt-3 text-[11px] leading-relaxed text-muted">
+          <p className="mt-3 text-xs leading-relaxed text-muted">
             Esto es todo lo que compartimos con vos. Sus notas, sus síntomas y
             sus fotos no salen de su teléfono.
           </p>
@@ -273,7 +273,7 @@ export default function FamiliaPage() {
             <p className="mt-1 text-2xl font-black tracking-[3px] text-ink">
               {invite.code}
             </p>
-            <p className="mt-1 text-[11px] text-muted">
+            <p className="mt-1 text-xs text-muted">
               Sirve una sola vez y vence en 14 días.
             </p>
           </div>
@@ -412,7 +412,7 @@ function PartnerTasks({
 
       {CHECKLISTS.map((group) => (
         <div key={group.id} className="mt-3">
-          <h3 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-muted">
+          <h3 className="text-xs font-extrabold uppercase tracking-[1.6px] text-muted">
             {group.title}
           </h3>
           <ul className="mt-2 space-y-1.5">
@@ -445,7 +445,7 @@ function PartnerTasks({
                     </span>
                     <span className="min-w-0 flex-1">{item.label}</span>
                     {isDone && (
-                      <span className="shrink-0 text-[11px] font-extrabold uppercase tracking-[1px] text-petrol">
+                      <span className="shrink-0 text-xs font-extrabold uppercase tracking-[1px] text-petrol">
                         Hecho
                       </span>
                     )}

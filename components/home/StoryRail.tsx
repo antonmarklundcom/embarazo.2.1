@@ -76,7 +76,7 @@ export function StoryRail({ week, role }: { week: number; role: Role }) {
 
   return (
     <section aria-labelledby="historias" className="space-y-2.5">
-      <h2 id="historias" className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <h2 id="historias" className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Tu semana en historias
       </h2>
       <ul className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none]" role="list">
@@ -102,7 +102,7 @@ export function StoryRail({ week, role }: { week: number; role: Role }) {
                     <StoryThumb story={story} />
                   </span>
                 </span>
-                <span className="text-[11px] font-bold leading-tight text-ink">{story.label}</span>
+                <span className="text-xs font-bold leading-tight text-ink">{story.label}</span>
               </button>
             </li>
           );

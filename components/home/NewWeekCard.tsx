@@ -116,7 +116,7 @@ export function NewWeekCard({
         ×
       </button>
 
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Semana nueva
       </p>
       <h2 id="semana-nueva" className="mt-1 pr-10 text-xl font-black text-ink">

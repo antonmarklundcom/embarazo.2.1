@@ -100,7 +100,7 @@ export default function SuenoPage() {
           y media
         </label>
 
-        <h3 className="mt-4 text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <h3 className="mt-4 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           ¿Cómo dormiste?
         </h3>
         <div className="mt-2 flex gap-2">
@@ -115,7 +115,7 @@ export default function SuenoPage() {
                 }}
                 aria-pressed={quality === value}
                 aria-label={QUALITY_LABELS[value]}
-                className={`min-h-[44px] flex-1 rounded-tile text-[12px] font-extrabold transition ${
+                className={`min-h-[44px] flex-1 rounded-tile text-xs font-extrabold transition ${
                   quality === value
                     ? "bg-pastel-celeste text-ink"
                     : "bg-pastel-arena/50 text-muted"
@@ -127,7 +127,7 @@ export default function SuenoPage() {
           )}
         </div>
 
-        <h3 className="mt-4 text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <h3 className="mt-4 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           ¿Qué te despertó?
         </h3>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -165,7 +165,7 @@ export default function SuenoPage() {
 
       {summary.nights > 0 && (
         <section className="rounded-card border border-line bg-white p-4">
-          <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             Últimas {summary.nights} {summary.nights === 1 ? "noche" : "noches"}
           </h2>
           <p className="mt-1.5 text-[15px] font-semibold leading-relaxed text-ink">
@@ -177,7 +177,7 @@ export default function SuenoPage() {
               Lo que más te despertó: {summary.topReason.toLowerCase()}.
             </p>
           )}
-          <p className="mt-2 text-[11px] leading-relaxed text-muted">
+          <p className="mt-2 text-xs leading-relaxed text-muted">
             Dormir mal en el embarazo es común y casi siempre tiene una causa
             tratable. Mostrá esto en tu próximo control.
           </p>

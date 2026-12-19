@@ -79,7 +79,7 @@ export function WelcomeScreen({
         <div aria-hidden className="absolute inset-0 -z-10" style={{ background: HALO }} />
         <div aria-hidden className="absolute inset-x-0 bottom-0 -z-10 h-24 bg-gradient-to-b from-transparent to-cream md:hidden" />
 
-        <p className="mx-auto mt-2 flex w-fit items-center gap-2 rounded-full bg-white/80 px-3.5 py-1.5 text-[12px] font-extrabold uppercase tracking-[1.4px] text-petrol shadow-soft">
+        <p className="mx-auto mt-2 flex w-fit items-center gap-2 rounded-full bg-white/80 px-3.5 py-1.5 text-xs font-extrabold uppercase tracking-[1.4px] text-petrol shadow-soft">
           <span aria-hidden className="h-2 w-2 rounded-full bg-petrol" />
           Hecha para Paraguay
         </p>

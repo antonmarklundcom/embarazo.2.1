@@ -37,7 +37,7 @@ function ToolTile({ tool, born }: { tool: GridTool; born: boolean }) {
       <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/85 text-ink">
         <ToolIcon name={tool.icon} />
       </span>
-      <span className="text-[12px] font-extrabold leading-tight text-ink">{tool.title}</span>
+      <span className="text-xs font-extrabold leading-tight text-ink">{tool.title}</span>
       {/* Kept for screen readers and for anyone who needs the sentence. */}
       <span className="sr-only">{born && tool.babyDesc ? tool.babyDesc : tool.desc}</span>
     </Link>
@@ -58,7 +58,7 @@ export function ToolsGrid({ groups }: { groups: GridGroup[] }) {
     <>
       {shown.map((group, index) => (
         <section key={group.title} aria-labelledby={`herramientas-${index}`} className="space-y-2.5">
-          <h2 id={`herramientas-${index}`} className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <h2 id={`herramientas-${index}`} className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             {group.title}
           </h2>
           <div className="grid grid-cols-3 gap-3">

@@ -50,7 +50,7 @@ export function CheersCard({ cheers }: { cheers: ReceivedCheer[] }) {
       aria-label="Ánimos de tu familia"
       className="rounded-card border border-line bg-pastel-rosa p-4"
     >
-      <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Tu familia te manda
       </h2>
       <ul className="mt-2.5 space-y-2">

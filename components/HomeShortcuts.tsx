@@ -77,7 +77,7 @@ export function HomeShortcuts({ week }: { week: number }) {
       <section aria-labelledby="accesos" className="space-y-2.5 pt-1">
         <h2
           id="accesos"
-          className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+          className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
         >
           Accesos rápidos
         </h2>
@@ -91,7 +91,7 @@ export function HomeShortcuts({ week }: { week: number }) {
               <p className="text-sm font-extrabold leading-tight text-ink">
                 {shortcut.title}
               </p>
-              <p className="mt-0.5 text-[11px] font-semibold leading-tight text-ink/80">
+              <p className="mt-0.5 text-xs font-semibold leading-tight text-ink/80">
                 {shortcut.subtitle}
               </p>
             </Link>

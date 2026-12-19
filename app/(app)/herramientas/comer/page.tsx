@@ -94,7 +94,7 @@ export default function ComerPage() {
       </div>
 
       {PUBLISHED_FOOD.length > 0 && (
-        <p className="text-[11px] leading-relaxed text-muted">
+        <p className="text-xs leading-relaxed text-muted">
           Esta información es general y orientativa, no reemplaza la consulta
           con tu médico/a. Ante cualquier duda puntual sobre tu embarazo,
           consultá a tu equipo de salud.
@@ -110,7 +110,7 @@ function FoodCard({ entry }: { entry: FoodEntry }) {
       <div className="flex items-start justify-between gap-2">
         <h2 className="text-base font-extrabold text-ink">{entry.name}</h2>
         <span
-          className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-extrabold ${VERDICT_STYLE[entry.verdict]}`}
+          className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${VERDICT_STYLE[entry.verdict]}`}
         >
           {VERDICT_LABEL[entry.verdict]}
         </span>
@@ -124,7 +124,7 @@ function FoodCard({ entry }: { entry: FoodEntry }) {
       {entry.detail && (
         <p className="mt-1.5 text-sm leading-relaxed text-muted">{entry.detail}</p>
       )}
-      <p className="mt-2 text-[11px] text-muted">Fuente: {entry.source}</p>
+      <p className="mt-2 text-xs text-muted">Fuente: {entry.source}</p>
     </article>
   );
 }

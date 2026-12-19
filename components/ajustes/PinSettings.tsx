@@ -116,7 +116,7 @@ export function PinSettings() {
           about the thing that matters: the ciphertext leaves the phone, so
           the PIN's length is what stands between a leaked table and a
           readable diary. A user choosing a number deserves to know that. */}
-      <p className="mt-2 text-[11px] leading-relaxed text-muted">
+      <p className="mt-2 text-xs leading-relaxed text-muted">
         El PIN no se guarda en ningún lado: de él se deriva la clave, cada
         vez. Por eso, si lo olvidás, esas notas no se recuperan — ni por
         nosotros. Y por eso pedimos {MIN_PIN_LENGTH} dígitos: un número corto

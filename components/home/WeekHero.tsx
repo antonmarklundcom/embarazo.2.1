@@ -140,7 +140,7 @@ export function WeekHero({
       </Link>
 
       <div className="mt-4 text-center">
-        <p className={`text-[12px] font-extrabold uppercase tracking-[1.6px] ${dark ? "text-white/85" : "text-ink/75"}`}>
+        <p className={`text-xs font-extrabold uppercase tracking-[1.6px] ${dark ? "text-white/85" : "text-ink/75"}`}>
           {weekPlusDay} semanas · {trimester}.º trimestre
         </p>
         <h1
@@ -156,7 +156,7 @@ export function WeekHero({
           </p>
         )}
         {notes.length > 0 && (
-          <p className={`mx-auto mt-2 max-w-xs text-[11px] leading-relaxed ${dark ? "text-white/80" : "text-ink/75"}`}>
+          <p className={`mx-auto mt-2 max-w-xs text-xs leading-relaxed ${dark ? "text-white/80" : "text-ink/75"}`}>
             {notes.join(" · ")}
           </p>
         )}

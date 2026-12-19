@@ -63,6 +63,8 @@ export async function wipeMismatchedDevice(expectedAccountId: string): Promise<v
     // Compare-and-clear first. Even consent and caches must stay intact if a
     // different tab replaced the owner while we were checking the session.
     await wipeAllData({ expectedAccountId });
+    // 0.7: the previous account's pending sharing switch-offs (merge review).
+    clearSharingPendingState();
     clearPin();
     clearOnboardingDraft();
     await endPushForSignOut();

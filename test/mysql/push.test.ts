@@ -21,6 +21,22 @@ describe.skipIf(!mysqlEnabled)("push schedules on a disposable MySQL database", 
   const now = 1_760_000_000_000;
   const input = { endpoint, p256dh: "synthetic", auth: "synthetic", categories: ["consejos"], userId: null };
 
+  it("only refreshes existing endpoints and preserves linked owners", async () => {
+    const refresh = { ...input, refreshOnly: true, categories: ["mimos"] };
+    await expect(push.saveSubscription(real(), refresh)).rejects.toBeInstanceOf(backend.UnknownPushSubscription);
+    expect(await real().subscriptionOf(endpoint)).toBeNull();
+    await push.saveSubscription(real(), { ...input, refreshOnly: false });
+    await push.saveSubscription(real(), refresh);
+    expect(await real().subscriptionOf(endpoint)).toEqual({ userId: null, categories: ["mimos"] });
+    await push.saveSubscription(real(), { ...input, userId: "linked" });
+    await push.saveSubscription(real(), refresh);
+    expect(await real().subscriptionOf(endpoint)).toEqual({ userId: "linked", categories: ["mimos"] });
+    await expect(push.saveSubscription(real(), { ...refresh, userId: "other" })).rejects.toThrow();
+    await push.deleteSubscription(real(), endpoint);
+    await expect(push.saveSubscription(real(), refresh)).rejects.toBeInstanceOf(backend.UnknownPushSubscription);
+    expect(await real().subscriptionOf(endpoint)).toBeNull();
+  });
+
   it("serializes claims and recovers a killed run without letting stale results overwrite the retry", async () => {
     const store = real();
     await push.saveSubscription(store, input);

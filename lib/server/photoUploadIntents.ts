@@ -206,12 +206,18 @@ export async function retryRetiredGenerations(database: Database, now: number, l
     } catch {
       // Rotated below and reported, like the other queues (PR 191).
     }
-    if (gone) {
-      await database.delete(photoBlobs).where(key);
-      deleted += 1;
-    } else {
+    if (performance.now() >= deadline) throw new Error("deadline");
+    try {
+      if (gone) {
+        await database.delete(photoBlobs).where(key);
+        deleted += 1;
+      } else {
+        failed = true;
+        await database.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);
+      }
+    } catch {
+      // One failed row write does not stop the rest of the batch; reported.
       failed = true;
-      await database.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);
     }
   }
   if (failed) throw new Error("retired-generations");

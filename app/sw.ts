@@ -1,6 +1,6 @@
 import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
-import { Serwist, CacheFirst, NetworkFirst, NetworkOnly } from "serwist";
+import { Serwist, CacheFirst, ExpirationPlugin, NetworkFirst, NetworkOnly } from "serwist";
 import { MIN_WEEK, MAX_WEEK, getCurrentWeek } from "@/lib/pregnancy";
 // K11: the *index*, not the articles — the service worker needs eight slugs
 // to precache, and importing the loader put every article body and zod into
@@ -13,6 +13,7 @@ import { composeAllowedNotification } from "@/lib/push/compose";
 import { readNotificationPolicy } from "@/lib/push/notificationPolicy";
 import { repairPrecache } from "@/lib/sw/repair";
 import { revisionedPages } from "@/lib/sw/pageRevision";
+import { upcomingWeekPictureUrls } from "@/lib/sw/weekPictures";
 import {
   PUSH_TEST_CACHE,
   PUSH_TEST_KEY,
@@ -166,6 +167,21 @@ export const PRIVATE_NAVIGATION = /^\/(admin|familia|cuenta|ajustes)(\/|$)/;
 // this one spot and refuses a second `self.__SW_MANIFEST`.
 const BUILD_MANIFEST = self.__SW_MANIFEST ?? [];
 
+// Plan item 1.1 — pictures are cached when first seen, not at install.
+// `next.config.ts` keeps `public/assets/**`, the screenshots and the -og.jpg
+// cards out of the precache (they were 15 of the 18 MB a phone downloaded on
+// install). Both picture caches are bounded so a month of browsing the guías
+// cannot grow without limit on a 16 GB phone.
+const DAY_SECONDS = 24 * 60 * 60;
+const weekPictures = new CacheFirst({
+  cacheName: "mibebe-semanas",
+  plugins: [new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 60 * DAY_SECONDS, purgeOnQuotaError: true })],
+});
+const assetPictures = new CacheFirst({
+  cacheName: "mibebe-assets",
+  plugins: [new ExpirationPlugin({ maxEntries: 200, maxAgeSeconds: 30 * DAY_SECONDS, purgeOnQuotaError: true })],
+});
+
 const serwist = new Serwist({
   // Pages carry a per-build revision (lib/sw/pageRevision.ts). Bare URLs were
   // never refreshed after the first install, so a phone kept HTML whose chunks
@@ -255,7 +271,14 @@ const serwist = new Serwist({
         sameOrigin &&
         (/^\/assets\/semanas\/bebe-\d+\.webp$/.test(url.pathname) ||
           /^\/assets\/comparaciones\/[a-z0-9-]+\.webp$/.test(url.pathname)),
-      handler: new CacheFirst({ cacheName: "mibebe-semanas" }),
+      handler: weekPictures,
+    },
+    // Plan item 1.1: every other picture under /assets (the realistic renders
+    // in /assets/img, exercises, articles) — cached the first time it is
+    // shown instead of at install. Same immutable-content argument as above.
+    {
+      matcher: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith("/assets/"),
+      handler: assetPictures,
     },
     ...defaultCache,
   ],
@@ -303,6 +326,73 @@ self.addEventListener("message", (event: ExtendableMessageEvent) => {
   })());
 });
 
+// ---------------------------------------------------------------------------
+// Plan item 1.1 — this week's picture and the next two stay offline
+// ---------------------------------------------------------------------------
+//
+// With pictures out of the install, the week she is on would only be offline
+// after she had opened it online. So while the app is in use (any same-origin
+// request this worker sees), the worker reads her week from Dexie and puts
+// that week's pictures and the next two weeks' into the picture caches, through
+// the same strategies the page uses, so the expiration limits count them and a
+// cached file is not downloaded again.
+//
+// `indexedDB.databases()` first: `indexedDB.open("mibebe")` on a phone that has
+// not onboarded yet would create an empty database ahead of Dexie. A browser
+// without `databases()` simply keeps the old behaviour of "seen once online".
+// Short, because an attempt that ran mid-onboarding (no week yet) must not
+// hold off the one right after it; each attempt is one small IndexedDB read.
+const WARM_RETRY_MS = 2_000;
+const WARM_REFRESH_MS = 6 * 60 * 60 * 1000;
+let lastWarmAttempt = 0;
+let warmedWeek: { week: number; at: number } | null = null;
+let warming: Promise<void> | null = null;
+
+async function currentWeekForWarm(): Promise<number | null> {
+  if (typeof indexedDB.databases !== "function") return null;
+  const names = (await indexedDB.databases()).map((db) => db.name);
+  if (!names.includes("mibebe")) return null;
+  const { week, birthDate } = await readLocalReminderState();
+  return birthDate === null ? week : null;
+}
+
+async function warmWeekPictures(event: FetchEvent): Promise<void> {
+  const week = await currentWeekForWarm();
+  if (week === null) return;
+  const now = Date.now();
+  if (warmedWeek && warmedWeek.week === week && now - warmedWeek.at < WARM_REFRESH_MS) return;
+  // Not the FetchEvent itself: Serwist's StrategyHandler answers ANY request
+  // handled under a navigation FetchEvent with that navigation's preload
+  // response, so the pictures failed with "no-response" or, worse, were
+  // stored as the page's HTML. Only the lifetime extension is borrowed.
+  const lifetime = { waitUntil: (promise: Promise<unknown>) => event.waitUntil(promise) } as unknown as ExtendableEvent;
+  let complete = true;
+  for (const url of upcomingWeekPictureUrls(week)) {
+    const strategy = url.startsWith("/assets/semanas/") ? weekPictures : assetPictures;
+    try {
+      await strategy.handle({ request: new Request(url), event: lifetime });
+    } catch {
+      // Offline or a missing file: try again on a later request.
+      complete = false;
+    }
+  }
+  if (complete) warmedWeek = { week, at: now };
+}
+
+self.addEventListener("fetch", (event: FetchEvent) => {
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/_next/static/")) return;
+  const now = Date.now();
+  if (warming || now - lastWarmAttempt < WARM_RETRY_MS) return;
+  lastWarmAttempt = now;
+  warming = warmWeekPictures(event).catch(() => undefined).finally(() => { warming = null; });
+  event.waitUntil(warming);
+});
+
+// After the warm-up listener, on purpose: in Chromium a `fetch` listener added
+// after Serwist's never ran (checked with console output from the worker:
+// "early" logged for every request, "late" for none), so the order matters.
 serwist.addEventListeners();
 
 // ---------------------------------------------------------------------------

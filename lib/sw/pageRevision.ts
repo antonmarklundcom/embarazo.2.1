@@ -33,9 +33,9 @@ export function pageRevision(entries: readonly ManifestEntry[]): string {
 /**
  * Plan item 1.4 — a page's revision from its OWN prerendered HTML, so a
  * deploy that leaves a page unchanged does not make every phone download it
- * again. NOT WIRED YET: the HTML only exists after `next build` prerenders,
- * which is after the service worker is bundled, so using this needs a
- * post-build step (see the plan 1.4 PR).
+ * again. The HTML only exists after `next build` prerenders, which is after
+ * the service worker is bundled, so `scripts/sw-page-revisions.mts` runs this
+ * as the `postbuild` step and writes the result into public/sw.js.
  *
  * Next writes the build id into every page's flight data; it is taken out
  * before hashing, because a page that differs only by it references the same
@@ -54,8 +54,18 @@ export function pageRevisionsFromHtml(
   return pages.map(({ url, html }) => ({ url, revision: htmlRevision(html, buildId) }));
 }
 
-/** Page routes as revisioned precache entries. */
-export function revisionedPages(routes: readonly string[], entries: readonly ManifestEntry[]): { url: string; revision: string }[] {
-  const revision = pageRevision(entries);
-  return routes.map((url) => ({ url, revision }));
+/**
+ * Page routes as revisioned precache entries: each page's own content revision
+ * when the postbuild step supplied one, else the build-wide revision.
+ */
+export function revisionedPages(
+  routes: readonly string[],
+  entries: readonly ManifestEntry[],
+  perPage: Readonly<Record<string, string>> | null = null,
+): { url: string; revision: string }[] {
+  const buildWide = pageRevision(entries);
+  return routes.map((url) => {
+    const own = perPage?.[url];
+    return { url, revision: typeof own === "string" && own.length > 0 ? own : buildWide };
+  });
 }

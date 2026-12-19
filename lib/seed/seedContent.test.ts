@@ -43,6 +43,11 @@ describe("seed content validated at build time", () => {
     expect(validateContentArray("articles", broken, ArticleSchema, (a) => a.slug).errors.length).toBeGreaterThan(0);
     const { scripts } = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { scripts: Record<string, string> };
     expect(scripts.prebuild).toContain("scripts/validate-content.mts");
+    // The search index (PR 212) is built from content, so only from content
+    // that has passed validation.
+    if (scripts.prebuild.includes("build-search-index")) {
+      expect(scripts.prebuild.indexOf("validate-content")).toBeLessThan(scripts.prebuild.indexOf("build-search-index"));
+    }
   });
 
   it("the modules no longer import the schema module at runtime", () => {

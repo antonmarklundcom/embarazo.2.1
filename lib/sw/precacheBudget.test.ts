@@ -4,18 +4,23 @@ import { describe, expect, it } from "vitest";
 
 import { MAX_WEEK, MIN_WEEK } from "@/lib/pregnancy";
 import { WEEKS_AHEAD, upcomingWeekPictureUrls, weekPictureUrls } from "@/lib/sw/weekPictures";
+import { computePageRevisions, precachedRoutes } from "@/scripts/sw-page-revisions.mts";
 
 // Plan item 1.1 — cut the install to under 3 MB.
 //
 // The service worker build writes the precache list into `public/sw.js`. This
 // reads it back, sizes every entry from the files the build served it from,
-// and fails above the budget or if a social card (`*-og.jpg`) is listed. The
-// built half is skipped on a checkout that has not run `npm run build`
-// (`public/sw.js` is git-ignored), which is also why it must be run after a
-// build to mean anything.
+// and fails above the budget or if a social card (`*-og.jpg`) is listed.
+//
+// Plan item 1.10: the built half runs from `npm run verify`, right after the
+// build, with MIBEBE_CHECK_BUILD=1, and then a missing `public/sw.js` is a
+// failure, not a skip. In a plain `npm test` it is skipped, because whatever
+// `public/sw.js` is lying around (git-ignored) may be from an older build.
+// By hand: `npm run build && MIBEBE_CHECK_BUILD=1 npx vitest run lib/sw/precacheBudget.test.ts`.
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const SW_FILE = path.join(ROOT, "public", "sw.js");
+const CHECK_BUILD = process.env.MIBEBE_CHECK_BUILD === "1";
 const PRECACHE_BUDGET_BYTES = 3_000_000;
 
 /** The precache URLs InjectManifest wrote into a built worker. */
@@ -66,9 +71,31 @@ describe("precache budget check", () => {
   });
 });
 
-describe.skipIf(!existsSync(SW_FILE))("the built service worker (after npm run build)", () => {
-  const urls = existsSync(SW_FILE) ? manifestUrls(readFileSync(SW_FILE, "utf8")) : [];
+describe.skipIf(!CHECK_BUILD)("the built service worker (npm run verify, after the build)", () => {
+  const source = existsSync(SW_FILE) ? readFileSync(SW_FILE, "utf8") : "";
+  const urls = manifestUrls(source);
   const sizeOf = (url: string) => statSync(fileForUrl(url, ROOT)).size;
+
+  it("exists", () => {
+    expect(existsSync(SW_FILE), `${SW_FILE} — run npm run build first`).toBe(true);
+  });
+
+  // Plan item 1.4 follow-up: every precached page carries the revision of its
+  // own HTML, written in by the postbuild step.
+  it("gives every precached page the revision of its own content", () => {
+    expect(source, "the postbuild step did not replace the placeholder").not.toContain("__MIBEBE_PAGE_REVISIONS__");
+    const literal = source.match(/JSON\.parse\(("\{\\"\/\\":[^)]*")\)/)?.[1];
+    expect(literal, "no page-revision map found in public/sw.js").toBeTruthy();
+    const revisions = JSON.parse(JSON.parse(literal!)) as Record<string, string>;
+    const routes = precachedRoutes(ROOT);
+    const buildId = readFileSync(path.join(ROOT, ".next", "BUILD_ID"), "utf8").trim();
+    const fromHtml = computePageRevisions(path.join(ROOT, ".next", "server", "app"), routes, buildId);
+    expect(Object.keys(revisions).sort()).toEqual([...routes].sort());
+    for (const route of routes) {
+      expect(revisions[route], route).toMatch(/^[0-9a-z]+$/);
+      expect(revisions[route], route).toBe(fromHtml[route]);
+    }
+  });
 
   it("stays under the budget and lists no social card", () => {
     expect(urls.length).toBeGreaterThan(0);

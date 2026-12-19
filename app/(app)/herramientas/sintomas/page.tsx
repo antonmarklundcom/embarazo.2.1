@@ -19,6 +19,7 @@ import { SymptomInsight } from "@/components/SymptomInsight";
 // recording with it. Two surfaces that write the same field have to agree on
 // what each face means.
 import { MOODS, moodEmoji, moodLabel } from "@/lib/mood";
+import { isBirthStory } from "@/lib/journal/birthStory";
 
 function fmtDate(ts: number): string {
   return new Date(ts).toLocaleDateString("es-PY", {
@@ -100,7 +101,8 @@ export default function SintomasPage() {
     if (id) await softDelete("journalEntries", id);
   }
 
-  const list = notDeleted(entries);
+  // Plan 4.3: the birth story is a journal row with its own page.
+  const list = notDeleted(entries).filter((entry) => !isBirthStory(entry));
 
   return (
     <div className="space-y-5">

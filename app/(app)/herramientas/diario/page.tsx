@@ -5,6 +5,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 
 import { db, notDeleted, softDelete, type JournalEntry } from "@/lib/db";
 import { useJournalNote } from "@/lib/journal/useJournalNote";
+import { isBirthStory } from "@/lib/journal/birthStory";
 import { useProfile } from "@/lib/useProfile";
 import { encryptNote, isPinSet, isUnlocked, unlock } from "@/lib/crypto";
 import { SyncConflicts } from "@/components/SyncConflicts";
@@ -46,8 +47,9 @@ export default function DiarioPage() {
   );
 
   // Only the free-text entries: this screen is the blank page, not the log.
+  // Plan 4.3: the birth story is a journal row too, but it has its own page.
   const diary = (entries ?? []).filter(
-    (entry) => entry.note && entry.symptoms.length === 0 && !entry.mood,
+    (entry) => entry.note && entry.symptoms.length === 0 && !entry.mood && !isBirthStory(entry),
   );
 
   async function save() {

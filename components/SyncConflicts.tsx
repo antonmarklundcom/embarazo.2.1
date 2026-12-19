@@ -4,6 +4,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 
 import { db } from "@/lib/db";
 import { discardConflict, restoreConflict } from "@/lib/sync/client";
+import { isBirthStory } from "@/lib/journal/birthStory";
 
 // BUILD-PLAN A3. "Journal-note conflicts are kept as a `conflicts` row and
 // surfaced, never silently dropped" — this is the surfacing half. Without a
@@ -21,10 +22,13 @@ function formatDate(ms: number): string {
   });
 }
 
-export function SyncConflicts() {
+export function SyncConflicts({ birthStory = false }: { birthStory?: boolean } = {}) {
+  // Plan 4.3: a kept copy of her birth story shows on its own page only,
+  // never under the diary or the symptom log.
   const conflicts = useLiveQuery(
-    () => db().conflicts.where("resolved").equals(0).toArray(),
-    [],
+    async () => (await db().conflicts.where("resolved").equals(0).toArray())
+      .filter((conflict) => isBirthStory(conflict.localPayload) === birthStory),
+    [birthStory],
   );
 
   if (!conflicts || conflicts.length === 0) return null;

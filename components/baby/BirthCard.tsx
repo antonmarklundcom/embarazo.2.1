@@ -7,11 +7,13 @@ import {
   birthDateBounds,
   isValidBirthDate,
   offersBirthCard,
+  offersBirthLink,
   parseDateInput,
 } from "@/lib/baby/age";
 import { recordBirth } from "@/lib/baby/record";
 
 // Growth plan item 9 ("Ya nació", G1) — the quiet question on Hoy from week 37.
+// Plan 2.3: from 22+0 to week 36 it is a small link that opens the same form.
 //
 // Nothing changes until she taps "Sí, ya nació" and saves a date: no prompt,
 // no guess from the due date. The date defaults to today and can be set back
@@ -33,7 +35,21 @@ export function BirthCard({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  if (!offersBirthCard(week, birthDate)) return null;
+  const card = offersBirthCard(week, birthDate);
+  // Plan 2.3: before week 37, only a quiet link that opens the same form.
+  const link = !card && offersBirthLink(week, birthDate, lmpDate);
+  if (!card && !link) return null;
+  if (link && !open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="min-h-[44px] px-1 text-sm font-medium text-petrol underline underline-offset-4"
+      >
+        ¿Ya nació tu bebé?
+      </button>
+    );
+  }
 
   const { min, max } = birthDateBounds(lmpDate);
 

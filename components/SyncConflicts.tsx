@@ -50,7 +50,7 @@ export function SyncConflicts() {
               key={conflict.id}
               className="rounded-tile border border-black/10 bg-cream p-3"
             >
-              <p className="text-[11px] text-muted">
+              <p className="text-xs text-muted">
                 Tu versión del {formatDate(conflict.localUpdatedAt)}
               </p>
               <p className="mt-1 whitespace-pre-wrap text-sm text-ink">

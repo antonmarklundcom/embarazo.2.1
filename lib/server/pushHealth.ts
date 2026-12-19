@@ -27,7 +27,7 @@ export interface SubscriptionFact {
 /** Reminder counts for one category, already aggregated by the store. */
 export interface ReminderCounts {
   category: PushCategory;
-  /** fireAt <= now and sentAt is null. */
+  /** Due and unfinished, including in-flight and abandoned leases. */
   dueUnsent: number;
   /** Of those, fireAt more than 1 h ago. */
   dueUnsentOverHour: number;
@@ -173,11 +173,11 @@ export function drizzlePushHealthStore(database: Database): PushHealthStore {
       const rows = await database
         .select({
           category: pushReminders.category,
-          dueUnsent: sql<number>`sum(case when ${pushReminders.sentAt} is null and ${pushReminders.fireAt} <= ${nowMs} then 1 else 0 end)`,
-          dueUnsentOverHour: sql<number>`sum(case when ${pushReminders.sentAt} is null and ${pushReminders.fireAt} <= ${hourAgo} then 1 else 0 end)`,
-          sentLast24h: sql<number>`sum(case when ${pushReminders.sentAt} >= ${dayAgo} then 1 else 0 end)`,
-          sentLast7d: sql<number>`sum(case when ${pushReminders.sentAt} >= ${weekAgo} then 1 else 0 end)`,
-          lastSentAt: sql<number | null>`max(${pushReminders.sentAt})`,
+          dueUnsent: sql<number>`sum(case when (${pushReminders.sentAt} is null or ${pushReminders.sentAt} < 0) and ${pushReminders.fireAt} <= ${nowMs} then 1 else 0 end)`,
+          dueUnsentOverHour: sql<number>`sum(case when (${pushReminders.sentAt} is null or ${pushReminders.sentAt} < 0) and ${pushReminders.fireAt} <= ${hourAgo} then 1 else 0 end)`,
+          sentLast24h: sql<number>`sum(case when ${pushReminders.sentAt} > 0 and ${pushReminders.sentAt} >= ${dayAgo} then 1 else 0 end)`,
+          sentLast7d: sql<number>`sum(case when ${pushReminders.sentAt} > 0 and ${pushReminders.sentAt} >= ${weekAgo} then 1 else 0 end)`,
+          lastSentAt: sql<number | null>`max(case when ${pushReminders.sentAt} > 0 then ${pushReminders.sentAt} end)`,
         })
         .from(pushReminders)
         .groupBy(pushReminders.category);

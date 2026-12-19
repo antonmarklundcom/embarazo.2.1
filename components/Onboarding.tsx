@@ -629,7 +629,7 @@ export function Onboarding({
         </div>
       )}
 
-      <p className="mt-4 px-2 text-center text-[11px] leading-relaxed text-muted">
+      <p className="mt-4 px-2 text-center text-xs leading-relaxed text-muted">
         {APP_NAME} es informativo y no reemplaza la atención de un profesional de la
         salud. No realiza diagnósticos. Al continuar, aceptás nuestra{" "}
         <Link href="/privacidad" className="underline">

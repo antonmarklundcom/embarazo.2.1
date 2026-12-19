@@ -292,7 +292,7 @@ export default function ResumenPage() {
           <p className="mt-0.5 text-xs text-muted">
             Generado el {fmtDateTime(generatedAt)}
           </p>
-          <p className="mt-1 text-[11px] leading-relaxed text-muted">
+          <p className="mt-1 text-xs leading-relaxed text-muted">
             Generado por la app — para uso informativo, no reemplaza la
             evaluación médica.
           </p>
@@ -426,7 +426,7 @@ export default function ResumenPage() {
 
         <Notes enabled={sections.notes} entries={notesWithText} picked={pickedNotes} />
 
-        <footer className="border-t border-black/10 pt-3 text-[11px] leading-relaxed text-muted">
+        <footer className="border-t border-black/10 pt-3 text-xs leading-relaxed text-muted">
           Generado por la app — para uso informativo, no reemplaza la evaluación
           médica. Este resumen organiza los datos que la persona registró; no
           interpreta resultados ni indica si algo es normal o anormal.

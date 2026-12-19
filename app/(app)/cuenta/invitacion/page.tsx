@@ -34,7 +34,7 @@ export default function InvitacionPage() {
   return (
     <div className="space-y-5">
       <header className="px-1">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Invitación
         </p>
         <h1 className="mt-1 text-2xl font-black tracking-tight text-ink">

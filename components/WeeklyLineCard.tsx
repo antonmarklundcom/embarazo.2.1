@@ -24,7 +24,7 @@ export function WeeklyLineCard({ week }: { week: number }) {
     >
       <h2
         id="esta-semana"
-        className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+        className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
       >
         Esta semana
       </h2>

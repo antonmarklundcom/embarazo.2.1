@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { drizzle } from "drizzle-orm/mysql2";
+import type { Connection } from "mysql2/promise";
+import { schema } from "./schema";
 import {
+  drizzlePushHealthStore,
   pushHealth,
   summarisePushHealth,
   type PushHealthStore,
@@ -130,4 +134,18 @@ describe("what the module may read", () => {
     const mentions = source.match(/\.userId\b[^\n]*/g) ?? [];
     for (const line of mentions) expect(line).toContain("is not null");
   });
+});
+
+it("counts leases as unfinished and excludes them from both sent windows and the latest stamp", async () => {
+  let statement = "";
+  const database = drizzle({
+    async query(query: { sql: string }) {
+      statement = query.sql;
+      return [[], []];
+    },
+  } as unknown as Connection, { schema, mode: "default" });
+  await drizzlePushHealthStore(database).reminderCounts(NOW.getTime());
+  expect(statement.match(/`sentAt` is null or [^ ]*`sentAt` < 0/g)).toHaveLength(2);
+  expect(statement.match(/`sentAt` > 0/g)).toHaveLength(3);
+  expect(statement).toContain("max(case when");
 });

@@ -136,7 +136,7 @@ export default function EventosPage() {
       )}
 
       {!catalogueEmpty && (
-        <p className="text-[11px] leading-relaxed text-muted">
+        <p className="text-xs leading-relaxed text-muted">
           Los eventos son seleccionados por el equipo de {APP_NAME} y pueden
           incluir propuestas patrocinadas, siempre señaladas como
           “Patrocinado”. La información es referencial.

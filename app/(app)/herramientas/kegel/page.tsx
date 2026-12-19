@@ -54,7 +54,7 @@ export default function KegelPage() {
       </header>
 
       <section className="rounded-card border border-line bg-white p-4">
-        <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Nivel
         </h2>
         <div className="mt-2.5 flex gap-2">
@@ -90,7 +90,7 @@ export default function KegelPage() {
         className={`rounded-card p-6 text-center transition-colors ${phase.tone}`}
         aria-live="polite"
       >
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           {startedAt === null
             ? "Cuando estés lista"
             : `Repetición ${step.repetition} de ${level.repetitions}`}
@@ -134,7 +134,7 @@ export default function KegelPage() {
           <li>Soltá del todo entre una y otra. El descanso es parte del ejercicio.</li>
           <li>Podés hacerlos sentada, acostada de costado o parada, donde estés.</li>
         </ol>
-        <p className="mt-3 text-[11px] leading-relaxed text-muted">
+        <p className="mt-3 text-xs leading-relaxed text-muted">
           No los hagas mientras hacés pis: eso sí puede hacerte mal. Si tenés
           dolor, sangrado o te indicaron reposo, consultá antes en tu control.
         </p>

@@ -11,11 +11,10 @@
 
 export type ManifestEntry = string | { url: string; revision?: string | null };
 
-/** FNV-1a over every entry's URL and revision, as a short base-36 string. */
-export function pageRevision(entries: readonly ManifestEntry[]): string {
+/** FNV-1a over a list of strings, as a short base-36 string. */
+function fnv(texts: Iterable<string>): string {
   let hash = 0x811c9dc5;
-  for (const entry of entries) {
-    const text = typeof entry === "string" ? entry : `${entry.url}#${entry.revision ?? ""}`;
+  for (const text of texts) {
     for (let i = 0; i < text.length; i += 1) {
       hash ^= text.charCodeAt(i);
       hash = Math.imul(hash, 0x01000193);
@@ -24,6 +23,35 @@ export function pageRevision(entries: readonly ManifestEntry[]): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(36);
+}
+
+/** FNV-1a over every entry's URL and revision, as a short base-36 string. */
+export function pageRevision(entries: readonly ManifestEntry[]): string {
+  return fnv(entries.map((entry) => (typeof entry === "string" ? entry : `${entry.url}#${entry.revision ?? ""}`)));
+}
+
+/**
+ * Plan item 1.4 — a page's revision from its OWN prerendered HTML, so a
+ * deploy that leaves a page unchanged does not make every phone download it
+ * again. NOT WIRED YET: the HTML only exists after `next build` prerenders,
+ * which is after the service worker is bundled, so using this needs a
+ * post-build step (see the plan 1.4 PR).
+ *
+ * Next writes the build id into every page's flight data; it is taken out
+ * before hashing, because a page that differs only by it references the same
+ * chunk URLs and shows the same content. Anything else that differs — text, a
+ * chunk hash, a stylesheet — changes the revision.
+ */
+export function htmlRevision(html: string, buildId: string): string {
+  return fnv([buildId ? html.split(buildId).join("") : html]);
+}
+
+/** Every page with the revision of its own HTML. */
+export function pageRevisionsFromHtml(
+  pages: readonly { url: string; html: string }[],
+  buildId: string,
+): { url: string; revision: string }[] {
+  return pages.map(({ url, html }) => ({ url, revision: htmlRevision(html, buildId) }));
 }
 
 /** Page routes as revisioned precache entries. */

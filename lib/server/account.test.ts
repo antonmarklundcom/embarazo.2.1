@@ -1,12 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  finishMaintenanceDeletions,
   TABLE_DISPOSITION,
   deleteAccountData,
   type AccountDeleteExecutor,
 } from "./account";
 import { ERASED_AI_USER } from "./aiBaby";
 import { schema } from "./schema";
+import { drizzle } from "drizzle-orm/mysql2";
+import type { Connection } from "mysql2/promise";
+
+const provider = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("./photoStorage", () => ({ deleteObject: provider }));
 
 // BUILD-PLAN A5: "deletion leaves zero rows for that user, verified by a test".
 //
@@ -558,4 +564,73 @@ describe("deleteAccountData", () => {
     const second = await deleteAccountData(db.executor, VICTIM);
     expect(Object.values(second).every((n) => n === 0)).toBe(true);
   });
+});
+
+it("rolls back one broken account, finishes the next and skips an already completed one", async () => {
+  const attempts: string[] = [];
+  const removed: unknown[] = [];
+  const client = {
+    async query(query: { sql: string }, params: unknown[] = []) {
+      const sql = query.sql;
+      if (sql.startsWith("select") && sql.includes("from `users`") && sql.includes("order by")) {
+        expect(sql).toContain("rand()");
+        return [[["first"], ["second"], ["gone"]], []];
+      }
+      if (sql.includes("for update")) {
+        const id = String(params[0]);
+        attempts.push(id);
+        if (id === "first") throw new Error("private account details");
+        return [id === "gone" ? [] : [[id]], []];
+      }
+      if (sql.startsWith("select")) return [[], []];
+      if (sql.startsWith("delete from `users`")) removed.push(params[0]);
+      return [{ affectedRows: 1 }, []];
+    },
+  };
+  const db = drizzle(client as unknown as Connection, { schema, mode: "default" });
+  await expect(finishMaintenanceDeletions(db, new Date(), Infinity)).rejects.toThrow(/^deletions$/);
+  expect(attempts).toEqual(["first", "second", "gone"]);
+  expect(removed).toEqual(["second"]);
+});
+
+it("starts no further SQL after a slow account query exhausts the deadline", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const late: string[] = [];
+  const client = {
+    async query({ sql }: { sql: string }) {
+      if (now >= 25_000 && !["rollback", "commit"].includes(sql)) late.push(sql.split(" ")[0]!);
+      if (sql.includes("order by")) return [[["slow"], ["later"]], []];
+      if (sql.includes("for update")) return [[["slow"]], []];
+      if (sql.startsWith("update `users`")) now = 26_000;
+      if (sql.startsWith("select")) return [[], []];
+      return [{ affectedRows: 1 }, []];
+    },
+  };
+  try {
+    const db = drizzle(client as unknown as Connection, { schema, mode: "default" });
+    await expect(finishMaintenanceDeletions(db, new Date(), 25_000)).rejects.toThrow();
+    expect(late).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("commits the winning account deletion before calling storage", async () => {
+  const events: string[] = [];
+  provider.mockImplementationOnce(async () => { events.push("storage"); return true; });
+  const client = {
+    async query({ sql }: { sql: string }) {
+      if (sql.includes("order by") || sql.includes("for update")) return [[["pending"]], []];
+      if (sql === "begin" || sql === "commit") events.push(sql);
+      if (sql.startsWith("select") && sql.includes("from `photoBlobs`")) {
+        return [[["photoEntries", "record", "fixture", 1]], []];
+      }
+      if (sql.startsWith("select")) return [[], []];
+      return [{ affectedRows: 1 }, []];
+    },
+  };
+  const db = drizzle(client as unknown as Connection, { schema, mode: "default" });
+  expect(await finishMaintenanceDeletions(db, new Date(), Infinity)).toBe(1);
+  expect(events).toEqual(["begin", "commit", "storage"]);
 });

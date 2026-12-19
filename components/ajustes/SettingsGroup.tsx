@@ -13,7 +13,7 @@ export function SettingsGroup({
 }) {
   return (
     <div className="space-y-3">
-      <h2 className="px-1 text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <h2 className="px-1 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         {title}
       </h2>
       <div className="space-y-3">{children}</div>

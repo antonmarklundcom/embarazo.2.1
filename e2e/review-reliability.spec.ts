@@ -8,31 +8,39 @@ async function signedIn(context: BrowserContext) {
     ? { results: [], serverTime: Date.now(), accountId: owner.accountId }
     : { records: [], serverTime: Date.now(), accountId: owner.accountId } }));
 }
-test("same-owner focus recheck locks but retains diary draft and focus", async ({ page, context }) => {
+// Plan 1.3: a same-owner recheck runs in the background (at most every 5
+// minutes on focus; the clock makes it due) and never hides the screen.
+test("same-owner focus recheck keeps the diary draft visible, usable and focused", async ({ page, context }) => {
+  await page.clock.install();
   await completeOnboarding(page);
   await signedIn(context);
   await page.goto("/herramientas/diario");
   const note = page.locator("#entrada");
   await note.fill("Synthetic draft remains private");
   let release!: () => void;
+  let asked = 0;
   const delay = new Promise<void>(resolve => { release = resolve; });
-  await context.route("**/api/v1/auth-status", async route => { await delay; await route.fulfill({ json: owner }).catch(() => {}); });
+  await context.route("**/api/v1/auth-status", async route => { asked += 1; await delay; await route.fulfill({ json: owner }).catch(() => {}); });
+  await page.clock.fastForward("05:01");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByText("Comprobando tu cuenta…", { exact: true })).toBeVisible();
-  await expect(note).toHaveCount(1);
-  await expect(note).toBeHidden();
+  await expect.poll(() => asked).toBeGreaterThan(0);
+  await expect(page.getByText("Comprobando tu cuenta…", { exact: true })).toHaveCount(0);
+  await expect(note).toBeVisible();
+  await note.pressSequentially(" más");
   release();
   await expect(note).toBeVisible();
-  await expect(note).toHaveValue("Synthetic draft remains private");
+  await expect(note).toHaveValue("Synthetic draft remains private más");
   await expect(note).toBeFocused();
 });
 test("connected-but-unreachable verification admits only a valid owner grant; explicit 401 revokes", async ({ page, context }) => {
+  await page.clock.install();
   await completeOnboarding(page);
   await signedIn(context);
   await page.goto("/herramientas/diario");
   await page.locator("#entrada").fill("Keep during network failure");
   expect(await page.evaluate(() => navigator.onLine)).toBe(true);
   await context.route("**/api/v1/auth-status", route => route.abort());
+  await page.clock.fastForward("05:01");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByText("Sin internet: estás viendo los registros guardados de tu cuenta.")).toBeVisible();
   await expect(page.locator("#entrada")).toHaveValue("Keep during network failure");

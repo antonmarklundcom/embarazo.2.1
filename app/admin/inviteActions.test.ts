@@ -18,7 +18,20 @@ const state = vi.hoisted(() => ({
 }));
 
 const dialect = new MySqlDialect();
-const fakeDb = {
+const fakeDb: Record<string, unknown> = {
+  // PR 188: the change and its audit row are one transaction; a throw rolls
+  // both back.
+  transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+    const rows = state.rows.map((item) => ({ ...item }));
+    const audits = [...state.audits];
+    try {
+      return await work(fakeDb);
+    } catch (error) {
+      state.rows = rows;
+      state.audits = audits;
+      throw error;
+    }
+  },
   update: () => ({
     set: (fields: Record<string, unknown>) => ({
       where: async (clause: unknown) => {

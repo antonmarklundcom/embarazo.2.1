@@ -27,7 +27,7 @@ export function RecomendadosRail({ trimester }: { trimester?: Trimester }) {
       <div className="flex items-baseline justify-between">
         <h2
           id="recomendados"
-          className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+          className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
         >
           Recomendados
         </h2>

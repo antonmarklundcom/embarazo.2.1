@@ -51,7 +51,7 @@ export function FamilyCard({ members }: { members: FamilyMember[] }) {
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             Tu familia
           </p>
           <h3 className="mt-2 text-xl font-extrabold leading-snug tracking-tight text-ink">

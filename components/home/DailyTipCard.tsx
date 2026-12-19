@@ -18,7 +18,7 @@ export function DailyTipCard({ text, tipId }: { text: string; tipId?: string }) 
 
   return (
     <section aria-labelledby="tip-de-hoy" className="rounded-card border border-line bg-white p-4">
-      <p id="tip-de-hoy" className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p id="tip-de-hoy" className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Tip de hoy
       </p>
       {imageId && (

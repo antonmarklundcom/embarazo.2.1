@@ -67,6 +67,15 @@ describe.skipIf(!mysqlEnabled)("identity on a real database", () => {
     return id;
   }
 
+  it("overlapping maintenance counts a pending deletion once and respects the grace period", async () => {
+    const id = await user("maintenance@example.test");
+    await account.drizzleAccountExecutor(db.db()).markDeleting(id);
+    const run = (cutoff: Date) => account.finishMaintenanceDeletions(db.db(), cutoff, performance.now() + 25_000);
+    expect(await run(new Date(Date.now() - 600_000))).toBe(0);
+    const cutoff = new Date(Date.now() + 60_000);
+    expect((await Promise.all([run(cutoff), run(cutoff)])).sort()).toEqual([0, 1]);
+  });
+
   it("F02: after erasure the old token resolves to nobody", async () => {
     const id = await user("f02@example.test");
     const token = { sub: id, sessionVersion: 0 };

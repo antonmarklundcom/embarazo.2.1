@@ -91,7 +91,13 @@ async function currentGeneration(transaction: Database, userId: string): Promise
 }
 
 /** Retry cleanup fairly; retain every capability's key, including live photos. */
-export async function retryUploadIntents(database: Database, now: number, limit = 20): Promise<number> {
+export async function retryUploadIntents(
+  database: Database, now: number, limit = 20, deadline = Infinity,
+): Promise<number> {
+  function checkDeadline() {
+    if (performance.now() >= deadline) throw new Error("deadline");
+  }
+  checkDeadline();
   const candidates = await database.select({ userId: photoBlobs.userId, store: photoBlobs.store, recordId: photoBlobs.recordId })
     .from(photoBlobs).where(and(
       like(photoBlobs.store, `${PREFIX}%`),
@@ -99,34 +105,56 @@ export async function retryUploadIntents(database: Database, now: number, limit 
       lt(photoBlobs.serverUpdatedAt, now - UPLOAD_CLEANUP_RETRY_MS),
     )).orderBy(asc(photoBlobs.serverUpdatedAt)).limit(limit);
   let cleaned = 0;
+  let failed = false;
   for (const candidate of candidates) {
+    // 0.6: per-generation store names (`upload:<store>:g<N>`).
     const photoStore = intentPhotoStore(candidate.store);
     if (!photoStore) continue;
-    cleaned += await database.transaction(async (transaction) => {
-      // Same user -> photo lock order as signing/confirmation, including a
-      // deleting account. One provider DELETE is bounded to ten seconds.
-      const owners = await transaction.select({ deletedAt: users.deletedAt }).from(users)
-        .where(eq(users.id, candidate.userId)).limit(1).for("update");
-      const key = and(eq(photoBlobs.userId, candidate.userId), eq(photoBlobs.store, candidate.store), eq(photoBlobs.recordId, candidate.recordId));
-      const rows = await transaction.select().from(photoBlobs).where(key).limit(1).for("update");
-      const intent = rows[0];
-      if (!intent || uploadRetentionUntil(intent.updatedAt) > now || intent.serverUpdatedAt >= now - UPLOAD_CLEANUP_RETRY_MS) return 0;
-      const photos = await transaction.select({ deletedAt: photoBlobs.deletedAt, objectKey: photoBlobs.objectKey }).from(photoBlobs)
-        .where(and(eq(photoBlobs.userId, candidate.userId), eq(photoBlobs.store, photoStore), eq(photoBlobs.recordId, candidate.recordId))).limit(1);
-      // 0.6: live only when the live photo IS this intent's object, and its
-      // generation has not been switched off. A live copy under another
-      // generation's key does not protect this one.
-      const generation = owners[0] ? await currentGeneration(transaction, candidate.userId) : null;
-      const retired = generation !== null && generationOfKey(intent.objectKey) < generation;
-      const live = owners[0]?.deletedAt === null && photos[0]?.deletedAt === null
-        && (photos[0]?.objectKey ?? intent.objectKey) === intent.objectKey && !retired;
-      const deleted = !live && await deleteObject(candidate.userId, intent.objectKey);
-      // Rotate successful, failed and live checks alike, so the first twenty
-      // keys cannot starve later obligations. Never remove this retry pointer.
-      await transaction.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);
-      return deleted ? 1 : 0;
-    });
+    if (performance.now() + 10_000 >= deadline) throw new Error("deadline");
+    try {
+      cleaned += await database.transaction(async (transaction) => {
+        // Same user -> photo lock order as signing/confirmation, including a
+        // deleting account. One provider DELETE is bounded to ten seconds.
+        checkDeadline();
+        const owners = await transaction.select({ deletedAt: users.deletedAt }).from(users)
+          .where(eq(users.id, candidate.userId)).limit(1).for("update");
+        const key = and(eq(photoBlobs.userId, candidate.userId), eq(photoBlobs.store, candidate.store), eq(photoBlobs.recordId, candidate.recordId));
+        checkDeadline();
+        const rows = await transaction.select().from(photoBlobs).where(key).limit(1).for("update");
+        const intent = rows[0];
+        if (!intent || uploadRetentionUntil(intent.updatedAt) > now || intent.serverUpdatedAt >= now - UPLOAD_CLEANUP_RETRY_MS) return 0;
+        checkDeadline();
+        const photos = await transaction.select({ deletedAt: photoBlobs.deletedAt, objectKey: photoBlobs.objectKey }).from(photoBlobs)
+          .where(and(eq(photoBlobs.userId, candidate.userId), eq(photoBlobs.store, photoStore), eq(photoBlobs.recordId, candidate.recordId))).limit(1);
+        // 0.6: live only when the live photo IS this intent's object, and its
+        // generation has not been switched off. A live copy under another
+        // generation's key does not protect this one.
+        checkDeadline();
+        const generation = owners[0] ? await currentGeneration(transaction, candidate.userId) : null;
+        const retired = generation !== null && generationOfKey(intent.objectKey) < generation;
+        const live = owners[0]?.deletedAt === null && photos[0]?.deletedAt === null
+          && (photos[0]?.objectKey ?? intent.objectKey) === intent.objectKey && !retired;
+        let deleted = false;
+        if (!live) {
+          if (performance.now() + 10_000 >= deadline) throw new Error("deadline");
+          try {
+            deleted = await deleteObject(candidate.userId, intent.objectKey);
+          } catch {
+            // Commit the rotation even when the provider throws.
+          }
+          if (!deleted) failed = true;
+        }
+        // Rotate successful, failed and live checks alike, so the first twenty
+        // keys cannot starve later obligations. Never remove this retry pointer.
+        checkDeadline();
+        await transaction.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);
+        return deleted ? 1 : 0;
+      });
+    } catch {
+      failed = true;
+    }
   }
+  if (failed) throw new Error("upload-intents");
   return cleaned;
 }
 
@@ -139,7 +167,8 @@ export async function retryUploadIntents(database: Database, now: number, limit 
  * the row goes. Failures rotate to the back. Without the consent table this
  * is a no-op: nothing can have been switched off under 0.6.
  */
-export async function retryRetiredGenerations(database: Database, now: number, limit = 20): Promise<number> {
+export async function retryRetiredGenerations(database: Database, now: number, limit = 20, deadline = Infinity): Promise<number> {
+  if (performance.now() >= deadline) throw new Error("deadline");
   let candidates: { userId: string; store: string; recordId: string; objectKey: string; generation: number }[];
   try {
     candidates = await database.select({
@@ -164,16 +193,34 @@ export async function retryRetiredGenerations(database: Database, now: number, l
     throw error;
   }
   let deleted = 0;
+  let failed = false;
   for (const row of candidates) {
     if (generationOfKey(row.objectKey) >= row.generation) continue;
+    // Same bound as the other storage queues: one provider DELETE is at most
+    // ten seconds, so stop before a call that could outlive the deadline.
+    if (performance.now() + 10_000 >= deadline) throw new Error("deadline");
     const key = and(eq(photoBlobs.userId, row.userId), eq(photoBlobs.store, row.store), eq(photoBlobs.recordId, row.recordId), eq(photoBlobs.objectKey, row.objectKey));
-    if (await deleteObject(row.userId, row.objectKey)) {
-      await database.delete(photoBlobs).where(key);
-      deleted += 1;
-    } else {
-      await database.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);
+    let gone = false;
+    try {
+      gone = await deleteObject(row.userId, row.objectKey);
+    } catch {
+      // Rotated below and reported, like the other queues (PR 191).
+    }
+    if (performance.now() >= deadline) throw new Error("deadline");
+    try {
+      if (gone) {
+        await database.delete(photoBlobs).where(key);
+        deleted += 1;
+      } else {
+        failed = true;
+        await database.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);
+      }
+    } catch {
+      // One failed row write does not stop the rest of the batch; reported.
+      failed = true;
     }
   }
+  if (failed) throw new Error("retired-generations");
   return deleted;
 }
 

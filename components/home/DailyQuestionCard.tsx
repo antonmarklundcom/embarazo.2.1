@@ -81,14 +81,14 @@ export function DailyQuestionCard({ week, trimester }: { week: number; trimester
 
   return (
     <section aria-labelledby="pregunta-del-dia" className="rounded-card border border-line bg-white p-4">
-      <p id="pregunta-del-dia" className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p id="pregunta-del-dia" className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         {PREGUNTA_COPY.title}
       </p>
       <p className="mt-1.5 text-[15px] font-extrabold leading-snug text-ink">{question.text}</p>
 
       {shares ? (
         <div className="mt-3">
-          <p className="text-[12px] font-extrabold text-petrol">{PREGUNTA_COPY.resultsTitle}</p>
+          <p className="text-xs font-extrabold text-petrol">{PREGUNTA_COPY.resultsTitle}</p>
           <ul className="mt-2 space-y-2" data-poll-results>
             {question.options.map((option) => {
               const mine = option.key === answer;

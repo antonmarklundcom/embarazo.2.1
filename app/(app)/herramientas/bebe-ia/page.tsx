@@ -238,7 +238,7 @@ export default function BebeIaPage() {
             alt="Imagen generada por inteligencia artificial"
             className="w-full rounded-tile"
           />
-          <p className="mt-2 text-[11px] leading-relaxed text-muted">
+          <p className="mt-2 text-xs leading-relaxed text-muted">
             {AI_BABY_LABEL}
           </p>
           <button
@@ -249,7 +249,7 @@ export default function BebeIaPage() {
           >
             {saved ? "Guardada en tu teléfono" : "Guardar en mi teléfono"}
           </button>
-          <p className="mt-2 text-[11px] leading-relaxed text-muted">
+          <p className="mt-2 text-xs leading-relaxed text-muted">
             Si salís sin guardar, la imagen no queda en ningún lado — ni acá ni
             en nuestro servidor.
           </p>

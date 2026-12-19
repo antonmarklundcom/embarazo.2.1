@@ -37,7 +37,7 @@ export function SizeTabs({ week, limbsOnly = false }: { week: number; limbsOnly?
   }
   return <section className="rounded-card border border-line bg-white p-4" aria-labelledby={prefix+"-heading"}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id={prefix+"-heading"} className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">{limbsOnly ? "Su pie y su mano" : "Qué tan grande está"}</h2>
+      <h2 id={prefix+"-heading"} className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">{limbsOnly ? "Su pie y su mano" : "Qué tan grande está"}</h2>
       {!limbsOnly && <ComparisonChoice />}
     </div>
     {tabs.length > 1 && <div role="tablist" aria-label="Medidas del bebé" className="mt-2.5 flex gap-2">
@@ -54,7 +54,7 @@ export function SizeTabs({ week, limbsOnly = false }: { week: number; limbsOnly?
       {current.id==="tamano" && info.week<=3 && <p className="mt-2 text-sm text-muted">{info.week===3?"Es microscópico: todavía no tiene una comparación con frutas.":"En estas semanas todavía no hay embrión para medir."}</p>}
     </div>
     {current.id==="tamano" && switchesMeasurementAt(info.week) && <p className="mt-2 text-xs text-muted">Desde esta semana se mide de la cabeza a los pies; por eso cambia la longitud.</p>}
-    {showFruit && current.id==="tamano" && current.comparison && <p className="mt-2 text-[11px] leading-relaxed text-muted">Las frutas son referencias ilustrativas y varían. Una misma fruta puede aparecer varias semanas; el crecimiento se ve en los cm y g.{info.week>=20?" Desde la semana 20, la fruta orienta sobre el peso, no la longitud.":""}</p>}
-    <p className="mt-2.5 text-[11px] leading-relaxed text-muted">Son promedios aproximados. Cada bebé crece a su ritmo; tu control prenatal es la referencia para tu embarazo.</p>
+    {showFruit && current.id==="tamano" && current.comparison && <p className="mt-2 text-xs leading-relaxed text-muted">Las frutas son referencias ilustrativas y varían. Una misma fruta puede aparecer varias semanas; el crecimiento se ve en los cm y g.{info.week>=20?" Desde la semana 20, la fruta orienta sobre el peso, no la longitud.":""}</p>}
+    <p className="mt-2.5 text-xs leading-relaxed text-muted">Son promedios aproximados. Cada bebé crece a su ritmo; tu control prenatal es la referencia para tu embarazo.</p>
   </section>;
 }

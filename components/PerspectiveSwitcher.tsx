@@ -75,7 +75,7 @@ export function PerspectiveSwitcher({ week, role }: { week: number; role: Role }
 
   return (
     <section aria-label="Esta semana, para cada uno" className="rounded-card border border-line bg-white p-4 text-left text-ink shadow-soft">
-      <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Esta semana, para cada uno
       </h2>
 

@@ -124,7 +124,7 @@ export function WeekHeroImage({
         {withFruit ? (
           <figure className="m-0">
             {stage}
-            <figcaption className={`mx-auto mt-3 max-w-xs text-center text-[11px] font-semibold leading-relaxed ${quiet}`}>
+            <figcaption className={`mx-auto mt-3 max-w-xs text-center text-xs font-semibold leading-relaxed ${quiet}`}>
               {ILLUSTRATION_CAPTION}
             </figcaption>
           </figure>
@@ -134,7 +134,7 @@ export function WeekHeroImage({
       </div>
 
       <div className="mt-4 text-center">
-        <p className={`text-[12px] font-extrabold uppercase tracking-[1.6px] ${quiet}`}>
+        <p className={`text-xs font-extrabold uppercase tracking-[1.6px] ${quiet}`}>
           SEMANA {week} · {trimester}.º TRIMESTRE
         </p>
         <p
@@ -155,7 +155,7 @@ export function WeekHeroImage({
           </p>
         )}
         {lengthCm && (
-          <p className={`mx-auto mt-2 max-w-xs text-[11px] font-semibold leading-relaxed ${quiet}`}>
+          <p className={`mx-auto mt-2 max-w-xs text-xs font-semibold leading-relaxed ${quiet}`}>
             Longitud {measurementNote(week)}
           </p>
         )}
@@ -164,7 +164,7 @@ export function WeekHeroImage({
           // ruler changed, not because the baby doubled in a week, and
           // smoothing it would make every later figure wrong to hide one
           // honest step.
-          <p className={`mx-auto mt-1 max-w-xs text-[11px] font-semibold leading-relaxed ${quiet}`}>
+          <p className={`mx-auto mt-1 max-w-xs text-xs font-semibold leading-relaxed ${quiet}`}>
             Desde esta semana se mide de la cabeza a los pies, por eso el salto.
           </p>
         )}

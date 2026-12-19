@@ -120,7 +120,7 @@ export default async function SemanaPage({
         >
           <h2
             id="preguntar"
-            className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+            className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
           >
             Para preguntar en tu control
           </h2>
@@ -144,7 +144,7 @@ export default async function SemanaPage({
         <section aria-labelledby="para-ellos" className="space-y-2.5">
           <h2
             id="para-ellos"
-            className="px-1 text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+            className="px-1 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
           >
             Para tu pareja y tu familia
           </h2>
@@ -217,7 +217,7 @@ function WeekSection({
 }) {
   return (
     <section className={`rounded-card p-5 ${tone}`}>
-      <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         {label}
       </h2>
       {imageId && (

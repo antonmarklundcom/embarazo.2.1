@@ -238,7 +238,7 @@ export function ShareCard({
         </div>
       )}
 
-      <p className="mt-1 text-[11px] leading-relaxed text-muted">
+      <p className="mt-1 text-xs leading-relaxed text-muted">
         La imagen se arma en tu teléfono y solo lleva la semana
         {offerNickname && withNickname ? " y el apodo" : ""}. La foto no sale
         de acá hasta que vos elegís con quién compartirla.

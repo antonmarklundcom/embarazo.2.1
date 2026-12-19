@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import type { Database } from "@/lib/server/db";
 import { adminDb, recordAudit, requireAdmin } from "@/lib/server/admin";
 import {
   forceResync,
@@ -25,7 +26,7 @@ import {
   answerSchema,
 } from "@/lib/community/questions";
 
-// BUILD-PLAN A7 — the three mutating admin actions.
+// BUILD-PLAN A7 — mutating admin actions.
 //
 // Each one does the same four things in the same order, and the order is the
 // point: authorise (404 for anyone else), validate, act, audit. The audit
@@ -53,6 +54,47 @@ function affectedRows(result: unknown): number {
   const header = Array.isArray(result) ? result[0] : result;
   const rows = (header as { affectedRows?: number } | undefined)?.affectedRows;
   return typeof rows === "number" ? rows : 0;
+}
+
+/**
+ * 0.7 invite UPDATE inside PR 188's audited transaction: before migration
+ * 0019 there is no public id to act on, so support gets the plain message
+ * (correction 14) instead of the generic failure.
+ */
+async function inviteUpdate(run: () => Promise<unknown>): Promise<number> {
+  try {
+    return affectedRows(await run());
+  } catch (error) {
+    if (isSchemaBehindError(error)) throw new ActionRefused(INVITES_UNAVAILABLE);
+    throw error;
+  }
+}
+
+type AdminTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type AuditEntry = Parameters<typeof recordAudit>[1];
+
+class ActionRefused extends Error {}
+
+// Call only after authorization and validation. A failure anywhere, including
+// audit validation or commit, leaves revalidation to a later successful call.
+async function auditedChange(
+  database: Database,
+  action: AuditEntry["action"],
+  change: (tx: AdminTransaction) => Promise<Omit<AuditEntry, "action">>,
+): Promise<AdminActionState | null> {
+  try {
+    await database.transaction(async (tx) => {
+      const entry = await change(tx);
+      await recordAudit(tx, { ...entry, action });
+    });
+    return null;
+  } catch (error) {
+    if (error instanceof ActionRefused) return { error: error.message };
+    // Database messages and stacks may include statement parameters.
+    const errorClass = error instanceof Error ? error.constructor.name : "UnknownError";
+    console.log(JSON.stringify({ action, errorClass }));
+    return { error: "No se pudo guardar el cambio. Volvé a intentarlo." };
+  }
 }
 
 /** Extra days a repaired invite gets. Long enough to be useful once. */
@@ -105,26 +147,22 @@ export async function revokeInvite(
   const parsed = InviteSchema.safeParse({ inviteId: formData.get("inviteId") });
   if (!parsed.success) return { error: "Invitación inválida." };
 
-  let changed: number;
-  try {
-    changed = affectedRows(await database
+  const failure = await auditedChange(database, "invite_revoked", async (tx) => {
+    // Checked inside the transaction, before the audit row is written.
+    const changed = await inviteUpdate(() => tx
       .update(invites)
       .set({ revokedAt: new Date() })
       .where(
         and(eq(invites.publicId, parsed.data.inviteId), isNull(invites.revokedAt)),
       ));
-  } catch (error) {
-    // Correction 14: before migration 0019 there is no public id to act on.
-    if (isSchemaBehindError(error)) return { error: INVITES_UNAVAILABLE };
-    throw error;
-  }
-  if (changed === 0) return { error: "Esa invitación ya estaba anulada o no existe." };
+    if (changed === 0) throw new ActionRefused("Esa invitación ya estaba anulada o no existe.");
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "invite_revoked",
-    meta: { inviteId: parsed.data.inviteId },
+    return {
+      actorUserId: actor.id,
+      meta: { inviteId: parsed.data.inviteId },
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin");
   return { ok: "Invitación anulada." };
@@ -152,13 +190,12 @@ export async function extendInvite(
     Date.now() + INVITE_EXTENSION_DAYS * 24 * 60 * 60 * 1000,
   );
 
-  // 0.7 (A19, correction 12): only an unused, unrevoked invitation, matched
-  // in the UPDATE itself; `revokedAt` is never cleared (support cannot bring
-  // back an invitation she revoked); and never shortened: a live invitation
-  // with more than 7 days left keeps its date (GREATEST).
-  let changed: number;
-  try {
-    changed = affectedRows(await database
+  const failure = await auditedChange(database, "invite_extended", async (tx) => {
+    // 0.7 (A19, correction 12): only an unused, unrevoked invitation, matched
+    // in the UPDATE itself; `revokedAt` is never cleared (support cannot bring
+    // back an invitation she revoked); and never shortened: a live invitation
+    // with more than 7 days left keeps its date (GREATEST).
+    const changed = await inviteUpdate(() => tx
       .update(invites)
       // sql.param with the column as encoder: the same UTC string the column
       // writes, not mysql2's local-time Date formatting.
@@ -168,18 +205,15 @@ export async function extendInvite(
         isNull(invites.acceptedAt),
         isNull(invites.revokedAt),
       )));
-  } catch (error) {
-    if (isSchemaBehindError(error)) return { error: INVITES_UNAVAILABLE };
-    throw error;
-  }
-  // Checked BEFORE reporting success or writing the audit row.
-  if (changed === 0) return { error: "No se puede extender: la invitación fue anulada, ya se usó o no existe." };
+    // Checked inside the transaction, BEFORE the audit row or any success.
+    if (changed === 0) throw new ActionRefused("No se puede extender: la invitación fue anulada, ya se usó o no existe.");
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "invite_extended",
-    meta: { inviteId: parsed.data.inviteId, days: INVITE_EXTENSION_DAYS },
+    return {
+      actorUserId: actor.id,
+      meta: { inviteId: parsed.data.inviteId, days: INVITE_EXTENSION_DAYS },
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin");
   return { ok: `Invitación reactivada por ${INVITE_EXTENSION_DAYS} días.` };
@@ -231,19 +265,21 @@ export async function answerQuestion(
     };
   }
 
-  const done = await approveQuestion(
-    drizzleQuestionsBackend(database),
-    parsed.data.questionId,
-    actor.id,
-    parsed.data.answer,
-  );
-  if (!done) return { error: "No encontramos esa pregunta." };
+  const failure = await auditedChange(database, "question_approved", async (tx) => {
+    const done = await approveQuestion(
+      drizzleQuestionsBackend(tx),
+      parsed.data.questionId,
+      actor.id,
+      parsed.data.answer,
+    );
+    if (!done) throw new ActionRefused("No encontramos esa pregunta.");
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "question_approved",
-    meta: { questionId: parsed.data.questionId },
+    return {
+      actorUserId: actor.id,
+      meta: { questionId: parsed.data.questionId },
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin/preguntas");
   return { ok: "Publicada." };
@@ -269,18 +305,20 @@ export async function declineQuestion(
   });
   if (!parsed.success) return { error: "Pedido inválido." };
 
-  const done = await rejectQuestion(
-    drizzleQuestionsBackend(database),
-    parsed.data.questionId,
-    actor.id,
-  );
-  if (!done) return { error: "No encontramos esa pregunta." };
+  const failure = await auditedChange(database, "question_rejected", async (tx) => {
+    const done = await rejectQuestion(
+      drizzleQuestionsBackend(tx),
+      parsed.data.questionId,
+      actor.id,
+    );
+    if (!done) throw new ActionRefused("No encontramos esa pregunta.");
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "question_rejected",
-    meta: { questionId: parsed.data.questionId },
+    return {
+      actorUserId: actor.id,
+      meta: { questionId: parsed.data.questionId },
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin/preguntas");
   return { ok: "No publicada." };
@@ -327,18 +365,20 @@ export async function supportRevokeMembership(
   const parsed = MembershipSchema.safeParse({ id: formData.get("id") });
   if (!parsed.success) return { error: "Pedido inválido." };
 
-  const revoked = await revokeMembership(drizzleSupportBackend(database), parsed.data.id);
-  if (!revoked) return { error: "Esa membresía ya no existe." };
+  const failure = await auditedChange(database, "member_revoked", async (tx) => {
+    const revoked = await revokeMembership(drizzleSupportBackend(tx), parsed.data.id);
+    if (!revoked) throw new ActionRefused("Esa membresía ya no existe.");
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "member_revoked",
-    targetUserId: revoked.memberUserId,
-    meta: {
-      pregnancyId: revoked.pregnancyId,
-      memberUserId: revoked.memberUserId,
-    },
+    return {
+      actorUserId: actor.id,
+      targetUserId: revoked.memberUserId,
+      meta: {
+        pregnancyId: revoked.pregnancyId,
+        memberUserId: revoked.memberUserId,
+      },
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin");
   return { ok: "Acceso cortado. Deja de ver todo ahora mismo." };
@@ -359,19 +399,21 @@ export async function supportRemoveDevice(
   });
   if (!parsed.success) return { error: "Pedido inválido." };
 
-  const removed = await removeDevice(
-    drizzleSupportBackend(database),
-    parsed.data.userId,
-    parsed.data.subscriptionId,
-  );
-  if (!removed) return { error: "Ese dispositivo ya no está." };
+  const failure = await auditedChange(database, "device_removed", async (tx) => {
+    const removed = await removeDevice(
+      drizzleSupportBackend(tx),
+      parsed.data.userId,
+      parsed.data.subscriptionId,
+    );
+    if (!removed) throw new ActionRefused("Ese dispositivo ya no está.");
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "device_removed",
-    targetUserId: parsed.data.userId,
-    meta: { subscriptionId: parsed.data.subscriptionId },
+    return {
+      actorUserId: actor.id,
+      targetUserId: parsed.data.userId,
+      meta: { subscriptionId: parsed.data.subscriptionId },
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin");
   return { ok: "Dispositivo quitado. No recibe más avisos." };
@@ -389,13 +431,15 @@ export async function supportRevokeSessions(
   const parsed = UserIdSchema.safeParse({ userId: formData.get("userId") });
   if (!parsed.success) return { error: "Pedido inválido." };
 
-  await revokeAllSessions(drizzleSupportBackend(database), parsed.data.userId);
+  const failure = await auditedChange(database, "sessions_revoked", async (tx) => {
+    await revokeAllSessions(drizzleSupportBackend(tx), parsed.data.userId);
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "sessions_revoked",
-    targetUserId: parsed.data.userId,
+    return {
+      actorUserId: actor.id,
+      targetUserId: parsed.data.userId,
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin");
   return {
@@ -415,13 +459,15 @@ export async function supportForceResync(
   const parsed = UserIdSchema.safeParse({ userId: formData.get("userId") });
   if (!parsed.success) return { error: "Pedido inválido." };
 
-  await forceResync(drizzleSupportBackend(database), parsed.data.userId);
+  const failure = await auditedChange(database, "resync_forced", async (tx) => {
+    await forceResync(drizzleSupportBackend(tx), parsed.data.userId);
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "resync_forced",
-    targetUserId: parsed.data.userId,
+    return {
+      actorUserId: actor.id,
+      targetUserId: parsed.data.userId,
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin");
   return {
@@ -452,21 +498,23 @@ export async function supportRestoreRecord(
   });
   if (!parsed.success) return { error: "Pedido inválido." };
 
-  const restored = await restoreRecord(
-    drizzleSupportBackend(database),
-    parsed.data.userId,
-    parsed.data.store,
-    parsed.data.recordId,
-    Date.now(),
-  );
-  if (!restored) return { error: "Ese registro ya no figura como borrado." };
+  const failure = await auditedChange(database, "record_restored", async (tx) => {
+    const restored = await restoreRecord(
+      drizzleSupportBackend(tx),
+      parsed.data.userId,
+      parsed.data.store,
+      parsed.data.recordId,
+      Date.now(),
+    );
+    if (!restored) throw new ActionRefused("Ese registro ya no figura como borrado.");
 
-  await recordAudit(database, {
-    actorUserId: actor.id,
-    action: "record_restored",
-    targetUserId: parsed.data.userId,
-    meta: { store: parsed.data.store, recordId: parsed.data.recordId },
+    return {
+      actorUserId: actor.id,
+      targetUserId: parsed.data.userId,
+      meta: { store: parsed.data.store, recordId: parsed.data.recordId },
+    };
   });
+  if (failure) return failure;
 
   revalidatePath("/admin");
   return {

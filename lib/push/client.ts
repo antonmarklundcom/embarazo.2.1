@@ -90,10 +90,10 @@ export function isIosWithoutInstall(): boolean {
   return !standalone;
 }
 
-function readLocalCategories(): PushCategory[] {
+function readLocalCategories(fallback: PushCategory[] = DEFAULT_CATEGORIES): PushCategory[] {
   try {
     const raw = localStorage.getItem(LOCAL_KEY);
-    if (!raw) return DEFAULT_CATEGORIES;
+    if (!raw) return fallback;
     return normaliseCategories(JSON.parse(raw) as string[]);
   } catch {
     // Damaged/unreadable existing consent must not re-enable opt-outs.
@@ -241,8 +241,8 @@ export async function enablePush(
     : categories;
   writeLocalCategories(selected);
   await writeNotificationPolicy(selected);
-  if (weeklyOnly && existing) await refreshWeeklyTips();
-  else await syncSubscription(subscription, selected, companionAppointmentAt, companionDueDate);
+  if (weeklyOnly && existing) await publishWeeklyTips(true);
+  else await syncSubscription(subscription, selected, companionAppointmentAt, companionDueDate, undefined, true);
   return "on";
   } catch {
     // A denied/revoked permission is ordinary. AbortError and browser/storage
@@ -252,6 +252,7 @@ export async function enablePush(
 }
 
 export async function disablePush(): Promise<PushStatus> {
+  markResync(null);
   await writeNotificationPolicy([]);
   let subscription: PushSubscription | null = null;
   try {
@@ -305,6 +306,7 @@ export const SIGN_OUT_PUSH_WAIT_MS = 4000;
  * unsubscribe has already been issued by then (it does not wait on the DELETE).
  */
 export async function endPushForSignOut(waitMs: number = SIGN_OUT_PUSH_WAIT_MS): Promise<void> {
+  writeLocalCategories([]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
@@ -321,11 +323,7 @@ export async function endPushForSignOut(waitMs: number = SIGN_OUT_PUSH_WAIT_MS):
   // must never re-enable default categories against retained health records.
   // The next account can choose its categories through an explicit action.
   writeLocalCategories([]);
-  try {
-    localStorage.removeItem(RESYNC_KEY);
-  } catch {
-    // Storage unavailable: nothing to forget.
-  }
+  markResync(null);
 }
 
 export async function setCategories(
@@ -333,15 +331,21 @@ export async function setCategories(
   companionAppointmentAt: number | null = null,
   companionDueDate?: number | null,
 ): Promise<void> {
+  // Defaults are display suggestions, not a previously saved selection.
+  const previous = readLocalCategories([]);
+  const optedIn = categories.some(category => !previous.includes(category));
   writeLocalCategories(categories);
+  if (!categories.length) markResync(null);
   await writeNotificationPolicy(categories);
   try {
     const subscription = await existingSubscription();
     if (subscription) {
-      await syncSubscription(subscription, categories, companionAppointmentAt, companionDueDate);
+      await syncSubscription(subscription, categories, companionAppointmentAt, companionDueDate, undefined, optedIn);
     }
   } catch {
-    markResync(true);
+    // The browser read can reject after another tab has cleared consent.
+    if (categories.length && !readLocalCategories().length) return;
+    markResync(optedIn ? "opt-in" : resyncMode() ?? "1");
   }
 }
 
@@ -381,22 +385,30 @@ export async function setCompanionReminder(
  */
 const RESYNC_KEY = "mibebe.push.resync";
 
-function markResync(pending: boolean): void {
+// "1" is the existing passive retry. Only an unacknowledged user action
+// can promote it to "opt-in". The same key is cleared on every exit path.
+type ResyncMode = "1" | "opt-in" | null;
+
+function markResync(mode: ResyncMode): void {
   try {
-    if (pending) localStorage.setItem(RESYNC_KEY, "1");
+    if (mode) localStorage.setItem(RESYNC_KEY, mode);
     else localStorage.removeItem(RESYNC_KEY);
   } catch {
     // Storage refused: the next settings visit re-sends anyway.
   }
 }
 
-/** True when the last attempt to store this device's schedule failed. */
-export function pushResyncPending(): boolean {
+function resyncMode(): ResyncMode {
   try {
-    return localStorage.getItem(RESYNC_KEY) === "1";
+    const mode = localStorage.getItem(RESYNC_KEY);
+    return mode === "1" || mode === "opt-in" ? mode : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function pushResyncPending(): boolean {
+  return resyncMode() !== null;
 }
 
 /**
@@ -408,9 +420,12 @@ export function pushResyncPending(): boolean {
  * nothing to retry until the data and the account agree). Signed out, the
  * subscription is anonymous, as it always was.
  */
-async function postSubscription(input: Record<string, unknown>): Promise<boolean> {
+async function postSubscription(input: Record<string, unknown>, optedIn: boolean): Promise<boolean> {
   const link = await ensureAccountLink();
   if (link.status === "mismatch") return false;
+  // A sign-out may have cleared consent while we calculated the schedule
+  // or verified its owner. Never republish the old choices in that case.
+  if (Array.isArray(input.categories) && input.categories.length && !readLocalCategories().length) return false;
   // 0.13: the ONE place every schedule leaves this phone, so every path
   // (enable, settings, companion reminder, app-start refresh, resync) obeys
   // the pause. While paused the silenced categories go out of `categories` and
@@ -425,7 +440,14 @@ async function postSubscription(input: Record<string, unknown>): Promise<boolean
         consejos: [],
       }
     : input;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const mode = optedIn ? "opt-in" : resyncMode() ?? "1";
+  // Persist before sending. A late rejection must never recreate a marker
+  // that sign-out, device wipe or a successful retry has already cleared.
+  markResync(mode);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Push-Mode": mode === "opt-in" ? "opt-in" : "refresh",
+  };
   if (link.status === "linked") headers[ACCOUNT_HEADER] = link.accountId;
   let ok = false;
   try {
@@ -438,7 +460,7 @@ async function postSubscription(input: Record<string, unknown>): Promise<boolean
   } catch {
     ok = false;
   }
-  markResync(!ok);
+  if (ok && resyncMode() === mode) markResync(null);
   if (ok && paused) rememberPauseApplied(true);
   else if (ok && "reminders" in input && "consejos" in input) rememberPauseApplied(false);
   return ok;
@@ -506,6 +528,7 @@ async function syncSubscription(
   companionAppointmentAt: number | null = null,
   companionDueDate?: number | null | "paused",
   onOwnTimes?: (times: number[]) => void,
+  optedIn = false,
 ): Promise<boolean> {
   const json = subscription.toJSON();
   const now = Date.now();
@@ -530,7 +553,7 @@ async function syncSubscription(
     categories,
     reminders,
     consejos,
-  });
+  }, optedIn);
 }
 
 /**
@@ -693,6 +716,10 @@ export async function refreshReminders(
     return;
   }
   const categories = readLocalCategories();
+  if (!categories.length && !pushResyncPending()) {
+    onSchedule?.("off");
+    return;
+  }
   // Report only the owner's actual slots, never a companion's or a
   // recomputed fallback that would drift as the editor re-renders.
   let own: number[] | undefined;
@@ -729,11 +756,18 @@ export async function refreshReminders(
  * this the narrow write it needs to be.
  */
 export async function refreshWeeklyTips(): Promise<void> {
+  return publishWeeklyTips(false);
+}
+
+async function publishWeeklyTips(optedIn: boolean): Promise<void> {
   // The 14-day nudge's clock (lib/push/lapse.ts): this runs on app start, so
   // it is the "she opened the app" signal. Recorded before the subscription
   // check so the anchor exists even while push is off.
   recordAppOpen();
   await writeNotificationPolicy(readLocalCategories());
+  // A surviving browser registration after sign-out is not consent. Still
+  // allow a pending empty schedule to clear an existing server subscription.
+  if (!readLocalCategories().length && !pushResyncPending()) return;
   const subscription = await existingSubscription();
   if (!subscription) return;
 
@@ -750,6 +784,8 @@ export async function refreshWeeklyTips(): Promise<void> {
       companion?.snapshot?.nextAppointmentAt ?? null,
       // 0.13: a paused accompanied pregnancy gets no weekly slot at all.
       companion?.paused ? "paused" : companion?.snapshot?.dueDate ?? null,
+      undefined,
+      optedIn,
     );
     return;
   }
@@ -763,7 +799,7 @@ export async function refreshWeeklyTips(): Promise<void> {
     keys: { p256dh: json.keys?.p256dh, auth: json.keys?.auth },
     categories,
     consejos: categories.includes("consejos") ? await consejosTimes() : [],
-  });
+  }, optedIn);
 }
 
 export type PushTestResult =

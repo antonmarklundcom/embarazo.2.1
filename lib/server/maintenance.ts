@@ -1,19 +1,15 @@
 import "server-only";
 
-import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
-import { finishPendingDeletions } from "./account";
+import { finishMaintenanceDeletions } from "./account";
 import { deleteObject } from "./photoStorage";
 import { photoBlobs, users, verificationTokens } from "./schema";
 import { expireDeletionMarkers, retryRetiredGenerations, retryUploadIntents } from "./photoUploadIntents";
 import { PHOTO_STORES } from "@/lib/photos/keys";
 
-// Housekeeping that has to happen even when nobody signs in again. It rides
-// the one scheduled request this deployment already has
-// (`/api/v1/push/dispatch`, called by Hostinger's cron), rather than adding a
-// second secret-guarded endpoint.
-//
+// Both authenticated cron modes share these independent, bounded queues.
 // - F02: an account erasure that was interrupted (crash, timeout) is left
 //   marked `deletedAt`; its sessions are already revoked. This completes it.
 //   The 10-minute grace keeps it from racing a deletion still in progress.
@@ -26,11 +22,9 @@ import { PHOTO_STORES } from "@/lib/photos/keys";
 
 const PENDING_DELETION_GRACE_MS = 10 * 60 * 1000;
 
-export interface MaintenanceResult {
-  deletionsCompleted: number;
-  expiredTokens: number;
-  orphanPhotosDeleted: number;
-}
+type Step = "deletionsCompleted" | "expiredTokens" | "uploadIntents" | "orphanPhotosDeleted" | "retiredGenerations";
+type StepResult = { ok: true; count: number } | { ok: false; step: Step };
+export type MaintenanceResult = Record<Step, StepResult>;
 
 const ORPHAN_PHOTO_GRACE_MS = 20 * 60 * 1000;
 
@@ -40,36 +34,74 @@ function affected(result: unknown): number {
   return typeof rows === "number" ? rows : 0;
 }
 
+// Bound the response even during a lock wait. A driver call already in flight
+// can settle later, so each loop also checks the deadline before new work.
+async function report(step: Step, deadline: number, work: () => Promise<number>): Promise<StepResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return { ok: false, step };
+    const count = await Promise.race([
+      work(),
+      new Promise<never>((_, reject) => { timer = setTimeout(reject, Math.ceil(remaining)); }),
+    ]);
+    return { ok: true, count };
+  } catch {
+    return { ok: false, step };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runMaintenance(
   database: Database,
   now: number = Date.now(),
+  deadline = performance.now() + 25_000,
 ): Promise<MaintenanceResult> {
-  const deletionsCompleted = await finishPendingDeletions(database, {
-    olderThanMs: PENDING_DELETION_GRACE_MS,
-  });
-  const expiredTokens = affected(
-    await database
-      .delete(verificationTokens)
-      .where(lt(verificationTokens.expires, new Date(now))),
-  );
-  const orphanPhotosDeleted = await retryUploadIntents(database, now) + await retryOrphanPhotos(database, now)
+  const jobs: Record<Step, () => Promise<number>> = {
+    expiredTokens: async () => affected(await database
+      .delete(verificationTokens).where(lt(verificationTokens.expires, new Date(now)))),
+    deletionsCompleted: () => finishMaintenanceDeletions(database, new Date(now - PENDING_DELETION_GRACE_MS), deadline),
+    uploadIntents: () => retryUploadIntents(database, now, 20, deadline),
+    orphanPhotosDeleted: () => retryOrphanPhotos(database, now, deadline),
     // Wave 0 item 0.6: copies of a switched-off backup generation whose
     // storage deletion failed during the switch-off, then expired deletion
-    // markers (30 days; their cleanup pointers stay).
-    + await retryRetiredGenerations(database, now);
-  await expireDeletionMarkers(database, now);
-  return { deletionsCompleted, expiredTokens, orphanPhotosDeleted };
+    // markers (30 days; their cleanup pointers stay). Markers expire even
+    // when a retired copy fails, so one bad object cannot keep them forever.
+    retiredGenerations: async () => {
+      let count = 0;
+      let failure: unknown = null;
+      try {
+        count = await retryRetiredGenerations(database, now, 20, deadline);
+      } catch (error) {
+        failure = error;
+      }
+      // No new SQL after the cutoff (PR 191): a timed-out call that settles
+      // late must not start the marker DELETE.
+      if (performance.now() < deadline) await expireDeletionMarkers(database, now);
+      if (failure) throw failure;
+      return count;
+    },
+  };
+  // Serialize so at most one call is in flight at cutoff. Rotate which
+  // storage queue goes first on each quarter-hour maintenance tick.
+  const queues: Step[] = ["deletionsCompleted", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"];
+  const first = Math.floor(now / (15 * 60_000)) % queues.length;
+  const order: Step[] = ["expiredTokens", ...queues.slice(first), ...queues.slice(0, first)];
+  const result = {} as MaintenanceResult;
+  for (const step of order) result[step] = await report(step, deadline, jobs[step]);
+  return result;
 }
 
 /** Photo rows whose account no longer exists: delete the object, then the row. */
-async function retryOrphanPhotos(database: Database, now: number, limit = 20): Promise<number> {
+async function retryOrphanPhotos(database: Database, now: number, deadline: number): Promise<number> {
   const orphans = await database
     .select({
       userId: photoBlobs.userId,
       store: photoBlobs.store,
       recordId: photoBlobs.recordId,
       objectKey: photoBlobs.objectKey,
-      updatedAt: photoBlobs.updatedAt,
+      serverUpdatedAt: photoBlobs.serverUpdatedAt,
     })
     .from(photoBlobs)
     .leftJoin(users, eq(users.id, photoBlobs.userId))
@@ -82,20 +114,34 @@ async function retryOrphanPhotos(database: Database, now: number, limit = 20): P
         sql`${photoBlobs.serverUpdatedAt} < ${now - ORPHAN_PHOTO_GRACE_MS}`,
       ),
     )
-    .limit(limit);
+    .orderBy(asc(photoBlobs.serverUpdatedAt), sql`rand()`)
+    .limit(20);
   let deleted = 0;
+  let failed = false;
   for (const row of orphans) {
-    if (!(await deleteObject(row.userId, row.objectKey))) continue;
-    await database
-      .delete(photoBlobs)
-      .where(
-        and(
-          eq(photoBlobs.userId, row.userId),
-          eq(photoBlobs.store, row.store),
-          eq(photoBlobs.recordId, row.recordId),
-        ),
-      );
-    deleted += 1;
+    if (performance.now() + 10_000 >= deadline) throw new Error("deadline");
+    const key = and(
+      eq(photoBlobs.userId, row.userId),
+      eq(photoBlobs.store, row.store),
+      eq(photoBlobs.recordId, row.recordId),
+      eq(photoBlobs.objectKey, row.objectKey),
+      eq(photoBlobs.serverUpdatedAt, row.serverUpdatedAt),
+    );
+    try {
+      if (!await deleteObject(row.userId, row.objectKey)) throw new Error("storage");
+      if (performance.now() >= deadline) throw new Error("deadline");
+      // Provider DELETE is idempotent. Only one racing DELETE affects a row.
+      deleted += affected(await database.delete(photoBlobs).where(key));
+    } catch {
+      failed = true;
+      if (performance.now() >= deadline) throw new Error("deadline");
+      // Move a failing key behind other eligible rows. A concurrent winner
+      // or a changed row no longer matches this exact snapshot.
+      try {
+        await database.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);
+      } catch { /* Keep processing independent rows even if rotation fails. */ }
+    }
   }
+  if (failed) throw new Error("orphan-photos");
   return deleted;
 }

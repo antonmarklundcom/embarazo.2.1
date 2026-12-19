@@ -68,7 +68,7 @@ export function CompanionHome({
   return (
     <div className="space-y-4">
       <header className="px-1">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Estás acompañando
         </p>
         <h1 className="mt-1 text-2xl font-black tracking-tight text-ink">
@@ -108,7 +108,7 @@ export function CompanionHome({
               </dd>
             </div>
           </dl>
-          <p className="mt-3 text-[11px] leading-relaxed text-muted">
+          <p className="mt-3 text-xs leading-relaxed text-muted">
             Esto es todo lo que compartimos con vos. Sus notas, sus síntomas y
             sus fotos no salen de su teléfono.
           </p>
@@ -120,7 +120,7 @@ export function CompanionHome({
           aria-label="Esta semana, para vos"
           className="rounded-card border border-line bg-white p-4"
         >
-          <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+          <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
             {isPartner ? "Esta semana, para vos" : "Esta semana, para la familia"}
           </h2>
           <p className="mt-2 text-[15px] font-semibold leading-relaxed text-ink">
@@ -337,7 +337,7 @@ function SharedExtrasCard({ view }: { view: SharedView }) {
       aria-label="Lo que ella comparte con vos"
       className="rounded-card border border-line bg-white p-4 shadow-soft"
     >
-      <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Lo que ella comparte con vos
       </h2>
       <dl className="mt-2 space-y-1.5 text-sm">
@@ -376,7 +376,7 @@ function SharedExtrasCard({ view }: { view: SharedView }) {
           </div>
         )}
       </dl>
-      <p className="mt-3 text-[11px] leading-relaxed text-muted">
+      <p className="mt-3 text-xs leading-relaxed text-muted">
         Ella eligió compartir esto y lo puede apagar cuando quiera.
       </p>
     </section>
@@ -428,7 +428,7 @@ function AccompanyCard({
       aria-label="Su próximo control"
       className="rounded-card border border-petrol/20 bg-petrol/5 p-4"
     >
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Su próximo control
       </p>
       <p className="mt-1 text-[15px] font-extrabold text-ink">
@@ -456,7 +456,7 @@ function AccompanyCard({
           {coming ? "La vas a acompañar" : "Yo la acompaño"}
         </span>
       </button>
-      <p className="mt-2 text-[11px] leading-relaxed text-muted">
+      <p className="mt-2 text-xs leading-relaxed text-muted">
         Ella lo ve en su pantalla de inicio. Si cambia la fecha del control, te
         volvemos a preguntar.
       </p>

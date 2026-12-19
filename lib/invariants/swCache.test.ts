@@ -12,15 +12,14 @@ import { join } from "node:path";
 // out. K2's "revocation cuts everything instantly" was true of the server and
 // false of the phone.
 //
-// The fix is two `NetworkOnly` rules in `app/sw.ts`. The failure mode of the
-// fix is somebody adding the *next* session-bearing route and not adding it to
-// the pattern — at which point the leak is back, silently, for that route
-// only. So this test does not check that the rules exist. It works out which
-// routes read a session, from their own source, and requires the pattern to
-// cover each one.
-//
-// Adding `/api/v1/whatever` with a `getSession()` in it now fails here until
-// `SESSION_BEARING_API` is widened. That is the entire point.
+// The fix was two `NetworkOnly` rules in `app/sw.ts`, and its failure mode was
+// somebody adding the *next* session-bearing route without adding it to the
+// pattern. Plan item 1.5 turned that around: every `/api/v1/` request is
+// NetworkOnly unless its path is in `PUBLIC_API`, a short list of answers that
+// are the same for everyone. So this test now asserts the default — any API
+// path, including one that does not exist yet, is private — and checks the
+// public list from the other side: it is pinned, and none of its routes reads
+// a session.
 
 const SW = readFileSync(join(process.cwd(), "app", "sw.ts"), "utf8");
 const API_ROOT = join(process.cwd(), "app", "api", "v1");
@@ -37,7 +36,26 @@ function patternFrom(name: string): RegExp {
 }
 
 const SESSION_BEARING_API = patternFrom("SESSION_BEARING_API");
+const PUBLIC_API = patternFrom("PUBLIC_API");
 const PRIVATE_NAVIGATION = patternFrom("PRIVATE_NAVIGATION");
+
+/** The routes whose answers the worker may keep. Widening it is deliberate. */
+const EXPECTED_PUBLIC_ROUTES = [
+  "/api/v1/directory",
+  "/api/v1/flags",
+  "/api/v1/placements",
+  "/api/v1/poll/x",
+  "/api/v1/preguntas",
+];
+
+/** The source of the default rule: same origin, under /api/v1/, not public. */
+const DEFAULT_RULE = 'sameOrigin && url.pathname.startsWith("/api/v1/") && !PUBLIC_API.test(url.pathname)';
+
+/** What the worker does with a same-origin GET to `path`, per app/sw.ts. */
+function apiHandling(path: string): "network-only" | "public-cache" | "not-api" {
+  if (!path.startsWith("/api/v1/")) return "not-api";
+  return PUBLIC_API.test(path) ? "public-cache" : "network-only";
+}
 const pageList = SW.match(/const pageRoutes[^=]*=\s*\[([\s\S]*?)\];/)?.[1] ?? "";
 const pages = new Set(Array.from(pageList.matchAll(/^\s*"([^"]+)",/gm), m => m[1]));
 
@@ -77,27 +95,72 @@ describe("the service worker cannot cache a session-scoped response", () => {
     expect(ROUTES.length).toBeGreaterThanOrEqual(10);
   });
 
-  it("covers every API route that reads a session", () => {
-    const leaking = ROUTES.filter(
-      (route) => readsSession(route.file) && !SESSION_BEARING_API.test(route.path),
-    ).map((route) => route.path);
-
+  it("makes every API route network-only unless it is on the public list", () => {
+    const cached = ROUTES.filter((route) => apiHandling(route.path) !== "network-only")
+      .map((route) => route.path)
+      .sort();
     expect(
-      leaking,
-      "These routes read a session but are not NetworkOnly in app/sw.ts, so " +
-        "defaultCache will cache their responses and serve them after access " +
-        "is revoked. Add them to SESSION_BEARING_API.",
-    ).toEqual([]);
+      cached,
+      "Only PUBLIC_API routes may be cached. A route on this list that is not " +
+        "in EXPECTED_PUBLIC_ROUTES was made public without a decision.",
+    ).toEqual(EXPECTED_PUBLIC_ROUTES.filter((path) => ROUTES.some((route) => route.path === path)));
   });
 
-  it("does not throw away caching for routes that have no session", () => {
-    // The other direction matters too: /api/v1/directory and
-    // /api/v1/placements are the same for everyone and are what makes the
-    // directory work offline. Marking them NetworkOnly would be a quiet
-    // offline regression, so the pattern must NOT match them.
-    for (const path of ["/api/v1/directory", "/api/v1/placements", "/api/v1/health"]) {
-      expect(SESSION_BEARING_API.test(path), path).toBe(false);
+  it("is private by default for a route that does not exist yet", () => {
+    // The point of 1.5: nobody has to remember. A new route, with or without
+    // a session read, is never cached.
+    for (const path of [
+      "/api/v1/nuevo",
+      "/api/v1/sync/extra",
+      "/api/v1/flags/secret",
+      "/api/v1/poll",
+      "/api/v1/poll/a/b",
+      "/api/v1/directorio",
+      "/api/v1/flags2",
+    ]) {
+      expect(apiHandling(path), path).toBe("network-only");
     }
+  });
+
+  it("never lists a route that reads a session as public", () => {
+    const publicButPrivate = ROUTES.filter(
+      (route) => PUBLIC_API.test(route.path) && readsSession(route.file),
+    ).map((route) => route.path);
+    expect(publicButPrivate, "These read a session and must leave PUBLIC_API.").toEqual([]);
+  });
+
+  it("keeps every known session-bearing route network-only", () => {
+    const leaking = ROUTES.filter(
+      (route) => readsSession(route.file) && apiHandling(route.path) !== "network-only",
+    ).map((route) => route.path);
+    expect(leaking).toEqual([]);
+    // The named list stays as the record of known-private routes.
+    for (const route of ROUTES.filter((r) => readsSession(r.file))) {
+      expect(SESSION_BEARING_API.test(route.path), route.path).toBe(true);
+    }
+  });
+
+  it("still caches the public answers the app reads offline", () => {
+    // The opposite failure: the directory, placements, flags, public
+    // questions and poll results are what work on a bus with no signal.
+    // A default that swallowed them would be a quiet offline regression.
+    for (const path of EXPECTED_PUBLIC_ROUTES) {
+      expect(apiHandling(path), path).toBe("public-cache");
+    }
+    const publicRule = SW.indexOf("sameOrigin && PUBLIC_API.test(url.pathname)");
+    expect(publicRule).toBeGreaterThan(-1);
+    expect(SW.slice(publicRule, SW.indexOf("}),", publicRule))).toContain('cacheName: "mibebe-api"');
+  });
+
+  it("puts the default rule before the public rule and before defaultCache", () => {
+    const defaultRule = SW.indexOf(DEFAULT_RULE);
+    const publicRule = SW.indexOf("sameOrigin && PUBLIC_API.test(url.pathname)");
+    const fallback = SW.lastIndexOf("...defaultCache");
+    expect(defaultRule).toBeGreaterThan(-1);
+    expect(defaultRule).toBeLessThan(publicRule);
+    expect(defaultRule).toBeLessThan(fallback);
+    const handler = SW.slice(defaultRule, SW.indexOf("}", defaultRule));
+    expect(handler).toContain("new NetworkOnly()");
   });
 
   it("covers the pages that render those answers, and only those", () => {

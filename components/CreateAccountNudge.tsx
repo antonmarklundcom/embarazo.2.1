@@ -69,7 +69,7 @@ export function CreateAccountNudge() {
 
   return (
     <section className="rounded-card border border-line bg-pastel-celeste p-4">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Protegé tu embarazo
       </p>
       <h3 className="mt-1 text-base font-extrabold text-ink">

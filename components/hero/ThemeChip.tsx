@@ -31,7 +31,7 @@ export function ThemeChip({
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Cambiar el fondo"
-        className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 text-[11px] font-extrabold backdrop-blur-sm transition active:scale-[0.97] ${
+        className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 text-xs font-extrabold backdrop-blur-sm transition active:scale-[0.97] ${
           ink === "light"
             ? "bg-white/20 text-white"
             : "bg-white/70 text-petrol"

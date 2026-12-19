@@ -190,7 +190,7 @@ export function PushSettings({
   return (
     <div className="space-y-3">
       {groupTitle && (
-        <h2 className="px-1 text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <h2 className="px-1 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           {groupTitle}
         </h2>
       )}

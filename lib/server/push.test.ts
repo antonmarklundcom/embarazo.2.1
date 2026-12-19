@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   GIVE_UP_AFTER_MS,
+  CLAIM_BUDGET_MS,
+  DISPATCH_CONCURRENCY,
   deleteSubscription,
   dispatchDueReminders,
   pruneSentReminders,
@@ -12,8 +14,14 @@ import {
   sendTestPoke,
   type SendOutcome,
 } from "./push";
-import type { DueReminder, PushBackend } from "./pushBackend";
+import { heldByPause, LEASE_MS, PAUSE_HELD_CATEGORIES, preferMarker, type DueReminder, type PushBackend } from "./pushBackend";
+import type { Database } from "./db";
 import type { PushCategory } from "@/lib/push/categories";
+
+vi.mock("@/lib/push/vapid", async (original) => ({
+  ...await original<typeof import("@/lib/push/vapid")>(),
+  vapidHeaders: () => ({}),
+}));
 
 // B5, W5 — what the push server decides, asserted.
 //
@@ -80,7 +88,7 @@ function memoryBackend(): PushBackend & {
 
     async deletePendingReminders(endpoint, category) {
       for (const [id, row] of reminders) {
-        if (row.endpoint === endpoint && row.category === category && row.sentAt === null) {
+        if (row.endpoint === endpoint && row.category === category && (row.sentAt ?? 0) <= 0) {
           reminders.delete(id);
         }
       }
@@ -93,12 +101,15 @@ function memoryBackend(): PushBackend & {
     async replacePendingReminders(endpoint, category, times) {
       // The real backend holds a DB row lock through these operations.
       // Synchronous Map mutation models the atomic contract, not its SQL proof.
-      const sent = new Set([...reminders.values()].filter((row) => row.endpoint === endpoint && row.category === category && row.sentAt !== null).map((row) => row.fireAt));
+      const wanted = new Set(times);
+      const keep = new Set<number>();
       for (const [id, row] of reminders) {
-        if (row.endpoint === endpoint && row.category === category && row.sentAt === null) reminders.delete(id);
+        if (row.endpoint !== endpoint || row.category !== category) continue;
+        if (row.sentAt !== null && (row.sentAt > 0 || wanted.has(row.fireAt))) keep.add(row.fireAt);
+        else reminders.delete(id);
       }
-      for (const fireAt of new Set(times)) {
-        if (sent.has(fireAt)) continue;
+      for (const fireAt of wanted) {
+        if (keep.has(fireAt)) continue;
         const id = crypto.randomUUID();
         reminders.set(id, { id, endpoint, category, fireAt, sentAt: null });
       }
@@ -110,69 +121,74 @@ function memoryBackend(): PushBackend & {
       const existing = subs.get(next.endpoint);
       subs.set(next.endpoint, { id: existing?.id ?? crypto.randomUUID(), endpoint: next.endpoint, userId: old.userId ?? existing?.userId ?? null, categories: old.categories });
       if (next.endpoint === oldEndpoint) return "rotated";
-      const all = [...reminders.values()].filter((row) => row.endpoint === next.endpoint)
+      await this.moveUnsentReminders(oldEndpoint, next.endpoint);
+      subs.delete(oldEndpoint);
+      return "rotated";
+    },
+
+    async moveUnsentReminders(oldEndpoint, destination) {
+      const all = [...reminders.values()].filter((row) => row.endpoint === destination)
         .concat([...reminders.values()].filter((row) => row.endpoint === oldEndpoint));
       const chosen = new Map<string, (typeof all)[number]>();
       for (const row of all) {
         const key = `${row.category}|${row.fireAt}`;
         const previous = chosen.get(key);
-        if (!previous || (previous.sentAt === null && row.sentAt !== null)) chosen.set(key, row);
+        if (!previous || preferMarker(row.sentAt, previous.sentAt)) chosen.set(key, row);
       }
       for (const row of all) {
         if (chosen.get(`${row.category}|${row.fireAt}`)?.id !== row.id) reminders.delete(row.id);
-        else row.endpoint = next.endpoint;
+        else row.endpoint = destination;
       }
-      subs.delete(oldEndpoint);
-      return "rotated";
     },
 
     async dueReminders(now, limit): Promise<DueReminder[]> {
-      // Mirrors the INNER JOIN: a reminder for an endpoint with no live
-      // subscription does not come back.
-      return [...reminders.values()]
-        .filter((row) => row.sentAt === null && row.fireAt <= now && subs.has(row.endpoint))
-        // Mirrors the ORDER BY fireAt (N5).
-        .sort((a, b) => a.fireAt - b.fireAt)
-        .slice(0, limit)
-        .map((row) => ({
-          id: row.id,
-          endpoint: row.endpoint,
-          category: row.category,
-          categories: subs.get(row.endpoint)!.categories,
-          fireAt: row.fireAt,
-          userId: subs.get(row.endpoint)!.userId,
-        }));
+      const ready = [...reminders.values()]
+        .filter((row) => (row.sentAt === null || (row.sentAt < 0 && -row.sentAt <= now))
+          && row.fireAt <= now && subs.has(row.endpoint))
+        .sort((a, b) => (a.sentAt === null ? a.fireAt : -a.sentAt) -
+          (b.sentAt === null ? b.fireAt : -b.sentAt) || a.fireAt - b.fireAt);
+      return ready.slice(0, limit).map((row) => ({ ...row, totalDue: ready.length }));
     },
 
-    // 0.13: the paused set is decided by the SQL in pushBackend.ts (MySQL
-    // test); here it is a fixture the test sets.
-    async pausedAccounts(userIds) {
-      pausedLookups.push([...userIds]);
-      if (pausedLookupError) throw pausedLookupError;
-      return new Set(userIds.filter((id) => pausedUsers.has(id)));
-    },
-
-    async markSent(id, sentAt) {
+    async markSent(id, lease, sentAt) {
       const row = reminders.get(id);
-      if (row) row.sentAt = sentAt;
+      if (row && row.sentAt === lease && lease < 0) row.sentAt = sentAt;
     },
 
-    // N5: mirrors the conditional UPDATE … WHERE sentAt IS NULL.
-    async claim(id, at, expectedEndpoint) {
-      const row = reminders.get(id);
-      if (!row || row.sentAt !== null || (expectedEndpoint !== undefined && row.endpoint !== expectedEndpoint)) return false;
-      row.sentAt = at;
-      return true;
+    async claim(snapshot, at) {
+      const row = reminders.get(snapshot.id);
+      const sub = subs.get(snapshot.endpoint);
+      if (!row || !sub || row.endpoint !== snapshot.endpoint || row.sentAt !== snapshot.sentAt ||
+          row.fireAt > at || (row.sentAt !== null && (row.sentAt >= 0 || -row.sentAt > at))) return null;
+      // 0.13: the paused set is decided by the SQL in pushBackend.ts
+      // (`pausedAmong`, MySQL test); here it is a fixture, read at claim time
+      // from the subscription's owner, as the real claim does under its lock.
+      // A throw takes no lease (the real transaction rolls back).
+      let paused = false;
+      if (sub.userId && PAUSE_HELD_CATEGORIES.includes(row.category)) {
+        pausedLookups.push([sub.userId]);
+        if (pausedLookupError) throw pausedLookupError;
+        paused = pausedUsers.has(sub.userId);
+      }
+      row.sentAt = -(at + LEASE_MS);
+      return { lease: row.sentAt, categories: sub.categories, paused };
     },
 
-    async release(id) {
+    async release(id, lease, restore = lease + LEASE_MS - 1) {
       const row = reminders.get(id);
-      if (row) row.sentAt = null;
+      if (row?.sentAt === lease && lease < 0) row.sentAt = restore;
+    },
+
+    async expireSubscription(snapshot, lease) {
+      const row = reminders.get(snapshot.id);
+      if (row?.sentAt !== lease) return;
+      if (row.endpoint !== snapshot.endpoint) return this.release(row.id, lease);
+      await deleteSubscription(this, row.endpoint);
     },
 
     async pruneSentBefore(before) {
       for (const [id, row] of reminders) {
-        if (row.sentAt !== null && row.sentAt < before) reminders.delete(id);
+        if (row.sentAt !== null && row.sentAt > 0 && row.sentAt < before) reminders.delete(id);
       }
     },
 
@@ -185,20 +201,6 @@ function memoryBackend(): PushBackend & {
       return row ? { userId: row.userId, categories: row.categories } : null;
     },
 
-    // Mirrors the Drizzle method: unsent rows of `from` whose (category,
-    // fireAt) already exists unsent on `to` are dropped; the rest are re-pointed.
-    async moveUnsentReminders(from, to) {
-      const taken = new Set(
-        [...reminders.values()]
-          .filter((row) => row.endpoint === to && row.sentAt === null)
-          .map((row) => `${row.category}|${row.fireAt}`),
-      );
-      for (const [id, row] of [...reminders]) {
-        if (row.endpoint !== from || row.sentAt !== null) continue;
-        if (taken.has(`${row.category}|${row.fireAt}`)) reminders.delete(id);
-        else row.endpoint = to;
-      }
-    },
   };
 }
 
@@ -308,7 +310,7 @@ describe("rotating a subscription (pushsubscriptionchange)", () => {
     await scheduleReminders(backend, ENDPOINT, "recordatorios", [NOW + 1000, NOW + 2000]);
     await scheduleReminders(backend, ENDPOINT, "consejos", [NOW + 3000]);
     const sentId = [...backend.reminders.values()].find((r) => r.fireAt === NOW + 1000)!.id;
-    await backend.markSent(sentId, NOW);
+    backend.reminders.get(sentId)!.sentAt = NOW;
 
     await rotateSubscription(backend, ENDPOINT, NEW_SUB, NOW);
 
@@ -408,7 +410,7 @@ describe("rotating a subscription (pushsubscriptionchange)", () => {
     await scheduleReminders(backend, ENDPOINT, "recordatorios", [NOW + 1000]);
     await scheduleReminders(backend, NEW_ENDPOINT, "recordatorios", [NOW + 1000]);
     const sent = [...backend.reminders.values()].find((r) => r.endpoint === NEW_ENDPOINT)!;
-    await backend.markSent(sent.id, NOW);
+    sent.sentAt = NOW;
 
     await rotateSubscription(backend, ENDPOINT, NEW_SUB, NOW);
 
@@ -458,7 +460,8 @@ describe("scheduling reminders", () => {
     const backend = memoryBackend();
     await scheduleReminders(backend, ENDPOINT, "recordatorios", [NOW]);
     const first = [...backend.reminders.values()][0]!;
-    await backend.claim(first.id, NOW);
+    await saveSubscription(backend, { endpoint: ENDPOINT, p256dh: "p", auth: "a", categories: ["recordatorios"], userId: null });
+    expect(await backend.claim({ ...first, totalDue: 1 }, NOW)).not.toBeNull();
     await scheduleReminders(backend, ENDPOINT, "recordatorios", [NOW]);
     expect([...backend.reminders.values()]).toEqual([first]);
   });
@@ -519,6 +522,7 @@ describe("dispatching due reminders", () => {
   };
 
   beforeEach(() => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
     // Presence only — `vapidFromEnv` never parses these as real keys, and the
     // fake `send` below never reaches `fetchSender`'s crypto.
     process.env.VAPID_PUBLIC_KEY = "fixture-public-key";
@@ -527,6 +531,7 @@ describe("dispatching due reminders", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const [key, value] of Object.entries(ORIGINAL_ENV)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -537,7 +542,188 @@ describe("dispatching due reminders", () => {
     return vi.fn(async () => outcome);
   }
 
-  it.each(["sent", "failed"] as const)("rotation during an old-endpoint send (%s) preserves one event and its retry", async (outcome) => {
+  async function queued(times = [NOW]) {
+    const backend = memoryBackend();
+    await saveSubscription(backend, { endpoint: ENDPOINT, p256dh: "p", auth: "a", categories: ["consejos"], userId: null });
+    await scheduleReminders(backend, ENDPOINT, "consejos", times);
+    return backend;
+  }
+
+  it("dispatches an anonymous reminder with a bodyless POST", async () => {
+    const backend = await queued();
+    const post = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", post);
+    try {
+      expect((await dispatchDueReminders(backend, NOW)).sent).toBe(1);
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(post.mock.calls[0]![1]?.method).toBe("POST");
+      expect(post.mock.calls[0]![1]?.body).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("resolves with one failure when the initial queue read fails", async () => {
+    const backend = await queued();
+    backend.dueReminders = async () => { throw new Error("read failed"); };
+    const send = fakeSender("sent");
+    await expect(dispatchDueReminders(backend, NOW, send)).resolves.toEqual({
+      due: 0, sent: 0, failed: 1, expired: 0, left: 0,
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("isolates claim and finish errors, drains the other rows and releases the failed finish", async () => {
+    const backend = await queued(Array.from({ length: 8 }, (_, i) => NOW - 8 + i));
+    const [first, second] = await backend.dueReminders(NOW, 2);
+    const claim = backend.claim.bind(backend);
+    const finish = backend.markSent.bind(backend);
+    backend.claim = async (row, at) => {
+      if (row.id === first!.id) throw new Error("claim failed");
+      return claim(row, at);
+    };
+    backend.markSent = async (id, lease, at) => {
+      if (id === second!.id) throw new Error("finish failed");
+      return finish(id, lease, at);
+    };
+    const send = fakeSender("sent");
+    await expect(dispatchDueReminders(backend, NOW, send)).resolves.toEqual({
+      due: 8, sent: 6, failed: 2, expired: 0, left: 0,
+    });
+    expect(send).toHaveBeenCalledTimes(7);
+    expect((await backend.dueReminders(NOW + 1, 8)).map((row) => row.id)).toEqual([first!.id, second!.id]);
+  });
+
+  it.each(["failed", "gone"] as const)("counts a %s cleanup error once even if release also fails", async (outcome) => {
+    const backend = await queued([NOW - 1, NOW]);
+    backend.release = vi.fn(async () => { throw new Error("release failed"); });
+    backend.expireSubscription = async () => { throw new Error("cleanup failed"); };
+    const send = fakeSender("sent").mockResolvedValueOnce(outcome);
+    await expect(dispatchDueReminders(backend, NOW, send)).resolves.toEqual({
+      due: 2, sent: 1, failed: 1, expired: 0, left: 0,
+    });
+    expect(backend.release).toHaveBeenCalledTimes(outcome === "gone" ? 1 : 2);
+    expect(await backend.dueReminders(NOW + LEASE_MS - 1, 2)).toHaveLength(0);
+    expect(await backend.dueReminders(NOW + LEASE_MS, 2)).toHaveLength(1);
+  });
+
+  it.each([null, -(NOW - 10)])("restores a deferred row's previous queue position (%s)", async (previous) => {
+    const backend = await queued([NOW - 20, NOW - 5]);
+    const [first] = await backend.dueReminders(NOW, 1);
+    backend.reminders.get(first!.id)!.sentAt = previous;
+    const claim = backend.claim.bind(backend);
+    backend.claim = async (row, at) => {
+      const held = await claim(row, at);
+      vi.mocked(performance.now).mockReturnValue(CLAIM_BUDGET_MS);
+      return held;
+    };
+    const send = fakeSender("sent");
+    expect((await dispatchDueReminders(backend, NOW, send, 1)).left).toBe(2);
+    expect(send).not.toHaveBeenCalled();
+    backend.claim = claim;
+    expect((await dispatchDueReminders(backend, NOW + CLAIM_BUDGET_MS, send, 1)).sent).toBe(1);
+    expect(backend.reminders.get(first!.id)!.sentAt).toBe(NOW + CLAIM_BUDGET_MS);
+  });
+
+  it("does not send if the worker resumes after another run acquired its lease", async () => {
+    const backend = await queued();
+    const claim = backend.claim.bind(backend);
+    backend.claim = async (row, at) => {
+      const stale = await claim(row, at);
+      vi.mocked(performance.now).mockReturnValue(LEASE_MS);
+      const [retry] = await backend.dueReminders(NOW + LEASE_MS, 1);
+      await claim(retry!, NOW + LEASE_MS);
+      return stale;
+    };
+    const send = fakeSender("sent");
+    expect((await dispatchDueReminders(backend, NOW, send)).left).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(await backend.dueReminders(NOW + LEASE_MS, 1)).toHaveLength(0);
+  });
+
+  it("recovers a killed claimant after expiry, never during the lease or after completion", async () => {
+    const backend = await queued([NOW - 1, NOW]);
+    const [abandoned, legacy] = await backend.dueReminders(NOW, 2);
+    backend.reminders.get(legacy!.id)!.sentAt = NOW;
+    expect(await backend.claim(abandoned!, NOW)).not.toBeNull();
+    await pruneSentReminders(backend, NOW - 1);
+    const send = fakeSender("sent");
+    await dispatchDueReminders(backend, NOW + LEASE_MS - 1, send);
+    expect(send).not.toHaveBeenCalled();
+    await dispatchDueReminders(backend, NOW + LEASE_MS, send);
+    await dispatchDueReminders(backend, NOW + 2 * LEASE_MS, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(backend.reminders.get(legacy!.id)?.sentAt).toBe(NOW);
+    expect(backend.reminders.get(abandoned!.id)?.sentAt).toBe(NOW + LEASE_MS);
+  });
+
+  it("ignores stale release, finish and gone results after another worker takes over", async () => {
+    const backend = await queued();
+    const [row] = await backend.dueReminders(NOW, 1);
+    const first = await backend.claim(row!, NOW);
+    const [retry] = await backend.dueReminders(NOW + LEASE_MS, 1);
+    const second = await backend.claim(retry!, NOW + LEASE_MS);
+    await backend.release(row!.id, first!.lease);
+    await backend.markSent(row!.id, first!.lease, NOW);
+    await backend.expireSubscription(row!, first!.lease);
+    expect(backend.reminders.get(row!.id)?.sentAt).toBe(second!.lease);
+    expect(backend.subs.has(ENDPOINT)).toBe(true);
+  });
+
+  it.each(["cancel", "replace", "opt out", "rotate"])("respects %s after the due read", async (change) => {
+    const backend = await queued();
+    const read = backend.dueReminders.bind(backend);
+    backend.dueReminders = async (now, limit) => {
+      const rows = await read(now, limit);
+      if (change === "opt out") backend.subs.get(ENDPOINT)!.categories = [];
+      else if (change === "rotate") await rotateSubscription(backend, ENDPOINT,
+        { endpoint: ENDPOINT + "-new", p256dh: "p", auth: "a" }, NOW);
+      else await scheduleReminders(backend, ENDPOINT, "consejos", change === "cancel" ? [] : [NOW + 1000]);
+      return rows;
+    };
+    const send = fakeSender("sent");
+    await dispatchDueReminders(backend, NOW, send);
+    expect(send).not.toHaveBeenCalled();
+    if (change === "opt out") expect(await read(NOW + LEASE_MS, 10)).toHaveLength(0);
+  });
+
+  it.each([[], [NOW + 1000]].map((times) => ({ times })))("omitted claims never return after expiry ($times)", async ({ times }) => {
+    const backend = await queued();
+    const [row] = await backend.dueReminders(NOW, 1);
+    await backend.claim(row!, NOW);
+    await scheduleReminders(backend, ENDPOINT, "consejos", times);
+    expect((await backend.dueReminders(NOW + LEASE_MS, 10)).map((r) => r.fireAt)).toEqual(times);
+  });
+
+  it.each([[-1, 1], [0, 1], [1, 0]] as const)("24 h plus %i ms gives %i sends", async (delta, calls) => {
+    const backend = await queued([NOW - GIVE_UP_AFTER_MS - delta]);
+    const send = fakeSender("sent");
+    await dispatchDueReminders(backend, NOW, send);
+    expect(send).toHaveBeenCalledTimes(calls);
+    expect(await backend.dueReminders(NOW + LEASE_MS, 10)).toHaveLength(0);
+  });
+
+  it("bounds in-flight sends, stops claiming on budget and rotates slow failures behind waiting work", async () => {
+    const times = Array.from({ length: DISPATCH_CONCURRENCY + 3 }, (_, i) => NOW - 100 + i);
+    const backend = await queued(times);
+    let active = 0, peak = 0;
+    const slow = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      vi.mocked(performance.now).mockReturnValue(CLAIM_BUDGET_MS);
+      active--;
+      return "failed" as const;
+    });
+    const result = await dispatchDueReminders(backend, NOW, slow, times.length - 1);
+    expect(peak).toBe(DISPATCH_CONCURRENCY);
+    expect(result).toMatchObject({ due: times.length, left: 3, failed: DISPATCH_CONCURRENCY });
+    expect([...backend.reminders.values()].filter((row) => row.sentAt === null)).toHaveLength(3);
+    expect((await backend.dueReminders(NOW + 1, 3)).map((r) => r.fireAt)).toEqual(times.slice(-3));
+    expect((await dispatchDueReminders(backend, NOW + 1, fakeSender("sent"), 3)).sent).toBe(3);
+    expect((await backend.dueReminders(NOW + 1, 10)).map((r) => r.fireAt)).toEqual(times.slice(0, -3));
+  });
+
+  it.each(["sent", "failed", "gone"] as const)("rotation during an old-endpoint send (%s) preserves one event and its retry", async (outcome) => {
     const backend = memoryBackend();
     const next = "https://fcm.googleapis.com/fcm/send/rotated-during-send";
     await saveSubscription(backend, { endpoint: ENDPOINT, p256dh: "p", auth: "a", categories: ["consejos"], userId: null });
@@ -552,13 +738,13 @@ describe("dispatching due reminders", () => {
     await saveSubscription(backend, { endpoint: next, p256dh: "p", auth: "a", categories: ["consejos"], userId: null });
     await scheduleReminders(backend, next, "consejos", [NOW - 1000]);
     await rotateSubscription(backend, ENDPOINT, { endpoint: next, p256dh: "p", auth: "a" }, NOW);
-    expect([...backend.reminders.values()]).toEqual([{ id: originalId, endpoint: next, category: "consejos", fireAt: NOW - 1000, sentAt: NOW }]);
+    expect([...backend.reminders.values()]).toEqual([{ id: originalId, endpoint: next, category: "consejos", fireAt: NOW - 1000, sentAt: -(NOW + LEASE_MS) }]);
     const secondSend = fakeSender("sent");
     await dispatchDueReminders(backend, NOW + 1, secondSend);
     expect(secondSend).not.toHaveBeenCalled();
     finishSend(); await firstRun;
-    if (outcome === "failed") {
-      expect(backend.reminders.get(originalId)?.sentAt).toBeNull();
+    if (outcome !== "sent") {
+      expect(await backend.dueReminders(NOW + 1, 1)).toHaveLength(1);
       await dispatchDueReminders(backend, NOW + 2, secondSend);
       expect(secondSend).toHaveBeenCalledTimes(1);
       expect(secondSend).toHaveBeenCalledWith(next, expect.any(Object), NOW + 2);
@@ -609,7 +795,7 @@ describe("dispatching due reminders", () => {
     const row = () => [...backend.reminders.values()][0]!;
 
     await dispatchDueReminders(backend, NOW, fakeSender("failed"));
-    expect(row().sentAt).toBeNull(); // released for a later run
+    expect(await backend.dueReminders(NOW + 1, 1)).toHaveLength(1);
 
     await dispatchDueReminders(backend, NOW + GIVE_UP_AFTER_MS, fakeSender("failed"));
     expect(row().sentAt).toBe(NOW + GIVE_UP_AFTER_MS); // given up: no longer due
@@ -642,7 +828,7 @@ describe("dispatching due reminders", () => {
 
     const result = await dispatchDueReminders(backend, NOW, send);
 
-    expect(result).toEqual({ due: 1, sent: 1, expired: 0, failed: 0 });
+    expect(result).toEqual({ due: 1, sent: 1, expired: 0, failed: 0, left: 0 });
     expect(send).toHaveBeenCalledTimes(1);
     expect([...backend.reminders.values()][0]?.sentAt).toBe(NOW);
   });
@@ -655,7 +841,7 @@ describe("dispatching due reminders", () => {
 
     const result = await dispatchDueReminders(backend, NOW, send);
 
-    expect(result).toEqual({ due: 0, sent: 0, expired: 0, failed: 0 });
+    expect(result).toEqual({ due: 0, sent: 0, expired: 0, failed: 0, left: 0 });
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -670,7 +856,7 @@ describe("dispatching due reminders", () => {
     const result = await dispatchDueReminders(backend, NOW, send);
 
     expect(send).not.toHaveBeenCalled();
-    expect(result).toEqual({ due: 1, sent: 0, expired: 0, failed: 0 });
+    expect(result).toEqual({ due: 1, sent: 0, expired: 0, failed: 0, left: 0 });
     expect([...backend.reminders.values()][0]?.sentAt).toBe(NOW);
   });
 
@@ -682,11 +868,11 @@ describe("dispatching due reminders", () => {
 
     const result = await dispatchDueReminders(backend, NOW, send);
 
-    expect(result).toEqual({ due: 1, sent: 0, expired: 1, failed: 0 });
+    expect(result).toEqual({ due: 1, sent: 0, expired: 1, failed: 0, left: 0 });
     expect(backend.subs.has(ENDPOINT)).toBe(false);
   });
 
-  it("leaves a failed send unmarked, so it is retried", async () => {
+  it("makes a failed send available for retry", async () => {
     const backend = memoryBackend();
     await saveSubscription(backend, { endpoint: ENDPOINT, p256dh: "p", auth: "a", categories: ["recordatorios"], userId: null });
     await scheduleReminders(backend, ENDPOINT, "recordatorios", [NOW - 1000]);
@@ -694,8 +880,8 @@ describe("dispatching due reminders", () => {
 
     const result = await dispatchDueReminders(backend, NOW, send);
 
-    expect(result).toEqual({ due: 1, sent: 0, expired: 0, failed: 1 });
-    expect([...backend.reminders.values()][0]?.sentAt).toBeNull();
+    expect(result).toEqual({ due: 1, sent: 0, expired: 0, failed: 1, left: 0 });
+    expect(await backend.dueReminders(NOW + 1, 1)).toHaveLength(1);
   });
 
   it("does not reach a push service when push is not configured", async () => {
@@ -712,7 +898,7 @@ describe("dispatching due reminders", () => {
 
     const result = await dispatchDueReminders(backend, NOW, send);
 
-    expect(result).toEqual({ due: 0, sent: 0, expired: 0, failed: 0 });
+    expect(result).toEqual({ due: 0, sent: 0, expired: 0, failed: 0, left: 0 });
     expect(send).not.toHaveBeenCalled();
   });
 });
@@ -745,7 +931,7 @@ describe("0.13 — a paused pregnancy holds pregnancy notifications at dispatch"
     pausedUsers.add("mother");
     const backend = await oneOf(category, "mother");
     const send = vi.fn(async () => "sent" as const);
-    expect(await dispatchDueReminders(backend, NOW, send)).toEqual({ due: 1, sent: 0, expired: 0, failed: 0, held: 1 });
+    expect(await dispatchDueReminders(backend, NOW, send)).toEqual({ due: 1, sent: 0, expired: 0, failed: 0, left: 0, held: 1 });
     expect(send).not.toHaveBeenCalled();
     expect([...backend.reminders.values()][0]?.sentAt).toBe(NOW);
     // A later run does not send it either.
@@ -765,18 +951,56 @@ describe("0.13 — a paused pregnancy holds pregnancy notifications at dispatch"
     expect((await dispatchDueReminders(await oneOf("consejos", null), NOW, vi.fn(async () => "sent" as const))).sent).toBe(1);
   });
 
-  it("looks the paused accounts up once per run", async () => {
+  it("merge with PR 188: the pause is read at claim time, not from the due snapshot", async () => {
     const backend = await oneOf("consejos", "mother");
-    await scheduleReminders(backend, ENDPOINT, "recordatorios", [NOW - 500]);
-    await dispatchDueReminders(backend, NOW, vi.fn(async () => "sent" as const));
-    expect(pausedLookups).toHaveLength(1);
+    // She pauses after the batch was read and before the reminder is claimed.
+    const read = backend.dueReminders.bind(backend);
+    backend.dueReminders = async (now, limit) => {
+      const due = await read(now, limit);
+      pausedUsers.add("mother");
+      return due;
+    };
+    const send = vi.fn(async () => "sent" as const);
+    expect(await dispatchDueReminders(backend, NOW, send)).toMatchObject({ sent: 0, held: 1 });
+    expect(send).not.toHaveBeenCalled();
+    expect(pausedLookups).toEqual([["mother"]]);
   });
 
-  it("before migration 0020 (missing column) dispatch still sends; other errors are not swallowed", async () => {
-    pausedLookupError = Object.assign(new Error("Failed query"), { cause: { errno: 1054 } });
-    expect((await dispatchDueReminders(await oneOf("consejos", "mother"), NOW, vi.fn(async () => "sent" as const))).sent).toBe(1);
+  it("an opted-out category is finished as before and not counted as held", async () => {
+    pausedUsers.add("mother");
+    const backend = await oneOf("consejos", "mother");
+    await saveSubscription(backend, { endpoint: ENDPOINT, p256dh: "p", auth: "a", categories: ["avisos"], userId: "mother" });
+    const result = await dispatchDueReminders(backend, NOW, vi.fn(async () => "sent" as const));
+    expect(result).toMatchObject({ sent: 0 });
+    expect(result).not.toHaveProperty("held");
+  });
+
+  it("a failed pause read is a failed claim: released for a later run, never sent", async () => {
     pausedLookupError = new Error("connection lost");
-    await expect(dispatchDueReminders(await oneOf("consejos", "mother"), NOW, vi.fn(async () => "sent" as const))).rejects.toThrow("connection lost");
+    const backend = await oneOf("consejos", "mother");
+    const send = vi.fn(async () => "sent" as const);
+    expect(await dispatchDueReminders(backend, NOW, send)).toMatchObject({ sent: 0, failed: 1 });
+    expect(send).not.toHaveBeenCalled();
+    // No lease was taken; the row stays due for the next run.
+    expect([...backend.reminders.values()][0]?.sentAt).toBeNull();
+  });
+});
+
+describe("0.13 — the claim's pause read before migration 0020", () => {
+  const failingConnection = (error: unknown) => {
+    const chain: Record<string, unknown> = {};
+    for (const step of ["select", "from", "leftJoin", "innerJoin"]) chain[step] = () => chain;
+    chain.where = async () => { throw error; };
+    return chain as unknown as Database;
+  };
+
+  it("a missing column holds nothing, so dispatch keeps sending", async () => {
+    const missing = Object.assign(new Error("Failed query"), { cause: { errno: 1054 } });
+    expect(await heldByPause(failingConnection(missing), "mother")).toBe(false);
+  });
+
+  it("opposite: any other error is rethrown", async () => {
+    await expect(heldByPause(failingConnection(new Error("connection lost")), "mother")).rejects.toThrow("connection lost");
   });
 });
 

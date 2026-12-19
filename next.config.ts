@@ -12,6 +12,29 @@ const withSerwist = withSerwistInit({
   swDest: "public/sw.js",
   // Serwist is disabled in development to avoid caching headaches while iterating.
   disable: process.env.NODE_ENV === "development",
+  // A23: Serwist's injected client script otherwise adds
+  // `window.addEventListener("online", () => location.reload())`. Offline,
+  // a tab tap falls back to a browser navigation (the RSC fetch fails), and
+  // Chromium fires `online` then `offline` on the old document while that
+  // navigation commits — the reload cancelled the tap and she stayed on Hoy.
+  // On a real phone any network flap did the same, and threw away whatever
+  // she was typing. Sync, photos and the account gate already listen for
+  // `online` themselves; nothing needs a whole-page reload.
+  reloadOnOnline: false,
+  // Plan item 1.2 — Serwist's injected client script otherwise registers
+  // /sw.js as soon as the main bundle runs, ahead of the first screen, and
+  // ServiceWorkerRegistration registered it a second time. The component now
+  // registers it once, after `load` and idle time.
+  register: false,
+  // Plan item 1.1 — install the shell, fonts and icons; pictures are cached
+  // when first seen (runtime rules in app/sw.ts). The default ("**/*") put
+  // every file in public/ in the precache: 536 editorial renders, their
+  // -og.jpg cards, the store screenshots and the week and comparison art,
+  // about 18 MB on a prepaid plan before the app had opened once. Serwist's
+  // `exclude` only filters webpack assets, not public/ files, so the public
+  // half is chosen here as an allowlist. `lib/sw/precacheBudget.test.ts`
+  // reads the built manifest and fails above 3,000,000 bytes.
+  globPublicPatterns: ["fonts/*.woff2", "icons/**/*", "install-qr.svg"],
 });
 
 // K14 — response headers.

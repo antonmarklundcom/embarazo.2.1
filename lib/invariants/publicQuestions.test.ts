@@ -134,8 +134,10 @@ describe("the admin panel's promise still holds", () => {
     // `adminAudit` is the one table deletion retains. A user's words must not
     // outlive her account by riding along in an audit payload.
     const actions = readFileSync(join(ROOT, "app", "admin", "actions.ts"), "utf8");
-    expect(actions).toMatch(/action:\s*"question_approved"/);
-    expect(actions).toMatch(/action:\s*"question_rejected"/);
+    // 0.10: the action name is now the argument of `auditedChange`, which writes
+    // the audit row in the same transaction as the change.
+    expect(actions).toMatch(/auditedChange\(\s*database,\s*"question_approved"/);
+    expect(actions).toMatch(/auditedChange\(\s*database,\s*"question_rejected"/);
     const metaBlocks = actions.match(/meta:\s*\{[^}]*questionId[^}]*\}/g) ?? [];
     expect(metaBlocks.length).toBe(2);
     for (const block of metaBlocks) {

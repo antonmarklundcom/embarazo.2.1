@@ -48,3 +48,28 @@ export async function wipeSignedOutDevice(signOut: () => Promise<unknown>): Prom
     );
   }
 }
+
+/** Only a verified, still mismatched session can reset this phone. */
+export async function wipeMismatchedDevice(expectedAccountId: string): Promise<void> {
+  await Promise.all([pauseSyncForDeviceWipe(), pausePhotoSyncForDeviceWipe()]);
+  try {
+    const response = await fetch(AUTH_STATUS_PATH, { cache: "no-store" });
+    if (!response.ok) throw new Error("session-not-verified");
+    const session = await response.json();
+    if (!expectedAccountId || session?.signedIn !== true || typeof session.accountId !== "string" ||
+        !session.accountId.trim() || session.accountId === expectedAccountId) {
+      throw new Error("mismatch-not-verified");
+    }
+    // Compare-and-clear first. Even consent and caches must stay intact if a
+    // different tab replaced the owner while we were checking the session.
+    await wipeAllData({ expectedAccountId });
+    clearPin();
+    clearOnboardingDraft();
+    await endPushForSignOut();
+    await purgePrivateCaches();
+  } catch (error) {
+    resumeSyncAfterFailedWipe();
+    resumePhotoSyncAfterFailedWipe();
+    throw error;
+  }
+}

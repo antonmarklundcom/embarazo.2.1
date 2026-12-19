@@ -18,7 +18,7 @@ export function HomeParaguayCards({ trimester }: { trimester: Trimester }) {
         href="/derechos"
         className="block rounded-card border border-line bg-white p-4 transition active:scale-[0.99]"
       >
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           ¿Qué te corresponde?
         </p>
         <h3 className="mt-1 text-base font-extrabold text-ink">
@@ -38,7 +38,7 @@ export function HomeParaguayCards({ trimester }: { trimester: Trimester }) {
         href="/guias/dengue-zika-chikungunya-embarazo"
         className="block rounded-card bg-pastel-salvia p-4 transition active:scale-[0.99]"
       >
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           De temporada
         </p>
         <h3 className="mt-1 text-base font-extrabold text-ink">

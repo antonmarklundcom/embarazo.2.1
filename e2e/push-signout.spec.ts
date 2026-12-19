@@ -92,3 +92,34 @@ test("a hanging push request cannot hold the wipe: sign-out still happens", asyn
   await expect.poll(() => events, { timeout: 25_000 }).toContain("signout");
   expect(events[0]).toBe(`push-delete:${ENDPOINT}`);
 });
+
+test("the other-account reset ends browser push only after confirmation and keeps public offline data", async ({ page, context }) => {
+  const events: string[] = [];
+  await subscribedDevice(page, events, false);
+  await completeOnboarding(page);
+  let accountId = "owner";
+  await context.route("**/api/v1/auth-status", route => route.fulfill({
+    json: { signedIn: true, accountRequired: true, accountId, providers: ["google"], credentialsAvailable: false },
+  }));
+  await page.goto("/");
+  await expect(page.getByText("Tip de hoy")).toBeVisible();
+  accountId = "other";
+  await page.goto("/herramientas/resumen");
+  const reset = page.getByRole("button", { name: "Borrar los datos de este teléfono" });
+  await expect(reset).toBeVisible();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    const cache = await caches.open("public-offline-fixture");
+    await cache.put("/guias", new Response("public"));
+  });
+  await reset.click();
+  await page.getByRole("button", { name: "Cancelar" }).click();
+  expect(events).toEqual([]);
+  await reset.click();
+  await page.getByRole("button", { name: "Sí, borrar los datos del teléfono" }).click();
+  await expect(page).toHaveURL(/\/cuenta$/);
+  await expect.poll(() => events).toContain("unsubscribe");
+  expect(events).toContain("push-delete:" + ENDPOINT);
+  expect(await page.evaluate(() => localStorage.getItem("mibebe.push.categories"))).toBe("[]");
+  expect(await page.evaluate(async () => (await caches.match("/guias", { cacheName: "public-offline-fixture" }))?.text())).toBe("public");
+});

@@ -103,7 +103,7 @@ export async function syncAdminRoleFromAllowlist(
  * health content, which is enforced by there being no way to read any.
  */
 export async function recordAudit(
-  database: Database,
+  database: Pick<Database, "insert">,
   entry: {
     actorUserId: string;
     action: AdminAction;

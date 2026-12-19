@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "postbuild": "node --experimental-strip-types scripts/sw-page-revisions.mts",
     "start": "next start",
     "lint": "eslint .",
     "test": "vitest run",

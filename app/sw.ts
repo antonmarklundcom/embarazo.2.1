@@ -13,6 +13,7 @@ import { composeAllowedNotification } from "@/lib/push/compose";
 import { readNotificationPolicy } from "@/lib/push/notificationPolicy";
 import { repairPrecache } from "@/lib/sw/repair";
 import { revisionedPages } from "@/lib/sw/pageRevision";
+import { pageRoutesFor } from "@/lib/sw/pageRoutes";
 import { upcomingWeekPictureUrls } from "@/lib/sw/weekPictures";
 import {
   PUSH_TEST_CACHE,
@@ -30,83 +31,31 @@ declare global {
 
 declare const self: ServiceWorkerGlobalScope;
 
-// __SW_MANIFEST only contains build-time static assets (JS/CSS chunks,
-// public/ files) — prerendered page ROUTES are served by the Next.js
-// server per-request and are never added to it automatically, even
-// though they're statically generated. List them explicitly so the app
-// shell, all 42 /semana/[n] pages, and the guías are genuinely precached
-// and available offline on first install (not just after a visit).
-const pageRoutes: string[] = [
-  "/",
-  "/guias",
-  "/herramientas",
-  "/herramientas/resumen",
-  "/planeando",
-  "/planeando/checklist",
-  // D3 food lookup: explicitly precached like the weeks/guías so "¿Puedo
-  // comer...?" works fully offline from first install, not just after a
-  // visit — it's meant to be reachable with zero network, ever.
-  "/herramientas/comer",
-  // E6: the questions people ask before trusting an app with a pregnancy.
-  // Needing signal to read the answer is a bad first impression.
-  "/preguntas",
-  // D2: the dental screen is pure reading with no state, and the place it is
-  // most useful is a waiting room with no signal.
-  "/herramientas/dental",
-  // U3: the flag is runtime (useFlag), but the route itself is static and
-  // renders its own honest empty state when the flag is off — precached
-  // unconditionally like the other tool pages above.
-  "/recomendados",
-  // R0-2: README documents both of these as precached, but neither was
-  // actually in this list. A phone that installs the app and goes offline
-  // before ever opening them got the generic /offline fallback instead —
-  // for /emergencia (SOS numbers, alarm signs, saved contacts) that is the
-  // worst possible page to fail on.
-  "/emergencia",
-  "/derechos",
-  // The same gap, one level down (docs/log/r0-2.md flagged it and left it for
-  // a maintainer call): the two timers a woman reaches for when something may
-  // be wrong, and the carné she hands over at the guardia. All three are
-  // "use client" pages whose data is already on the phone (Dexie), so the only
-  // thing standing between them and a cold, signal-less first open was this
-  // list. Contracciones and Pataditas now carry their own alarm (preterm
-  // contractions, 2 hours without 10 movements) — an alarm that only exists
-  // with signal is not one.
-  "/herramientas/contracciones",
-  "/herramientas/pataditas",
-  "/herramientas/carne",
-  // KNOWN-ISSUES R0-2 (#10): the README listed these five as working offline
-  // while only the three above were precached, so a phone that installed the
-  // app and went offline before ever opening them got /offline. Decision, by
-  // evidence rather than by wording: precache them. Each is a static
-  // "use client" page with no server-side session, cookie or fetch in its
-  // render (no getSession/cookies/headers/dynamic, no notFound/redirect), so
-  // the HTML the install downloads is the same for everyone and carries no
-  // account data; the data it shows is read from Dexie after hydration. The
-  // account gate (components/AccountEntryGate.tsx) still decides who may see
-  // that data: offline it admits only a device with a verified account
-  // (`verifiedOfflineAccountId`), and anyone else gets its "unavailable"
-  // panel, never the cached shell's contents. Nothing here matches
-  // PRIVATE_NAVIGATION (admin|familia|cuenta|ajustes), whose pages render
-  // somebody's account and stay NetworkOnly.
-  "/herramientas/sintomas",
-  "/herramientas/diario",
-  "/herramientas/fotos",
-  "/herramientas/peso",
-  "/herramientas/checklist",
-  // "Para conversar": fixed question cards plus a localStorage list of ids, a
-  // static "use client" page with no session, cookie or fetch in its render.
-  // Precached like dental, so it opens on a couch with no signal.
-  "/herramientas/conversar",
-  // Night run item 5: the "Mi semana" app shortcut opens /semana, which sends
-  // her on to her current week from Dexie — offline too.
-  "/semana",
-  ...Array.from(
-    { length: MAX_WEEK - MIN_WEEK + 1 },
-    (_, i) => `/semana/${MIN_WEEK + i}`,
-  ),
-  ...ARTICLE_INDEX.map((a) => `/guias/${a.slug}`),
-];
+// The pages precached by URL, and why each one is: lib/sw/pageRoutes.ts.
+const pageRoutes: string[] = pageRoutesFor(
+  { min: MIN_WEEK, max: MAX_WEEK },
+  ARTICLE_INDEX.map((a) => a.slug),
+);
+
+// Plan item 1.4 follow-up — each page's revision comes from its own
+// prerendered HTML (build id removed), so a deploy that leaves a page
+// unchanged does not make every phone download it again. The pages only exist
+// after `next build` prerenders, which is after this worker is bundled, so the
+// postbuild step `scripts/sw-page-revisions.mts` replaces the placeholder below
+// in public/sw.js with the JSON map {route: revision}; it FAILS the build if a
+// page is missing or the placeholder is not found exactly once. If the worker
+// was built without that step (a bare `next build`), the parse fails and every
+// page falls back to the build-wide revision: always correct, just not
+// incremental. Parsed rather than compared, so the minifier cannot fold it.
+const PAGE_REVISIONS_JSON = "__MIBEBE_PAGE_REVISIONS__";
+function readPageRevisions(): Record<string, string> | null {
+  try {
+    const parsed: unknown = JSON.parse(PAGE_REVISIONS_JSON);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : null;
+  } catch {
+    return null;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // K14 — what the cache is not allowed to hold
@@ -200,7 +149,7 @@ const serwist = new Serwist({
   // Pages carry a per-build revision (lib/sw/pageRevision.ts). Bare URLs were
   // never refreshed after the first install, so a phone kept HTML whose chunks
   // the next deploy had deleted and the app stopped loading.
-  precacheEntries: [...BUILD_MANIFEST, ...revisionedPages(pageRoutes, BUILD_MANIFEST)],
+  precacheEntries: [...BUILD_MANIFEST, ...revisionedPages(pageRoutes, BUILD_MANIFEST, readPageRevisions())],
   // Plan item 1.4 — calm updates. A new worker installs and then WAITS while
   // an older one controls an open tab; `components/UpdateToast.tsx` offers
   // "Hay una versión nueva · Actualizar", and only her tap sends the

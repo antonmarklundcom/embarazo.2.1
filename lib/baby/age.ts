@@ -85,6 +85,22 @@ export function offersBirthCard(week: number | undefined, birthDate: number | un
   return birthDate === undefined && week !== undefined && week >= BIRTH_CARD_FROM_WEEK;
 }
 
+/**
+ * Plan 2.3: before the card, from the first day the form can accept a date
+ * (22+0, `EARLIEST_BIRTH_WEEK`), Hoy shows a quiet "¿Ya nació tu bebé?" link
+ * that opens the same form, so an early birth is not hidden in Ajustes.
+ */
+export function offersBirthLink(
+  week: number | undefined,
+  birthDate: number | undefined,
+  lmpDate: number,
+  now: number = Date.now(),
+): boolean {
+  if (birthDate !== undefined || week === undefined || week >= BIRTH_CARD_FROM_WEEK) return false;
+  const { min, max } = birthDateBounds(lmpDate, now);
+  return min <= max;
+}
+
 /** How long "Deshacer" stays in Ajustes after "Sí, ya nació", for a mistaken tap. */
 export const UNDO_BIRTH_DAYS = 30;
 

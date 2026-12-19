@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { drizzle } from "drizzle-orm/mysql2";
 import type { Connection } from "mysql2/promise";
 import { schema } from "./schema";
-import { drizzlePushBackend } from "./pushBackend";
+import { drizzlePushBackend, LEASE_MS, type DueReminder } from "./pushBackend";
 import { withAccountWrite } from "./accountWrite";
 
 // Real Drizzle SQL and transaction code, fake driver. No database/credentials.
@@ -128,6 +128,7 @@ function rotationFixture(oldSentAt: number | null, newSentAt: number | null, des
       if (/^(begin|commit|rollback|savepoint|release savepoint)/.test(sql)) return [{ affectedRows: 0 }, []];
       if (sql.startsWith("select") && sql.includes("`pushSubscriptions`")) {
         const exists = endpoints.has(String(params[0]));
+        if (sql.startsWith("select `categories`")) return [exists ? [[["consejos"]]] : [], []];
         if (sql.startsWith("select `userId`, `categories`")) return [exists ? [[null, '["consejos"]']] : [], []];
         if (sql.startsWith("select `userId`")) return [exists ? [[null]] : [], []];
         return [exists ? [[`subscription-${params[0]}`]] : [], []];
@@ -152,8 +153,10 @@ function rotationFixture(oldSentAt: number | null, newSentAt: number | null, des
       }
       if (sql.startsWith("update `pushReminders` set `sentAt`")) {
         const claim = sql.includes("is null");
-        const row = rows.get(String(claim ? params[1] : params.at(-1)));
-        const eligible = row && (!claim || (row.sentAt === null && (params[2] === undefined || row.endpoint === params[2])));
+        const row = rows.get(String(params[1]));
+        const eligible = row && (claim
+          ? row.sentAt === null && row.endpoint === params[2]
+          : row.sentAt === params.at(-1) && row.sentAt !== null && row.sentAt < 0);
         if (eligible) row.sentAt = params[0] === null ? null : Number(params[0]);
         return [{ affectedRows: eligible ? 1 : 0 }, []];
       }
@@ -175,34 +178,64 @@ describe("rotation preserves delivery claims in real backend SQL", () => {
   });
 
   it("migrates the old claimed ID/stamp and discards a pending destination duplicate", async () => {
-    const { backend, rows, calls } = rotationFixture(50, null);
+    const { backend, rows, calls } = rotationFixture(-60050, null);
     expect(await backend.rotateSubscription("old", { endpoint: "new", p256dh: "synthetic", auth: "synthetic" })).toBe("rotated");
-    expect([...rows.values()]).toEqual([{ id: "old-id", endpoint: "new", category: "consejos", fireAt: 100, sentAt: 50 }]);
+    expect([...rows.values()]).toEqual([{ id: "old-id", endpoint: "new", category: "consejos", fireAt: 100, sentAt: -60050 }]);
     const reminderReads = calls.filter((call) => call.sql.startsWith("select") && call.sql.includes("`pushReminders`"));
     expect(reminderReads).toHaveLength(2);
     expect(reminderReads.every((call) => call.sql.includes("for update") && !call.sql.includes("is null"))).toBe(true);
   });
 
   it("a delayed failure releases the preserved claim for retry at the new endpoint", async () => {
-    const { backend, rows } = rotationFixture(50, null);
+    const { backend, rows } = rotationFixture(-60050, null);
     await backend.rotateSubscription("old", { endpoint: "new", p256dh: "synthetic", auth: "synthetic" });
-    await backend.release("old-id");
-    expect([...rows.values()]).toEqual([{ id: "old-id", endpoint: "new", category: "consejos", fireAt: 100, sentAt: null }]);
+    await backend.release("old-id", -60050);
+    expect([...rows.values()]).toEqual([{ id: "old-id", endpoint: "new", category: "consejos", fireAt: 100, sentAt: -51 }]);
   });
 
   it("refuses an old-endpoint claim after rotation but accepts the same ID at the new endpoint", async () => {
     const { backend, rows, calls } = rotationFixture(null, null, false);
     await backend.rotateSubscription("old", { endpoint: "new", p256dh: "synthetic", auth: "synthetic" });
-    expect(await backend.claim("old-id", 70, "old")).toBe(false);
+    const old: DueReminder = { id: "old-id", endpoint: "old", fireAt: 100, category: "consejos", totalDue: 1, sentAt: null };
+    expect(await backend.claim(old, 100)).toBeNull();
     expect(rows.get("old-id")?.sentAt).toBeNull();
-    expect(await backend.claim("old-id", 71, "new")).toBe(true);
-    expect(rows.get("old-id")).toMatchObject({ endpoint: "new", sentAt: 71 });
+    expect(await backend.claim({ ...old, endpoint: "new" }, 101)).toEqual({
+      lease: -(101 + LEASE_MS), categories: ["consejos"],
+    });
+    expect(rows.get("old-id")).toMatchObject({ endpoint: "new", sentAt: -(101 + LEASE_MS) });
     const claims = calls.filter((call) => call.sql.startsWith("update") && call.sql.includes("is null"));
     expect(claims.every((call) => call.sql.includes("`pushReminders`.`endpoint` = ?"))).toBe(true);
   });
+  it.each([[50, -60060, 50], [-60050, 60, 60], [-60050, -60, -60050]])(
+    "keeps the finished event or latest lease when rotating %i onto %i", async (old, next, expected) => {
+      const { backend, rows } = rotationFixture(old!, next!);
+      await backend.rotateSubscription("old", { endpoint: "new", p256dh: "synthetic", auth: "synthetic" });
+      expect([...rows.values()].map((r) => r.sentAt)).toEqual([expected]);
+    },
+  );
+
+  it.each([null, -500])("restores the previous stamp %s only under the matching lease", async (previous) => {
+    const { backend, rows } = rotationFixture(-120001, null, false);
+    await backend.release("old-id", -60001, previous);
+    expect(rows.get("old-id")?.sentAt).toBe(-120001);
+    await backend.release("old-id", -120001, previous);
+    expect(rows.get("old-id")?.sentAt).toBe(previous);
+  });
+
+  it("binds the exact negative lease on release and completion", async () => {
+    const { backend, rows, calls } = rotationFixture(-120001, null, false);
+    await backend.release("old-id", -60001);
+    await backend.markSent("old-id", -60001, 100);
+    expect(rows.get("old-id")?.sentAt).toBe(-120001);
+    expect(calls.every((call) => call.sql.includes("`pushReminders`.`sentAt` = ?") &&
+      call.params.at(-1) === -60001)).toBe(true);
+    await backend.markSent("old-id", -120001, 101);
+    expect(rows.get("old-id")?.sentAt).toBe(101);
+  });
+
   it("a claimed destination suppresses an equal pending source without changing its stamp", async () => {
-    const { backend, rows } = rotationFixture(null, 60);
+    const { backend, rows } = rotationFixture(null, -60060);
     await backend.rotateSubscription("old", { endpoint: "new", p256dh: "synthetic", auth: "synthetic" });
-    expect([...rows.values()]).toEqual([{ id: "new-id", endpoint: "new", category: "consejos", fireAt: 100, sentAt: 60 }]);
+    expect([...rows.values()]).toEqual([{ id: "new-id", endpoint: "new", category: "consejos", fireAt: 100, sentAt: -60060 }]);
   });
 });

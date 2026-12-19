@@ -4,6 +4,9 @@ import { encryptNote, isPinSet, setPin } from "@/lib/crypto";
 import { resetSyncAvailability, syncNow } from "@/lib/sync/client";
 import { resumePhotoSyncAfterFailedWipe, syncPhotos } from "@/lib/photos/client";
 import { wipeSignedOutDevice } from "@/lib/sync/deviceWipe";
+import { EMERGENCY_CONSENT_KEY } from "@/lib/access/usePublicPageAccess";
+import { rememberVerifiedAccount, VERIFIED_KEY } from "@/lib/auth/access.client";
+import { purgePrivateCaches } from "@/lib/sw/privateCaches";
 
 beforeEach(() => {
   resetSyncAvailability();
@@ -24,8 +27,38 @@ afterEach(() => {
 });
 
 describe("phone-only deletion", () => {
+  it("sign-out's private cache purge revokes offline access but keeps the emergency opt-in", async () => {
+    rememberVerifiedAccount("owner");
+    localStorage.setItem(EMERGENCY_CONSENT_KEY, "owner");
+    await purgePrivateCaches();
+    expect(localStorage.getItem(VERIFIED_KEY)).toBeNull();
+    expect(localStorage.getItem(EMERGENCY_CONSENT_KEY)).toBe("owner");
+  });
+
+  it("finishes a confirmed device wipe even when storage refuses consent removal", async () => {
+    await db().profile.add({ city: "Original", createdAt: 1 });
+    rememberVerifiedAccount("owner");
+    localStorage.setItem(EMERGENCY_CONSENT_KEY, "owner");
+    const remove = localStorage.removeItem;
+    const write = localStorage.setItem;
+    vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key === EMERGENCY_CONSENT_KEY) throw new DOMException("blocked", "SecurityError");
+      write(key, value);
+    });
+    const attempted = vi.spyOn(localStorage, "removeItem").mockImplementation(key => {
+      if (key === EMERGENCY_CONSENT_KEY) throw new DOMException("blocked", "SecurityError");
+      remove(key);
+    });
+    vi.stubGlobal("fetch", async () => Response.json({ signedIn: false }));
+    await wipeSignedOutDevice(async () => {});
+    expect(attempted).toHaveBeenCalledWith(EMERGENCY_CONSENT_KEY);
+    expect(localStorage.getItem(VERIFIED_KEY)).toBeNull();
+    expect(await db().profile.count()).toBe(0);
+  });
+
   it("signs out before erasing, and cannot rehydrate from the cloud on reload", async () => {
     let signedIn = true;
+    localStorage.setItem(EMERGENCY_CONSENT_KEY, "owner");
     await setPin("123456");
     await db().profile.add({ city: "Original", createdAt: 1 });
     await db().journalEntries.add({ week: 1, note: await encryptNote("private"), noteEncrypted: true, symptoms: [], createdAt: 1 } as never);
@@ -44,6 +77,7 @@ describe("phone-only deletion", () => {
     expect(await db().profile.count()).toBe(0);
     expect(await db().journalEntries.count()).toBe(0);
     expect(isPinSet()).toBe(false);
+    expect(localStorage.getItem(EMERGENCY_CONSENT_KEY)).toBeNull();
     expect(cloudCopy).toEqual({ city: "Original" });
     resetSyncAvailability(); // simulate the next page load
     expect((await syncNow()).outcome).toBe("unavailable");

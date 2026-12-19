@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import { babyAge, babyAgeLabel } from "@/lib/baby/age";
+import { usePublicPageAccess } from "@/lib/access/usePublicPageAccess";
 import { useProfile } from "@/lib/useProfile";
 import { MAX_WEEK, MIN_WEEK } from "@/lib/pregnancy";
 
@@ -18,14 +19,18 @@ const WEEKS = Array.from({ length: MAX_WEEK - MIN_WEEK + 1 }, (_, i) => MIN_WEEK
  * offered only as a look-back.
  */
 export function WeekIndex() {
+  const access = usePublicPageAccess();
   const profile = useProfile();
   const router = useRouter();
-  const born = !profile.loading && profile.birthDate !== undefined;
-  const week = profile.loading || born ? undefined : profile.week;
+  const personal = (access.mode === "owner" || access.mode === "localPreview") && !profile.loading;
+  const born = personal && profile.birthDate !== undefined;
+  const week = personal && !born ? profile.week : undefined;
 
   useEffect(() => {
-    if (week !== undefined) router.replace(`/semana/${week}`);
-  }, [router, week]);
+    if (week !== undefined && personal && access.current()) {
+      router.replace(`/semana/${week}`);
+    }
+  }, [access, personal, router, week]);
 
   return (
     <div className="space-y-5">

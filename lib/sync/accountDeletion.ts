@@ -1,5 +1,6 @@
 import { forgetDeletedAccountPhotoJobs } from "./photoDeletions";
 import { db, wipeAllData } from "@/lib/db";
+import { clearEmergencyConsent } from "@/lib/access/usePublicPageAccess";
 import { clearPin } from "@/lib/crypto";
 import { clearOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { AUTH_STATUS_PATH } from "@/lib/auth/status";
@@ -27,6 +28,7 @@ export async function deleteSignedInAccount(
     const result = await remove(status.accountId);
     if (result.deleted !== true) throw new AccountDeletionError(result.error || "No pudimos confirmar el borrado. Tus datos locales siguen guardados.");
     deleted = true;
+    clearEmergencyConsent();
     // The server acknowledges deletion independently of whether its cookie POST
     // succeeded. Do not wipe the phone on an unconfirmed live session.
     const after = await fetch(AUTH_STATUS_PATH, { cache: "no-store" });

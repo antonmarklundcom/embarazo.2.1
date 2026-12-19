@@ -131,10 +131,9 @@ const pageRoutes: string[] = [
 // honest answer: this screen needs the server, and there is nothing safe to
 // show without it.
 //
-// `lib/invariants/swCache.test.ts` reads these two constants back out of this
-// file and fails if an API route that reads a session is not covered by the
-// first one. Adding a route is how this regresses, so adding a route is what
-// the test watches.
+// `lib/invariants/swCache.test.ts` reads these constants back out of this
+// file. Since plan item 1.5 it asserts the default: every API route outside
+// PUBLIC_API is NetworkOnly, and no route in PUBLIC_API reads a session.
 
 /**
  * API paths whose response is scoped to whoever is signed in.
@@ -148,6 +147,21 @@ const pageRoutes: string[] = [
  */
 export const SESSION_BEARING_API =
   /^\/api\/v1\/(sync|sharing|photos|auth-status|ai|push|mis-preguntas)(\/|$)/;
+
+/**
+ * Plan item 1.5 — the only `/api/v1/` answers the worker may keep.
+ *
+ * Private by default: every other `/api/v1/` request is NetworkOnly, so a new
+ * route that reads the session is never cached across accounts while somebody
+ * remembers to add it to `SESSION_BEARING_API` above (which stays, as the named
+ * record of the routes known to be private). Each path here is the same for
+ * everyone and carries nothing about the person asking: the feature flags,
+ * the placements, the directory, the public questions and a daily poll's
+ * results (`GET /api/v1/poll/<questionId>`). Widening this list is a privacy
+ * decision; `lib/invariants/swCache.test.ts` pins it.
+ */
+export const PUBLIC_API =
+  /^\/api\/v1\/(flags|placements|directory|preguntas|poll\/[^/]+)$/;
 
 /**
  * Pages that render somebody's account, family or admin panel.
@@ -224,6 +238,15 @@ const serwist = new Serwist({
         !sameOrigin && url.searchParams.has("X-Amz-Signature"),
       handler: new NetworkOnly(),
     },
+    // Plan item 1.5: private by default. Any same-origin `/api/v1/` request
+    // outside PUBLIC_API is NetworkOnly, so it can never reach the public rule
+    // below or `defaultCache`'s NetworkFirst `apis` cache. A route added
+    // tomorrow is private until somebody decides otherwise.
+    {
+      matcher: ({ url, sameOrigin }) =>
+        sameOrigin && url.pathname.startsWith("/api/v1/") && !PUBLIC_API.test(url.pathname),
+      handler: new NetworkOnly(),
+    },
     // Network-first with cached fallback for the public read APIs (spec §9).
     //
     // K20 put `/api/v1/preguntas` here rather than leaving it to
@@ -233,17 +256,14 @@ const serwist = new Serwist({
     // `/api/v1/mis-preguntas` reads the session and is covered by the
     // NetworkOnly rule above — which is the whole reason the two are separate
     // paths.
+    //
+    // I5/U1: the feature flags are here because `useFlag` must never blank a
+    // render, so an offline device wants its last known answer rather than a
+    // failed fetch falling back to the default and hiding a rail it had
+    // yesterday. Plan item 1.5 adds a daily poll's results, which used to fall
+    // through to `defaultCache` and are the same for everyone.
     {
-      matcher: ({ url }) =>
-        url.pathname === "/api/v1/placements" ||
-        url.pathname === "/api/v1/directory" ||
-        url.pathname === "/api/v1/preguntas" ||
-        // I5/U1: the feature flags. Same everywhere, cheap, and the reason it
-        // is here rather than left to `defaultCache` is the hook's promise —
-        // `useFlag` must never blank a render, so an offline device wants its
-        // last known answer rather than a failed fetch falling back to the
-        // default and hiding a rail it had yesterday.
-        url.pathname === "/api/v1/flags",
+      matcher: ({ url, sameOrigin }) => sameOrigin && PUBLIC_API.test(url.pathname),
       handler: new NetworkFirst({
         cacheName: "mibebe-api",
         networkTimeoutSeconds: 5,

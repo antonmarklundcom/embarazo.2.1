@@ -201,7 +201,17 @@ const serwist = new Serwist({
   // never refreshed after the first install, so a phone kept HTML whose chunks
   // the next deploy had deleted and the app stopped loading.
   precacheEntries: [...BUILD_MANIFEST, ...revisionedPages(pageRoutes, BUILD_MANIFEST)],
-  skipWaiting: true,
+  // Plan item 1.4 — calm updates. A new worker installs and then WAITS while
+  // an older one controls an open tab; `components/UpdateToast.tsx` offers
+  // "Hay una versión nueva · Actualizar", and only her tap sends the
+  // `SKIP_WAITING` message (Serwist handles it when this is false; /reparar
+  // sends the same message). Otherwise it takes over at the next cold start,
+  // when no tab is left. It used to take over mid-session, under a page whose
+  // JavaScript belonged to the previous build.
+  skipWaiting: false,
+  // Still claims tabs when it activates: on a first install, so the page that
+  // installed it works offline at once; after her tap, so every tab moves to
+  // the new worker together.
   clientsClaim: true,
   navigationPreload: true,
   runtimeCaching: [

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import { FIXED_PAGE_ROUTES } from "@/lib/sw/pageRoutes";
+
 // K14 — the service worker must never cache a session-scoped response.
 //
 // The bug this exists to prevent regressing: `defaultCache` from
@@ -56,8 +58,10 @@ function apiHandling(path: string): "network-only" | "public-cache" | "not-api" 
   if (!path.startsWith("/api/v1/")) return "not-api";
   return PUBLIC_API.test(path) ? "public-cache" : "network-only";
 }
-const pageList = SW.match(/const pageRoutes[^=]*=\s*\[([\s\S]*?)\];/)?.[1] ?? "";
-const pages = new Set(Array.from(pageList.matchAll(/^\s*"([^"]+)",/gm), m => m[1]));
+// The precached pages moved to lib/sw/pageRoutes.ts so the postbuild step can
+// read the same list; app/sw.ts must still build its list from it.
+const pages = new Set<string>(FIXED_PAGE_ROUTES);
+if (!/pageRoutesFor\(/.test(SW)) throw new Error("app/sw.ts no longer builds pageRoutes from lib/sw/pageRoutes.ts");
 
 /** Every `route.ts` under app/api/v1, as the URL path it answers on. */
 function apiRoutes(): { path: string; file: string }[] {

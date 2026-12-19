@@ -13,6 +13,7 @@ import {
   turnoverWeekday,
 } from "@/lib/newWeek";
 import { enableWeekStartNotice, readPushState } from "@/lib/push/client";
+import { WeekSummaryCard } from "@/components/home/WeekSummaryCard";
 
 // "Semana nueva" on Hoy — see `lib/newWeek.ts`.
 //
@@ -128,6 +129,9 @@ export function NewWeekCard({
           ? ". Tu bebé sigue creciendo: mirá sus medidas y la referencia de esta semana."
           : "."}
       </p>
+
+      {/* Plan 2.5: what she recorded last week; nothing when she recorded nothing. */}
+      <WeekSummaryCard week={week} lmpDate={lmpDate} />
 
       <Link
         href={`/semana/${week}`}

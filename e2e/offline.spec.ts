@@ -11,6 +11,12 @@ test("navigates to a precached week page while offline", async ({ page, context 
   // onboarding navigation must not race this public weekly-page check.
   // Account-specific offline ownership is covered by account-entry.spec.ts.
   await completeOnboarding(page, { daysAgo: 98 });
+  // Plan item 1.1: pictures are no longer installed; the worker fetches her
+  // week's pictures (and the next two weeks') while the app is in use. Here
+  // the worker only takes control after onboarding has finished, so open the
+  // app once more, as she would, to give it a request to work from.
+  await waitForPrecache(page, ["/semana/15"]);
+  await page.goto("/");
   // Wait for the worker to control this page AND for the entry to exist
   // before going offline — `serviceWorker.ready` alone proves neither, and
   // both are what this navigation depends on (see helpers/offline.ts).
@@ -184,4 +190,36 @@ test("back online, the tabs still navigate without a reload", async ({ page, con
   await page.locator('nav[aria-label="Navegación principal"] a[href="/herramientas"]').click();
   await expect(page).toHaveURL(/\/herramientas$/);
   await expect(page.locator("main h1")).toHaveText("Herramientas");
+});
+
+// Plan item 1.1: pictures left the install precache (it was ~18 MB). Airplane
+// mode right after install must still open Hoy, her week, pataditas and
+// /emergencia, and her week's picture and the next two weeks' must already be
+// on the phone without her having opened those weeks.
+test("airplane mode after install: Hoy, her week, pataditas, emergencia and three weeks of pictures", async ({ page }) => {
+  test.setTimeout(120_000);
+  await completeOnboarding(page, { daysAgo: 98 });
+  await verifyOwner(page, "Tip de hoy");
+  const pages = ["/", "/semana/15", "/herramientas/pataditas", "/emergencia"];
+  const pictures = [15, 16, 17].flatMap((week) => [
+    `/assets/semanas/bebe-${week}.webp`,
+    `/assets/img/bebe-realista-semana-${week}-640.webp`,
+    `/assets/img/bebe-realista-semana-${week}-1280.avif`,
+  ]);
+  await waitForPrecache(page, [...pages, ...pictures]);
+  // What was cached under a picture's URL must be the picture.
+  const types = await page.evaluate(async (urls) => Promise.all(urls.map(async (url) =>
+    (await caches.match(url))?.headers.get("content-type") ?? "missing")), pictures);
+  for (const type of types) expect(type).toMatch(/^image\//);
+  await startOffline(page, pages);
+
+  await expect(page.getByText("Tip de hoy")).toBeVisible();
+  await gotoPrecached(page, "/semana/15");
+  await expect(page.getByRole("heading", { name: "Para hacer esta semana" })).toBeVisible();
+  const baby = page.locator('figure img[data-canonical-src^="/assets/semanas/bebe-15.webp"]');
+  await expect.poll(() => baby.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  await gotoPrecached(page, "/herramientas/pataditas");
+  await expect(page.locator("main h1").first()).toHaveText("Pataditas");
+  await gotoPrecached(page, "/emergencia");
+  await expect(page.locator("main h1").first()).toBeVisible();
 });

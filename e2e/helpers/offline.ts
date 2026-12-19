@@ -89,34 +89,44 @@ export async function waitForPrecache(
 ): Promise<void> {
   await page.evaluate(() => navigator.serviceWorker.ready);
 
-  await page.waitForFunction(
+  // Polled from the test side. `page.waitForFunction` with an `async`
+  // predicate resolves at once — the predicate's return value is a Promise,
+  // and a Promise is truthy — so until plan item 1.1 this helper never
+  // waited for anything (checked: `waitForFunction(async () => false)`
+  // resolved in 40 ms). It looked fine while every picture was in the
+  // install precache; once pictures moved to the runtime cache the race
+  // showed.
+  await expect.poll(() => page.evaluate(
     async (wanted: string[]) => {
       // The worker has to be the one answering this page's fetches. Without a
       // controller the offline navigation never reaches the cache.
-      if (!navigator.serviceWorker.controller) return false;
+      if (!navigator.serviceWorker.controller) return "no controller";
 
       // And it has to be FINISHED. `installing` is non-null for as long as
       // Serwist is still writing the manifest, and `waiting` for a worker that
       // has installed but not taken over. Either one means the next navigation
       // is racing a worker that is still busy — which is the whole failure.
       const registration = await navigator.serviceWorker.ready;
-      if (registration.installing || registration.waiting) return false;
+      if (registration.installing) return "a worker is still installing";
+      if (registration.waiting) return "a worker is waiting";
 
       for (const url of wanted) {
         // `ignoreSearch`: precache keys carry a `__WB_REVISION__` parameter,
         // so an exact-URL match would never hit.
         const hit = await caches.match(new Request(url), { ignoreSearch: true });
-        if (!hit) return false;
+        if (!hit) return `not cached: ${url}`;
       }
-      return true;
+      return "ready";
     },
     urls,
+  ), {
+    message: `service worker installed, controlling, and holding ${urls.join(", ")}`,
     // Generous on purpose. This is the one wait in the suite that is allowed to
     // be slow: precaching ~55 routes on a shared CI runner with two workers
     // competing for it is genuinely not fast, and a ceiling that trips under
     // load is indistinguishable from the bug it is here to prevent.
-    { timeout: 60_000 },
-  );
+    timeout: 60_000,
+  }).toBe("ready");
 }
 
 // Opt in only from fresh contexts. A runtime HTML or RSC prefetch can satisfy

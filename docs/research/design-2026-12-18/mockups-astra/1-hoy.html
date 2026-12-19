@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="es-PY">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hoy · Mi Bebé</title>
+<style>
+* { box-sizing: border-box }
+:root {
+  --color-cream: #FCFBF9;
+  --color-petrol: #2F5D50;
+  --color-petrol-dark: #24463D;
+  --color-terracotta: #B5553A;
+  --color-terracotta-deep: #8E3B24;
+  --color-rose: #E0A4A0;
+  --color-sage: #6F8A66;
+  --color-ink: #322E29;
+  --color-muted: #655F56;
+  --color-line: #EEEDE8;
+  --color-sand-bg: #F8E2CB;
+  --color-sand-text: #8A5A2E;
+  --color-pastel-rosa: #F3DAD4;
+  --color-pastel-celeste: #D9E5EC;
+  --color-pastel-salvia: #DFE8D8;
+  --color-pastel-lavanda: #E6E0F0;
+  --color-pastel-arena: #F8E2CB;
+  --color-blush: #E9899D;
+  --color-peach: #FCE7DA;
+  --color-whatsapp: #0F7F43;
+  --radius-card: 24px;
+  --radius-tile: 20px;
+  --font-sans: "Nunito Sans", system-ui, sans-serif;
+  color-scheme: light;
+  scroll-padding: 76px 0 88px;
+}
+body {
+  margin: auto; max-width: 360px; color: var(--color-ink);
+  background: var(--color-cream); font: 600 14px/1.45 var(--font-sans);
+}
+h1,h2,h3,p,figure { margin: 0 }
+h1,h2,h3,strong { font-weight: 900 }
+h1 { font-size: 28px; line-height: 1.18; letter-spacing: -.045em }
+h2 { font-size: 18px; line-height: 1.25; letter-spacing: -.025em }
+main { padding: 18px 16px calc(92px + env(safe-area-inset-bottom)) }
+button,summary { font: inherit; color: inherit; font-weight: 800; min-height: 44px; min-width: 44px }
+button { border: 0; background: none; padding: 0; letter-spacing: -.015em }
+:focus-visible { outline: 3px solid var(--color-petrol-dark); outline-offset: 3px }
+.lead { margin-top: 6px; color: var(--color-muted) }
+.card { border-radius: var(--radius-card); border: 1px solid var(--color-line); background: white }
+.primary { background: var(--color-petrol); color: white; padding: 0 16px; border-radius: 99px }
+.chev { display: inline-block; width: 8px; height: 8px; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); margin-right: 4px; flex: none }
+.row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; text-align: left; padding: 10px 16px; min-height: 54px; font-size: 15px }
+.row + .row { border-top: 1px solid var(--color-line) }
+.row .chev { color: var(--color-petrol) }
+.top { height: 64px; display: flex; align-items: center; gap: 9px; padding: 0 16px; position: sticky; top: 0; z-index: 2; background: white; border-bottom: 1px solid var(--color-line) }
+.brand { margin-right: auto; display: flex; align-items: center; gap: 9px; font-size: 20px; letter-spacing: -.04em; font-weight: 900 }
+.mark,.settings { display: grid; place-items: center; border-radius: 50% }
+.mark { background: var(--color-petrol); width: 34px; height: 34px; color: var(--color-cream); position: relative }
+.mark::before,.mark::after { content: ""; position: absolute; border: 1.7px solid }
+.mark::before { height: 8px; width: 13px; border-radius: 55% 55% 48% 48% / 80% 80% 30% 30%; top: 13px }
+.mark::after { width: 3px; height: 3px; border-radius: 50%; top: 8px }
+.sos { background: var(--color-terracotta); color: white; border-radius: 99px; padding: 0 17px; font-weight: 900; letter-spacing: .04em }
+.settings { position: relative; width: 44px; border: 1px solid var(--color-line) }
+.sun,.sun::before,.sun::after,.sun i,.sun i::before { display: block; position: absolute; border-radius: 2px }
+.sun { width: 9px; height: 9px; border: 2px solid; border-radius: 50% }
+.sun::before,.sun::after,.sun i,.sun i::before { content: ""; width: 2px; height: 15px; border-block: 3px solid; box-sizing: content-box; top: -8px; left: 1.5px }
+.sun::after { transform: rotate(90deg) }
+.sun i { transform: rotate(45deg) }
+.sun i::before { top: -3px; left: 0; transform: rotate(90deg) }
+.tabs { display: grid; grid-template-columns: .84fr .88fr 1fr 1.32fr; position: fixed; bottom: 0; inset-inline: 0; margin: auto; max-width: 360px; padding: 5px 4px calc(6px + env(safe-area-inset-bottom)); background: white; border-top: 1px solid var(--color-line); z-index: 3 }
+.tabs button { display: grid; place-items: center; align-content: center; gap: 3px; font-size: 12px; line-height: 16px; min-height: 56px; color: var(--color-muted); font-weight: 700 }
+.tabs [aria-current] { color: var(--color-petrol-dark); font-weight: 900 }
+.tabs span { display: grid; place-items: center; width: 48px; height: 30px; border-radius: 99px }
+.tabs [aria-current] span { background: var(--color-pastel-salvia) }
+.tabs i,.tabs i::before,.tabs i::after { display: block; position: relative; box-sizing: border-box; border: 2px solid; border-radius: 2px }
+.tabs i::before,.tabs i::after { content: ""; position: absolute }
+.tabs .home { width: 16px; height: 12px; border-top: 0; top: 3px }
+.home::before { transform: rotate(45deg); width: 14px; height: 14px; border-width: 2px 0 0 2px !important; left: -1px; top: -6px }
+.home::after { height: 7px; width: 6px; bottom: -2px; left: 3px; border-bottom: none !important; background: white }
+[aria-current] .home::after { background: var(--color-pastel-salvia) }
+.tabs .book { width: 19px; height: 16px }
+.book::before { height: 15px; border-width: 0 0 0 2px !important; left: 6.5px; top: -1px }
+.book::after { display: none !important }
+.tabs .list { width: 18px; height: 17px; border-radius: 4px }
+.tabs .list::before,.tabs .list::after { width: 10px; height: 2px; border-width: 0 6px 0 2px; top: 3px; left: 2px }
+.tabs .list::after { top: 8px }
+.tabs .wrench { transform: rotate(45deg); width: 7px; height: 13px; top: 3px; left: -2px; border-top: none }
+.tabs .wrench::before { left: -5px; top: -9px; width: 13px; height: 11px; border-top: none; border-radius: 0 0 50% 50% }
+.tabs .wrench::after { top: -10px; left: -2px; width: 7px; height: 6px; border-top: none }
+/* Ñandutí, a single small rosette made from overlapping loops. */
+.lace { position: relative; display: block; width: 36px; aspect-ratio: 1; color: var(--color-rose); flex: none; pointer-events: none }
+.lace i { position: absolute; inset: 0 36%; border: 1px solid; border-radius: 50%; transform: rotate(var(--a)) }
+.lace::before,.lace::after { content: ""; position: absolute; inset: 12%; border: 1px dotted; border-radius: 50% }
+.lace::after { inset: 40%; border-style: solid; background: var(--color-cream) }
+.heading { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+
+.hero { position: relative; background: var(--color-peach); border-radius: var(--radius-card); padding: 15px 10px 14px; text-align: center; color: var(--color-terracotta-deep) }
+.hero .lace { position: absolute; top: 19px; right: 18px; width: 30px }
+.ring { position: relative; display: grid; place-items: center; width: 172px; aspect-ratio: 1; margin: 9px auto 10px; border-radius: 50%; background: conic-gradient(var(--color-terracotta) 0 58.6%, white 58.6%) }
+.ring::before { content: ""; position: absolute; inset: 4px; background: var(--color-cream); border-radius: 50% }
+.render,.fruit { display: grid; place-content: center; font-size: 12px; font-weight: 800; line-height: 1.4; color: var(--color-sand-text); background: var(--color-sand-bg) }
+.render { position: relative; width: 66%; height: 70%; border-radius: var(--radius-tile); outline: 1px dashed var(--color-sand-text); outline-offset: -5px }
+.fruit { position: absolute; right: -21px; bottom: 5px; background: white; color: var(--color-ink); width: 66px; height: 55px; border-radius: var(--radius-tile); border: 3px solid var(--color-peach) }
+.hero h1 { font-size: 29px; letter-spacing: -.045em; line-height: 1.18 }
+.comparison { margin: 4px auto 8px; font-size: 14px; color: var(--color-ink); font-weight: 700 }
+.measure { margin-inline: auto; width: fit-content; padding: 6px 18px; border-radius: 99px; background: white; color: var(--color-ink); font-size: 17px; font-weight: 900; line-height: 24px }
+.caption { max-width: 290px; margin: 8px auto 0; font-size: 12px; line-height: 1.4; color: var(--color-muted) }
+.choices,.seg { display: flex; justify-content: center; align-items: center; gap: 8px }
+.choices { margin-top: 13px }
+.seg { background: white; padding: 3px; border-radius: 99px; gap: 0 }
+.choices button { border-radius: 99px; padding: 0 15px; background: white; color: var(--color-petrol-dark); font-size: 14px }
+.choices [aria-pressed="true"] { color: white; background: var(--color-petrol) }
+@media(max-width:340px) { .hero h1 { font-size: 26px } .choices button { padding-inline: 11px } }
+
+main { padding-top: 9px }
+.dates { display: grid; grid-template-columns: repeat(7,1fr); margin-bottom: 10px; text-align: center; color: var(--color-muted) }
+.dates span { display: grid; align-content: center; justify-self: center; width: 42px; min-height: 52px; font-size: 12px; font-weight: 800; line-height: 18px }
+.dates b { font-size: 17px; line-height: 23px; font-weight: 800 }
+.dates .now { color: white; background: var(--color-petrol); border-radius: var(--radius-tile) }
+.next { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 10px 10px 16px; background: var(--color-pastel-salvia); border-radius: var(--radius-tile); margin-bottom: 12px; color: var(--color-petrol-dark) }
+.next h2 { font-size: 16px }
+.next button { padding: 0 13px; font-size: 14px }
+.term { font-size: 13px; font-weight: 800; line-height: 20px }
+.details { display: inline-flex; justify-content: center; align-items: center; gap: 12px; background: white; border-radius: 99px; padding: 0 20px; margin-top: 10px; color: var(--color-petrol-dark) }
+.mood { margin: 15px 0 12px; background: var(--color-pastel-rosa); border-radius: var(--radius-card); padding: 13px 12px 14px }
+.mood .heading { padding-inline: 3px; gap: 4px }
+.mood h2 { font-size: 17px }
+.mood .heading button { color: var(--color-terracotta-deep); text-decoration: underline; font-size: 13px }
+.feelings { display: grid; grid-template-columns: repeat(5,1fr); gap: 4px; margin-top: 5px }
+.feelings button { border-radius: 16px; background: white; font-size: 12px; padding: 4px; line-height: 1.25; min-height: 48px }
+.more { margin-top: 14px }
+.more small { display: block; font-size: 13px; font-weight: 600; color: var(--color-muted); margin-top: 2px }
+
+</style>
+</head>
+<body>
+<header class="top">
+  <button class="brand"><span class="mark" aria-hidden="true"></span>Mi Bebé</button>
+  <button class="sos">SOS</button>
+  <button class="settings" aria-label="Ajustes"><span class="sun" aria-hidden="true"><i></i></span></button>
+</header>
+<main>
+  <div class="dates" aria-hidden="true">
+    <span>L<b>14</b></span>
+    <span>M<b>15</b></span>
+    <span>M<b>16</b></span>
+    <span>J<b>17</b></span>
+    <span class="now">Hoy<b>18</b></span>
+    <span>S<b>19</b></span>
+    <span>D<b>20</b></span>
+  </div>
+  <!-- Propuesta para cuando no hay un control anotado. Si está cerca, su fecha ocupa este lugar. -->
+  <section class="next">
+    <h2>Próximo control</h2>
+    <button class="primary" data-new-copy>Anotar control</button>
+  </section>
+  <section class="hero" aria-label="El desarrollo de tu bebé">
+    <span class="lace" aria-hidden="true"><i style="--a:0deg"></i><i style="--a:22.5deg"></i><i style="--a:45deg"></i><i style="--a:67.5deg"></i><i style="--a:90deg"></i><i style="--a:112.5deg"></i><i style="--a:135deg"></i><i style="--a:157.5deg"></i></span>
+    <p class="term">23+3 semanas · 2.º trimestre</p>
+    <div class="ring">
+      <div class="render" data-new-copy>Render del bebé <br>Semana 24</div>
+      <div class="fruit" data-new-copy>Foto <br>del coco</div>
+    </div>
+    <h1>23 semanas y 3 días</h1>
+    <p class="comparison">Referencia de peso: <strong>un coco</strong></p>
+    <p class="measure">≈ 30 cm · ≈ 600 g</p>
+    <p class="caption">Longitud de la cabeza a los pies · Referencia ilustrativa, sin escala. Las frutas varían.</p>
+    <button class="details">Detalles de la semana<i class="chev" aria-hidden="true"></i></button>
+  </section>
+  <section class="mood">
+    <div class="heading"><h2>¿Cómo te sentís hoy?</h2><button>Registrar</button></div>
+    <div class="feelings"><button>Muy bien</button><button>Bien</button><button>Regular</button><button>Mal</button><button>Muy mal</button></div>
+  </section>
+  <div class="card">
+  <button class="row">Tip de hoy<i class="chev" aria-hidden="true"></i></button>
+  <button class="row">Tu semana en historias<i class="chev" aria-hidden="true"></i></button>
+  </div>
+  <div class="choices">
+    <div class="seg"><button aria-pressed="true">Frutas</button><button aria-pressed="false">Medidas</button></div>
+    <button>✦ &nbsp;Fondo</button>
+  </div>
+  <div class="card more">
+  <button class="row"><span>Tu semana<small>Semana 24: tamaño, qué esperar y lecturas</small></span><i class="chev" aria-hidden="true"></i></button>
+  <button class="row"><span>Herramientas<small>Pataditas, peso, fotos y más</small></span><i class="chev" aria-hidden="true"></i></button>
+  <button class="row"><span>Acompañada<small>Tu pareja, tu familia y compartir</small></span><i class="chev" aria-hidden="true"></i></button>
+  <button class="row"><span>En Paraguay<small>Tus derechos y recursos</small></span><i class="chev" aria-hidden="true"></i></button>
+  <button class="row"><span>Más<small>Invitar a una amiga e instalar la app</small></span><i class="chev" aria-hidden="true"></i></button>
+  </div>
+</main>
+<nav class="tabs" aria-label="Navegación principal">
+  <button aria-current="page"><span aria-hidden="true"><i class="home"></i></span>Hoy</button>
+  <button><span aria-hidden="true"><i class="book"></i></span>Guías</button>
+  <button><span aria-hidden="true"><i class="list"></i></span>Checklist</button>
+  <button><span aria-hidden="true"><i class="wrench"></i></span>Herramientas</button>
+</nav>
+</body>
+</html>

@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
 
 import { completeOnboarding } from "./helpers/onboarding";
 
@@ -74,6 +74,7 @@ async function serve(
   context: BrowserContext,
   server: ReturnType<typeof fakeServer>,
 ) {
+  syncTraffic(context); // count from the start; see `reconnect`
   await context.route("**/api/v1/auth-status", route => route.fulfill({
     json: {providers:["google"],signedIn:true,accountId:server.accountId,accountRequired:true},
   }));
@@ -100,22 +101,64 @@ async function serve(
 /**
  * Force an immediate sync instead of waiting out the three-second debounce.
  *
- * `online` does more than wake the sync engine: the service-worker
- * registration that @serwist/next injects (its default `reloadOnOnline`) calls
- * `location.reload()` on every `online` event. The reload starts inside this
- * evaluate, so the evaluate can lose its execution context, and any evaluate
- * the test sends next can land in the middle of the reload. That is what made
- * this helper (and the forced-resync test after it) fail now and then with
- * "Execution context was destroyed". So: expect the reload, and wait for it;
- * the reloaded page's own sync start does the work.
+ * The page stays where it is: `next.config.ts` sets `reloadOnOnline: false`
+ * (PR 193). Before that, @serwist/next reloaded the page on every `online`
+ * event, which is what made this helper and the forced-resync test fail now
+ * and then with "Execution context was destroyed". Now the event only wakes
+ * the sync engine (`startSync`'s online handler); callers poll for its effect.
+ *
+ * Sync traffic settled first: an `online` that arrives while a sync is still
+ * running (the start-up sync after a reload, say) joins that run (the session
+ * gate shares it) instead of starting a fresh one, so a test that changed the
+ * fake server in between (a new epoch, a record it now accepts) would wait for
+ * a pass that never comes. Whole-page `networkidle` is not usable for this:
+ * on /ajustes an unrelated request stays open.
  */
 async function reconnect(page: Page) {
+  const traffic = syncTraffic(page.context());
   await page.waitForLoadState("load");
-  const reloaded = page.waitForEvent("load", { timeout: 5_000 }).catch(() => undefined);
-  await page.evaluate(() => window.dispatchEvent(new Event("online"))).catch((error: unknown) => {
-    if (!String(error).includes("Execution context was destroyed")) throw error;
+  await expect
+    .poll(() => traffic.inFlight === 0 && Date.now() - traffic.settledAt > SYNC_SETTLE_MS, { timeout: 15_000 })
+    .toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+}
+
+/** One pass is a probe, pushes and pull pages with only local work between them. */
+const SYNC_SETTLE_MS = 300;
+type SyncTraffic = { readonly inFlight: number; settledAt: number };
+const trafficByContext = new WeakMap<BrowserContext, SyncTraffic>();
+
+/**
+ * `/api/v1/sync` requests in flight in this context, counted from the first
+ * call (the page's request and the service worker's copy of it both count).
+ * A request cut off by a reload does not always get a finished or failed
+ * event, so a page's pending requests are dropped when its main frame
+ * navigates: they belong to a document that no longer exists.
+ */
+function syncTraffic(context: BrowserContext): SyncTraffic {
+  const known = trafficByContext.get(context);
+  if (known) return known;
+  const pending = new Set<Request>();
+  const traffic: SyncTraffic = { get inFlight() { return pending.size; }, settledAt: 0 };
+  trafficByContext.set(context, traffic);
+  const isSync = (request: Request) => new URL(request.url()).pathname === "/api/v1/sync";
+  const done = (request: Request) => {
+    if (pending.delete(request)) traffic.settledAt = Date.now();
+  };
+  context.on("request", (request) => { if (isSync(request)) pending.add(request); });
+  context.on("requestfinished", done);
+  context.on("requestfailed", done);
+  const watch = (page: Page) => page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) return;
+    for (const request of pending) {
+      let owner: Page | undefined;
+      try { owner = request.frame().page(); } catch { owner = undefined; }
+      if (owner === page) done(request);
+    }
   });
-  await reloaded;
+  context.pages().forEach(watch);
+  context.on("page", watch);
+  return traffic;
 }
 
 test("an offline edit reaches a second device on reconnect", async ({
@@ -181,8 +224,9 @@ test("a deletion propagates instead of coming back", async ({ browser }) => {
   await a.goto("/herramientas/peso");
   await a.locator("#kg").fill("62");
   await a.getByRole("button", { name: /Guardar/ }).click();
-  // Saved first: `reconnect` reloads the page (see there), and a reload that
-  // lands before the write commits loses the click.
+  // Saved first, so the sync `reconnect` forces carries the row. Without the
+  // wait the write could land after that sync collected its rows, and the
+  // poll below would depend on the 3 s debounce beating its own timeout.
   await expect(a.getByText("62 kg").first()).toBeVisible();
   await reconnect(a);
   await expect
@@ -192,6 +236,7 @@ test("a deletion propagates instead of coming back", async ({ browser }) => {
   // Delete it, sync, and confirm the tombstone — not the row — is what the
   // server holds. A hard delete would be undone by the very next pull.
   await a.getByRole("button", { name: /Borrar|Eliminar/ }).first().click();
+  // Deleted locally first, for the same reason as the save above.
   await expect(a.getByText("62 kg")).toHaveCount(0);
   await reconnect(a);
   await expect
@@ -238,6 +283,7 @@ test("a local-only user's data uploads once when they sign in", async ({
   // record on both sides."
   const server = fakeServer();
   const context = await browser.newContext();
+  syncTraffic(context);
 
   // Before signing in: /api/v1/sync does not exist for this visitor, and
   // auth-status says so — the sync engine asks it first (2026-10-17) so a
@@ -370,6 +416,7 @@ test("a forced resync brings an emptied device's records back", async ({
   const withEpoch = <T,>(body: T) => ({ ...body, epoch });
 
   const context = await browser.newContext();
+  syncTraffic(context);
   // Signed in throughout: the sync engine asks auth-status before it syncs.
   await context.route("**/api/v1/auth-status", route => route.fulfill({
     json: { providers: ["google"], signedIn: true, accountId: server.accountId, accountRequired: true },

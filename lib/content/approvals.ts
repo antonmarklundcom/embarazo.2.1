@@ -41,6 +41,18 @@ export const obstetraContentId = (week: number) => `obstetra:${week}`;
 export const insightContentId = (templateId: string) => `insight:${templateId}`;
 export const foodContentId = (foodId: string) => `food:${foodId}`;
 export const guiaContentId = (slug: string) => `guia:${slug}`;
+/** Wave 3 item 3.1: one approval covers the whole week (all four parts). */
+export const weekSampleContentId = (week: number) => `semana:${week}`;
+
+/** What a reviewer of a week signs: the observation, the action, the question and the help. */
+export function weekSampleClinicalText(parts: {
+  observation: string;
+  action: string;
+  question: string;
+  help: string;
+}): string {
+  return [parts.observation, parts.action, parts.question, parts.help].join("\n");
+}
 
 /** What a reviewer of a symptom-insight template signs: both sentences. */
 export function insightClinicalText(template: { line: string; hint: string }): string {

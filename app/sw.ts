@@ -196,6 +196,14 @@ const assetPictures = new CacheFirst({
   plugins: [new ExpirationPlugin({ maxEntries: 200, maxAgeSeconds: 30 * DAY_SECONDS, purgeOnQuotaError: true })],
 });
 
+// Network first, so after a deploy she searches the index that matches the
+// pages (a withdrawn guide is not findable); the kept copy only when offline.
+const searchIndex = new NetworkFirst({
+  cacheName: "mibebe-busqueda",
+  networkTimeoutSeconds: 3,
+  plugins: [new ExpirationPlugin({ maxEntries: 1, purgeOnQuotaError: true })],
+});
+
 const serwist = new Serwist({
   // Pages carry a per-build revision (lib/sw/pageRevision.ts). Bare URLs were
   // never refreshed after the first install, so a phone kept HTML whose chunks
@@ -302,6 +310,14 @@ const serwist = new Serwist({
         (/^\/assets\/semanas\/bebe-\d+\.webp$/.test(url.pathname) ||
           /^\/assets\/comparaciones\/[a-z0-9-]+\.webp$/.test(url.pathname)),
       handler: weekPictures,
+    },
+    // Plan item 4.4: the offline search index. Not in the install precache;
+    // kept the first time she opens search, fetched fresh when online and
+    // served from the phone when not. It is one static file, the
+    // same for everyone; her query never reaches the network.
+    {
+      matcher: ({ url, sameOrigin }) => sameOrigin && url.pathname === "/search-index.json",
+      handler: searchIndex,
     },
     // Plan item 1.1: every other picture under /assets (the realistic renders
     // in /assets/img, exercises, articles) — cached the first time it is

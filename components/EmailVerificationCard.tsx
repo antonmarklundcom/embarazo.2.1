@@ -141,7 +141,7 @@ export function VerifyEmailCard({
             hay correo que confirmar ahora. Si usás Google, entrá con Google desde Tu cuenta.
           </p>
         </section>
-        <Link href="/ajustes" className={PRIMARY_CLASS}>
+        <Link href="/ajustes#ajustes-cuenta" className={PRIMARY_CLASS}>
           Volver a ajustes
         </Link>
       </div>
@@ -158,7 +158,7 @@ export function VerifyEmailCard({
             contraseña, podemos mandarte un enlace para entrar de nuevo.
           </p>
         </section>
-        <Link href="/ajustes" className={PRIMARY_CLASS}>
+        <Link href="/ajustes#ajustes-cuenta" className={PRIMARY_CLASS}>
           Volver a ajustes
         </Link>
       </div>
@@ -195,7 +195,7 @@ export function VerifyEmailCard({
             <ResendBlock signedIn={signedIn} />
           </>
         )}
-        <Link href="/ajustes" className={SECONDARY_CLASS}>
+        <Link href="/ajustes#ajustes-cuenta" className={SECONDARY_CLASS}>
           Volver a ajustes
         </Link>
       </div>
@@ -231,7 +231,7 @@ export function VerifyEmailCard({
           <ResendBlock signedIn={signedIn} />
         </>
       )}
-      <Link href="/ajustes" className={SECONDARY_CLASS}>
+      <Link href="/ajustes#ajustes-cuenta" className={SECONDARY_CLASS}>
         Volver a ajustes
       </Link>
     </div>

@@ -6,13 +6,16 @@
 // it in <SettingsGroup title="Bebé"> / "Notificaciones" alongside these.
 export function SettingsGroup({
   title,
+  id,
   children,
 }: {
   title: string;
+  /** Plan 2.6: the anchor the index at the top of Ajustes jumps to. */
+  id?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="space-y-3">
+    <div id={id} className="scroll-mt-24 space-y-3">
       <h2 className="px-1 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         {title}
       </h2>

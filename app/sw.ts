@@ -356,7 +356,7 @@ async function currentWeekForWarm(): Promise<number | null> {
   return birthDate === null ? week : null;
 }
 
-async function warmWeekPictures(event: FetchEvent): Promise<void> {
+async function warmWeekPictures(event: ExtendableEvent): Promise<void> {
   const week = await currentWeekForWarm();
   if (week === null) return;
   const now = Date.now();
@@ -388,6 +388,19 @@ self.addEventListener("fetch", (event: FetchEvent) => {
   lastWarmAttempt = now;
   warming = warmWeekPictures(event).catch(() => undefined).finally(() => { warming = null; });
   event.waitUntil(warming);
+});
+
+// And once when this worker activates. On a first install the page may have
+// finished all its requests before the worker took control, and then no
+// request would reach it until the next tap or app open. Activation waits for
+// this at most ACTIVATE_WARM_MAX_MS; whatever is left is retried on the next
+// request.
+const ACTIVATE_WARM_MAX_MS = 5_000;
+self.addEventListener("activate", (event: ExtendableEvent) => {
+  if (warming) return;
+  lastWarmAttempt = Date.now();
+  warming = warmWeekPictures(event).catch(() => undefined).finally(() => { warming = null; });
+  event.waitUntil(Promise.race([warming, new Promise((resolve) => setTimeout(resolve, ACTIVATE_WARM_MAX_MS))]));
 });
 
 // After the warm-up listener, on purpose: in Chromium a `fetch` listener added

@@ -7,15 +7,8 @@ import Link from "next/link";
 import { db, type AppMode, type Role } from "@/lib/db";
 import { APP_NAME } from "@/lib/brand";
 import { toDateInput } from "@/lib/appointments";
-import {
-  getDueDate,
-  lmpFromEcografia,
-  lmpFromFiv,
-  lmpFromConception,
-  getCurrentWeek,
-  getRawWeek,
-  MAX_WEEK,
-} from "@/lib/pregnancy";
+import { getDueDate, getCurrentWeek } from "@/lib/pregnancy";
+import { lmpError, resolveLmp } from "@/lib/onboarding/dates";
 import { markWeekSeen } from "@/lib/newWeek";
 import { requestPersistentStorage } from "@/lib/storagePersist";
 import { fetchAuthStatus, type AuthStatus } from "@/lib/auth/status";
@@ -224,28 +217,9 @@ export function Onboarding({
 
   // --- dates ---------------------------------------------------------------
 
+  // Shared with the public due-date calculator (lib/onboarding/dates.ts).
   function resolveLmpDate(): number | null {
-    switch (answers.method) {
-      case "lmp":
-        return answers.lmp ? new Date(`${answers.lmp}T00:00:00`).getTime() : null;
-      case "ecografia":
-        return answers.dueDateInput
-          ? lmpFromEcografia(new Date(`${answers.dueDateInput}T00:00:00`).getTime())
-          : null;
-      case "fiv":
-        return answers.fivTransferDate
-          ? lmpFromFiv(
-              new Date(`${answers.fivTransferDate}T00:00:00`).getTime(),
-              answers.fivEmbryoDay,
-            )
-          : null;
-      case "conception":
-        return answers.conceptionDateInput
-          ? lmpFromConception(
-              new Date(`${answers.conceptionDateInput}T00:00:00`).getTime(),
-            )
-          : null;
-    }
+    return resolveLmp(answers);
   }
 
   function canContinueFromLmp(): boolean {
@@ -348,19 +322,9 @@ export function Onboarding({
 
   function continueFromLmp() {
     setDateError("");
-    const lmpDate = resolveLmpDate();
-    if (lmpDate === null || Number.isNaN(lmpDate)) {
-      setDateError("Elegí una fecha válida.");
-      return;
-    }
-    if (lmpDate > Date.now()) {
-      setDateError("Esa fecha no puede estar en el futuro.");
-      return;
-    }
-    if (getRawWeek(lmpDate) > MAX_WEEK) {
-      setDateError(
-        "Según esta fecha, el embarazo ya habría llegado a término. Revisá la fecha.",
-      );
+    const refusal = lmpError(resolveLmpDate());
+    if (refusal) {
+      setDateError(refusal);
       return;
     }
     goTo(nextStep("lmp", context));

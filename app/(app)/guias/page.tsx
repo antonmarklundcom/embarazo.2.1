@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 
 import { EditorialCard } from "@/components/EditorialCard";
+import { GuideSearch } from "@/components/search/GuideSearch";
 import { RealisticPicture } from "@/components/RealisticPicture";
 import { editorialImage } from "@/lib/editorialImages";
 import { hasWeekArt, weekArtSrc } from "@/lib/hero/weekArt";
@@ -72,6 +73,10 @@ export default async function GuiasPage() {
         <p className="max-w-lg text-[15px] leading-relaxed text-muted">
           Guías para acompañarte en cada etapa del embarazo.
         </p>
+        {/* Plan 4.4: offline search over guías, weeks and questions. */}
+        <div className="pt-2">
+          <GuideSearch />
+        </div>
       </header>
 
       <section aria-labelledby="guias-semanas" className="space-y-3">

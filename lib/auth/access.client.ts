@@ -12,6 +12,7 @@ const OFFLINE_WINDOW = 7 * 24 * 60 * 60 * 1000;
 const HANDOFF_WINDOW = 60 * 60 * 1000;
 
 export function clearOfflineAccess(): void {
+  verifiedWriteFailed = false;
   try { localStorage.removeItem(VERIFIED_KEY); } catch { /* Storage unavailable. */ }
   // A tab does not receive its own storage event: hide private screens during sign-out.
   try { window.dispatchEvent(new Event(ACCESS_REVOKED_EVENT)); } catch { /* No window. */ }
@@ -31,8 +32,49 @@ export async function bindVerifiedDeviceAccount(accountId: string): Promise<bool
   });
 }
 
+// Set when the last grant could not be written (storage full or blocked), so
+// a missing key is not read as "signed out elsewhere" by this tab.
+let verifiedWriteFailed = false;
+
 export function rememberVerifiedAccount(accountId: string): void {
-  try { localStorage.setItem(VERIFIED_KEY, JSON.stringify({ accountId, at: Date.now() })); } catch { /* Online use still works. */ }
+  try {
+    localStorage.setItem(VERIFIED_KEY, JSON.stringify({ accountId, at: Date.now() }));
+    verifiedWriteFailed = false;
+  } catch { verifiedWriteFailed = true; /* Online use still works. */ }
+}
+
+/**
+ * The account the stored grant names, read synchronously and without the
+ * 7-day window: local evidence that this tab's in-memory grant still matches
+ * what the last verification (or a sign-out in another tab) left behind.
+ * Never a reason to show records on its own. `undefined` means storage
+ * cannot be read at all (blocked by the browser): then no other tab can
+ * signal through it either, and the caller relies on its other evidence.
+ */
+export function storedVerifiedAccountId(): string | null | undefined {
+  let raw: string | null;
+  try { raw = localStorage.getItem(VERIFIED_KEY); } catch { return undefined; }
+  if (raw === null && verifiedWriteFailed) return undefined;
+  try {
+    const cached = JSON.parse(raw ?? "null") as { accountId?: unknown } | null;
+    return cached && typeof cached.accountId === "string" && cached.accountId ? cached.accountId : null;
+  } catch { return null; }
+}
+
+/**
+ * A `storage` event from another tab that must close this tab's private
+ * screens: storage cleared, the grant removed, or the grant now naming an
+ * account other than `heldAccountId`.
+ */
+export function storageEventRevokes(event: { key: string | null; newValue: string | null }, heldAccountId: string | null): boolean {
+  if (event.key === null) return true;
+  if (event.key !== VERIFIED_KEY) return false;
+  if (event.newValue === null) return true;
+  if (heldAccountId === null) return false;
+  try {
+    const next = JSON.parse(event.newValue) as { accountId?: unknown } | null;
+    return !next || next.accountId !== heldAccountId;
+  } catch { return true; }
 }
 
 /** Offline access is to this account's existing local records, never a new signup. */

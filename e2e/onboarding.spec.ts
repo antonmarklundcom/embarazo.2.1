@@ -171,6 +171,24 @@ test("coming back from Google signed in lands on the date, not on the account ag
   await expect(page.getByRole("progressbar")).toHaveCount(0);
 });
 
+test("signed in, a date typed, then a reload where the session cannot be read: still her date", async ({ page }) => {
+  // Review finding: the draft used to keep the stored "cuenta" she had been
+  // stepped over, so a reload that could not confirm the session (offline,
+  // an unreadable status) opened an account screen instead of her date.
+  await serveAuthStatus(page, { signedIn: true });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Tu fecha" })).toBeVisible();
+  const lmp = localDateInput(-70);
+  await page.locator("#lmp").fill(lmp);
+  expect(await readDraft(page)).toMatchObject({ step: "lmp", lmp });
+
+  await page.unroute("**/api/v1/auth-status");
+  await serveAuthStatus(page, { signedIn: false });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Tu fecha" })).toBeVisible();
+  await expect(page.locator("#lmp")).toHaveValue(lmp);
+});
+
 test("an invitation survives the Google round trip and lands on the code with it filled in", async ({ page }) => {
   await serveAuthStatus(page, { signedIn: false });
   await page.goto("/?codigo=abc123");

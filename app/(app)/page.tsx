@@ -22,6 +22,7 @@ import {
   ShareCard,
   QueEsperarCard,
   PerspectiveSwitcher,
+  SetupCards,
 } from "@/components/home/dynamicSections";
 
 import {
@@ -67,7 +68,6 @@ import { WeekHero } from "@/components/home/WeekHero";
 import { StoryRail } from "@/components/home/StoryRail";
 import { NewWeekCard } from "@/components/home/NewWeekCard";
 import { TodayAction } from "@/components/home/TodayAction";
-import { SetupCards } from "@/components/home/SetupCards";
 import { controlLeads } from "@/lib/home/todayAction";
 import { BirthCard } from "@/components/baby/BirthCard";
 import { clearHandoff, completeHandoff, readHandoff, rememberHandoff } from "@/lib/auth/access.client";

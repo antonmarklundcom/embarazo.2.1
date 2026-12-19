@@ -28,6 +28,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${appUrl}/emergencia`, lastModified: now, changeFrequency: "monthly", priority: 0.6 },
     { url: `${appUrl}/eventos`, lastModified: now, changeFrequency: "weekly", priority: 0.4 },
     { url: `${appUrl}/preguntas`, lastModified: now, changeFrequency: "monthly", priority: 0.5 },
+    // Plan 4.2: public under /semana; ends on the week pages.
+    { url: `${appUrl}/semana/calculadora`, lastModified: now, changeFrequency: "yearly", priority: 0.6 },
     { url: `${appUrl}/privacidad`, lastModified: now, changeFrequency: "yearly", priority: 0.2 },
     // Play requires this URL to be publicly reachable; it is also the one page
     // somebody may need to find from a search engine rather than from the app.

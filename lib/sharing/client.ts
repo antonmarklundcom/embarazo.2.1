@@ -10,6 +10,8 @@ import {
   type SharedTask,
 } from "./fields";
 import type { CheerId } from "./cheers";
+import { isTrackingPaused } from "@/lib/pausa/state";
+import { clearPauseSeen, notePaused, resumePending } from "@/lib/pausa/marker";
 import {
   SHARING_DEFAULTS,
   applyLevels,
@@ -83,6 +85,31 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
     const profile = notDeleted(await db().profile.toArray())[0];
     const pregnancy = notDeleted(await db().pregnancy.toArray())[0];
 
+    // Piece 0.13 — paused: nothing week-by-week leaves the phone. The server
+    // stores the neutral state for a `paused: true` publish whatever else it
+    // carries; sending nulls is the device keeping its half of that.
+    const paused = isTrackingPaused(profile);
+    notePaused(profile?.pausedAt);
+    if (paused) {
+      const res = await fetch(URL_PATH, {
+        method: "POST",
+        headers: accountHeaders(link.accountId),
+        cache: "no-store",
+        body: JSON.stringify({
+          action: "publish",
+          week: null,
+          dueDate: null,
+          nextAppointmentAt: null,
+          babyName: null,
+          paused: true,
+          // Which pause this is, so only a resume of it (or a later one)
+          // lifts it on the server.
+          pausedAt: profile!.pausedAt,
+        }),
+      });
+      return res.ok;
+    }
+
     const snapshot = buildSnapshot({
       week: pregnancy?.lmpDate ? getCurrentWeek(pregnancy.lmpDate) : null,
       dueDate: pregnancy?.dueDate ?? null,
@@ -97,6 +124,7 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
     // the other.
     const preferences = parsePreferences(profile?.sharing);
     const extras = applyLevels(preferences, await readShareableExtras());
+    const resuming = resumePending(paused);
 
     const res = await fetch(URL_PATH, {
       method: "POST",
@@ -105,10 +133,17 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
       body: JSON.stringify({
         action: "publish",
         ...withoutUpdatedAt(snapshot),
+        // Only a resume THIS phone observed lifts a pause on the server
+        // (lib/pausa/marker.ts). An ordinary publish omits the key, so a phone
+        // that has not synced the pause yet cannot undo it.
+        ...(resuming
+          ? { paused: false, ...(resuming.pausedAt !== undefined ? { pausedAt: resuming.pausedAt } : {}) }
+          : {}),
         sharing: preferences,
         extras,
       }),
     });
+    if (res.ok && resuming) clearPauseSeen();
     return res.ok;
   } catch {
     // No account, offline, or sharing not configured. All ordinary.

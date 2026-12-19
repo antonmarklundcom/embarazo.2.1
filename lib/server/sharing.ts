@@ -4,7 +4,10 @@ import { DuplicatePregnancyError, type SharingBackend } from "./sharingBackend";
 import {
   INVITE_TTL_DAYS,
   canSeeSharedTasks,
+  PAUSED_WEEK_SENTINEL,
   generateInviteCode,
+  isPausedSnapshotRow,
+  pausedSnapshot,
   snapshotShouldBeDropped,
   type CompanionSnapshot,
   type MemberRole,
@@ -314,7 +317,49 @@ export async function publishSnapshot(
   snapshot: CompanionSnapshot,
   preferences: SharingPreferences,
   extras: SharedExtras = emptyExtras(),
+  paused?: boolean,
+  /**
+   * Piece 0.13. With `paused: true`, the `pausedAt` of the pause being stored;
+   * with `paused: false`, the `pausedAt` of the pause being lifted.
+   */
+  pauseId?: number,
 ): Promise<void> {
+  // Piece 0.13 — "Pausar el seguimiento". A paused publish stores the neutral
+  // state and nothing else: every week-by-week value null, every level off,
+  // whatever the client sent. The data a companion could see while she is
+  // paused does not exist on the server, rather than being filtered on read.
+  //
+  // The pause's identity (her `pausedAt`) is kept in the paused row's
+  // `dueDate` column — see `pauseIdentityOf` for why that column.
+  const current = await backend.findSnapshot(pregnancyId);
+  const storedPause = isPausedSnapshotRow(current) ? pauseIdentityOf(current!) : undefined;
+
+  if (paused === true) {
+    // Already paused under a known pause: an older or unidentified pause must
+    // not replace a newer one's identity (that would let a stale resume match).
+    if (storedPause != null && (pauseId === undefined || pauseId < storedPause)) return;
+    await backend.upsertSnapshot({
+      pregnancyId,
+      week: PAUSED_WEEK_SENTINEL,
+      dueDate: pauseId ?? null,
+      nextAppointmentAt: null,
+      babyName: null,
+      updatedAt: snapshot.updatedAt,
+      sharePeso: false,
+      sharePataditas: false,
+      shareFotos: false,
+      ...emptyExtras(),
+    });
+    return;
+  }
+  // While paused, only a resume of THIS pause (or a later one the phone saw)
+  // lifts it. An ordinary publish — no flag: an older app, or a phone that
+  // never saw the pause — never does, and neither does a stale resume of an
+  // earlier pause.
+  if (storedPause !== undefined && !resumeLifts(storedPause, paused, pauseId)) {
+    return;
+  }
+
   const shared = applyLevels(preferences, extras);
 
   await backend.upsertSnapshot({
@@ -329,6 +374,40 @@ export async function publishSnapshot(
     shareFotos: preferences.fotos,
     ...shared,
   });
+}
+
+/**
+ * Piece 0.13 — the identity of a stored pause: her `pausedAt`, or null when
+ * the pause was published without one.
+ *
+ * Carried in `dueDate` because that column is ALWAYS null on a paused row
+ * otherwise, and its only readers are `readSnapshotFor` — which returns the
+ * neutral `pausedSnapshot` for a paused row before touching `dueDate`, so the
+ * value never reaches a companion or the owner's own view — and the account
+ * erasure, which deletes the row. No schema change; `updatedAt` stays the
+ * server's publish stamp, so a companion learns nothing new from it.
+ */
+function pauseIdentityOf(row: { dueDate: number | null }): number | null {
+  return row.dueDate;
+}
+
+/**
+ * Whether a publish lifts a stored pause.
+ *
+ *   * no explicit `paused: false` → never;
+ *   * an identified pause → only by a resume carrying that `pausedAt` or a
+ *     later one (two phones pausing together leave the larger one stored, and
+ *     a phone that saw the larger one may lift it);
+ *   * an unidentified pause → by any explicit resume, so it cannot get stuck.
+ */
+export function resumeLifts(
+  storedPause: number | null,
+  paused: boolean | undefined,
+  pauseId: number | undefined,
+): boolean {
+  if (paused !== false) return false;
+  if (storedPause === null) return true;
+  return pauseId !== undefined && pauseId >= storedPause;
 }
 
 /**
@@ -351,6 +430,12 @@ export async function readSnapshotFor(
 
   const row = await backend.findSnapshot(pregnancyId);
   if (!row) return { role: membership.role, snapshot: null, extras: null };
+
+  // Piece 0.13: paused — the neutral state only, for every role and every
+  // client, old or new. No extras, whatever flags the row holds.
+  if (isPausedSnapshotRow(row)) {
+    return { role: membership.role, snapshot: pausedSnapshot(row.updatedAt), extras: null };
+  }
 
   return {
     role: membership.role,
@@ -382,6 +467,18 @@ export async function readSnapshotFor(
         )
       : null,
   };
+}
+
+/**
+ * Piece 0.13 — whether the owner of this pregnancy has paused tracking, as far
+ * as the server knows (her last publish). Used to hold back the mimo poke: a
+ * cheer is still stored, but no phone of hers is woken for it while paused.
+ */
+export async function isTrackingPausedFor(
+  backend: SharingBackend,
+  pregnancyId: string,
+): Promise<boolean> {
+  return isPausedSnapshotRow(await backend.findSnapshot(pregnancyId));
 }
 
 /**

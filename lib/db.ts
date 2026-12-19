@@ -135,6 +135,14 @@ export interface Profile extends Partial<SyncMeta> {
    */
   heroTheme?: ThemeId;
   showComparison?: boolean;
+  /**
+   * Piece 0.13 — "Pausar el seguimiento". Epoch ms while tracking is paused,
+   * `null` once she resumed, absent on every older row (= not paused). Read
+   * only through `lib/pausa/state.ts`. Plain non-indexed field — no Dexie
+   * version bump — and it rides the profile row's sync and the backup file,
+   * so a second phone on the same account pauses after its next sync.
+   */
+  pausedAt?: number | null;
   createdAt: number;
 }
 

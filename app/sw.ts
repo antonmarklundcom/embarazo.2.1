@@ -346,6 +346,8 @@ interface LocalReminderState {
   week: number | null;
   /** Growth plan item 9 (G3) — the baby's birth date, once recorded. */
   birthDate: number | null;
+  /** Piece 0.13 — tracking paused on this profile: say nothing specific. */
+  paused: boolean;
 }
 
 /** Read what the notification needs straight from Dexie's object store. */
@@ -357,6 +359,7 @@ async function readLocalReminderState(): Promise<LocalReminderState> {
       companionReminder: false,
       week: null,
       birthDate: null,
+      paused: false,
     };
     const done = (value: LocalReminderState) => {
       if (!settled) {
@@ -400,6 +403,8 @@ async function readLocalReminderState(): Promise<LocalReminderState> {
           const rows = (profiles.result ?? []) as {
             nextAppointment?: number;
             companionReminder?: boolean;
+            mode?: string;
+            pausedAt?: number | null;
             deletedAt?: number | null;
           }[];
           const live = rows.find((row) => !row.deletedAt);
@@ -414,12 +419,14 @@ async function readLocalReminderState(): Promise<LocalReminderState> {
                 ? live.nextAppointment
                 : null,
             companionReminder: live?.companionReminder === true,
+            // Planning mode has no pregnancy week to announce (piece 0.13).
             week:
-              typeof pregnancy?.lmpDate === "number"
+              typeof pregnancy?.lmpDate === "number" && live?.mode !== "planeando"
                 ? getCurrentWeek(pregnancy.lmpDate)
                 : null,
             birthDate:
               typeof pregnancy?.birthDate === "number" ? pregnancy.birthDate : null,
+            paused: typeof live?.pausedAt === "number",
           });
         };
         tx.onerror = () => finish(NOTHING);
@@ -527,9 +534,11 @@ async function composeNotification(): Promise<{ title: string; body: string; url
   const categories = await readNotificationPolicy();
   // With no pregnancy-related opt-in, do not even open the health-data
   // stores. Mimos/avisos can compose from their allowed live/generic source.
-  const local = categories.includes("recordatorios") || categories.includes("consejos")
+  // Piece 0.13: a mimo reads the profile too, for the pause it may carry.
+  const local = categories.includes("recordatorios") || categories.includes("consejos") ||
+    categories.includes("mimos")
     ? await readLocalReminderState()
-    : { nextAppointment: null, companionReminder: false, week: null, birthDate: null };
+    : { nextAppointment: null, companionReminder: false, week: null, birthDate: null, paused: false };
   return composeAllowedNotification(local, categories, now,
     readCompanionAppointment, () => readFreshCheer(now));
 }

@@ -20,6 +20,7 @@ import {
   publishSnapshot,
   readCheersFor,
   readSnapshotFor,
+  isTrackingPausedFor,
   readTasksFor,
   revokeInviteCode,
   liveMembership,
@@ -143,6 +144,12 @@ const ActionSchema = z.discriminatedUnion("action", [
       dueDate: z.number().int().positive().nullable(),
       nextAppointmentAt: z.number().int().positive().nullable(),
       babyName: z.string().max(64).nullable(),
+      // Piece 0.13 — "Pausar el seguimiento". True stores the neutral state
+      // only; false resumes; absent (an older app) never lifts a pause.
+      paused: z.boolean().optional(),
+      // The `pausedAt` being paused (with true) or resumed (with false), so a
+      // stale resume of an earlier pause cannot lift a later one.
+      pausedAt: z.number().int().positive().optional(),
       // K3 — the owner's per-field sharing levels and the values they unlock.
       // Absent means off / nothing, so a client that predates K3 publishes
       // exactly what it always did and shares nothing new.
@@ -420,7 +427,11 @@ async function performSharingAction(
     // button; the poke still carries no body and the service worker writes the
     // sentence. Awaited but never able to fail the request: the cheer is
     // already stored and already visible in her app.
-    await scheduleCheerPoke(ctx.push, ownerUserId, now);
+    // Piece 0.13: while she has paused tracking the cheer is kept, but none
+    // of her phones is woken for it.
+    if (!(await isTrackingPausedFor(ctx.sharing, data.pregnancyId))) {
+      await scheduleCheerPoke(ctx.push, ownerUserId, now);
+    }
     return NextResponse.json({ ok: true }, { headers: HEADERS });
   }
 
@@ -460,6 +471,8 @@ async function performSharingAction(
       // client sending a weight it was not entitled to share stores a null.
       data.sharing ?? SHARING_DEFAULTS,
       data.extras ?? emptyExtras(),
+      data.paused,
+      data.pausedAt,
     );
     return NextResponse.json({ ok: true }, { headers: HEADERS });
   }

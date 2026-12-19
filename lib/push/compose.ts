@@ -10,7 +10,15 @@ export interface LocalNotificationState {
   companionReminder: boolean;
   week: number | null;
   birthDate: number | null;
+  /**
+   * Piece 0.13 — tracking is paused on this phone's profile (possibly synced
+   * from her other phone before this one re-published its schedule). A poke
+   * that still lands says nothing about the pregnancy.
+   */
+  paused?: boolean;
 }
+
+const GENERIC = { title: APP_NAME, body: "Tocá para abrir la app." } as const;
 
 /** Compose only categories explicitly allowed on this device. No push payload. */
 export async function composeAllowedNotification(
@@ -20,6 +28,7 @@ export async function composeAllowedNotification(
   readCompanion: () => Promise<number | null>,
   readCheer: () => Promise<string | null>,
 ): Promise<{ title: string; body: string; url?: string }> {
+  if (local.paused) return { ...GENERIC };
   if (categories.includes("recordatorios")) {
     const own = ownReminderSentence(local.nextAppointment, now);
     if (own) return { ...own, url: "/herramientas/resumen" };
@@ -41,5 +50,5 @@ export async function composeAllowedNotification(
   }
   // userVisibleOnly requires a visible notice even when a delayed poke is
   // delivered after opt-out. Never infer another category or expose its data.
-  return { title: APP_NAME, body: "Tocá para abrir la app." };
+  return { ...GENERIC };
 }

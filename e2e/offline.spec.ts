@@ -53,7 +53,7 @@ test("navigates to a precached week page while offline", async ({ page, context 
 const OFFLINE_TOOLS: { path: string; h1: RegExp }[] = [
   { path: "/herramientas/sintomas", h1: /^¿Cómo te sentís hoy\?$/ },
   { path: "/herramientas/diario", h1: /^Diario$/ },
-  { path: "/herramientas/fotos", h1: /^Diario de fotos$/ },
+  { path: "/herramientas/fotos", h1: /^Fotos$/ },
   { path: "/herramientas/peso", h1: /^Peso$/ },
   { path: "/herramientas/checklist", h1: /^Checklists$/ },
 ];

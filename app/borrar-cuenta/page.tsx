@@ -53,7 +53,7 @@ const WHAT_GOES = [
   "Tus registros de salud sincronizados: síntomas, ánimo, peso, diario, controles.",
   "Tus fotos de la panza y del carné, si activaste la copia de seguridad — el archivo, no solo el enlace.",
   "Tu embarazo compartido, y el acceso de tu pareja o familia a él.",
-  "Tus recordatorios y la suscripción de notificaciones de tus dispositivos.",
+  "Tus recordatorios y la suscripción a los avisos de tus dispositivos.",
   "Las preguntas que nos mandaste, incluso las que ya publicamos respondidas.",
 ];
 

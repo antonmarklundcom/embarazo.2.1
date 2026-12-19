@@ -1,7 +1,20 @@
-import { test, expect, type BrowserContext } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 
 import { completeOnboarding } from "./helpers/onboarding";
 import { serveIdentity } from "./helpers/identity";
+
+/**
+ * The status line of the "Copia de tus fotos" card. Ajustes has other status
+ * lines (the control reminders keep one on screen), so a bare
+ * `getByRole("status")` matches more than one element.
+ */
+function photoBackupStatus(page: Page) {
+  return page
+    .getByRole("heading", { name: "Copia de tus fotos" })
+    .locator("xpath=..")
+    .getByRole("status");
+}
+
 
 // BUILD-PLAN K4 — opt-in photo backup.
 //
@@ -279,7 +292,7 @@ test("a second device gets the photos back after signing in", async ({
 
   // Wait for the card to report the run finished rather than sleeping: the
   // toggle stores the preference and then does the whole upload/restore pass.
-  await expect(page.getByRole("status")).toBeVisible();
+  await expect(photoBackupStatus(page)).toBeVisible();
 
   await page.goto("/herramientas/fotos");
   await expect(page.locator("img").first()).toBeVisible();
@@ -380,7 +393,7 @@ test("F10: with backup on, opening the app restores new photos without touching 
   await completeOnboarding(page);
   await page.goto("/ajustes");
   await page.getByRole("switch", { name: "Guardar mis fotos en mi cuenta" }).click();
-  await expect(page.getByRole("status")).toBeVisible();
+  await expect(photoBackupStatus(page)).toBeVisible();
 
   // Another device of hers backs up a photo meanwhile.
   server.photos.push({
@@ -412,7 +425,7 @@ test("F01: on a phone whose data belongs to another account, photos go nowhere",
   await completeOnboarding(page);
   await page.goto("/ajustes");
   await page.getByRole("switch", { name: "Guardar mis fotos en mi cuenta" }).click();
-  await expect(page.getByRole("status")).toBeVisible();
+  await expect(photoBackupStatus(page)).toBeVisible();
 
   // Somebody else signs in on this phone.
   server.account.current = "u2";

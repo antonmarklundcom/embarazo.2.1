@@ -122,6 +122,9 @@ async function cachedUrls(page: Page): Promise<[string, string][]> {
 test("a revoked companion gets nothing back from the service worker cache", async ({
   browser,
 }) => {
+  // Reads every entry of every cache one at a time: about 20 s alone on the
+  // build laptop, and past the default 30 s when two workers share it.
+  test.setTimeout(90_000);
   const server = revocableSharing();
   const context = await browser.newContext();
   await server.install(context);

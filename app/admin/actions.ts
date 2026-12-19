@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { notFound } from "next/navigation";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { adminDb, recordAudit, requireAdmin } from "@/lib/server/admin";
@@ -16,6 +16,7 @@ import {
 import { drizzleSupportBackend } from "@/lib/server/supportBackend";
 import { deleteAccountData, drizzleAccountExecutor } from "@/lib/server/account";
 import { invites } from "@/lib/server/schema";
+import { isSchemaBehindError } from "@/lib/server/sharingBackend";
 import { approveQuestion, rejectQuestion } from "@/lib/server/questions";
 import { drizzleQuestionsBackend } from "@/lib/server/questionsBackend";
 import {
@@ -36,11 +37,22 @@ import {
 // it from a rendered page.
 
 const UserIdSchema = z.object({ userId: z.string().min(1).max(255) }).strict();
-const InviteSchema = z.object({ code: z.string().min(1).max(32) }).strict();
+// 0.7 (A19): support names an invitation by its public id, never by its code.
+const InviteSchema = z.object({ inviteId: z.string().regex(/^[0-9a-f]{24}$/) }).strict();
 
 export interface AdminActionState {
   error?: string;
   ok?: string;
+}
+
+/** 0.7: what support sees when migration 0019 has not run yet. */
+const INVITES_UNAVAILABLE = "Invitaciones no disponibles por ahora.";
+
+/** MySQL UPDATE: rows matched (mysql2 connects with CLIENT_FOUND_ROWS). */
+function affectedRows(result: unknown): number {
+  const header = Array.isArray(result) ? result[0] : result;
+  const rows = (header as { affectedRows?: number } | undefined)?.affectedRows;
+  return typeof rows === "number" ? rows : 0;
 }
 
 /** Extra days a repaired invite gets. Long enough to be useful once. */
@@ -90,20 +102,28 @@ export async function revokeInvite(
   const database = adminDb();
   if (!database) notFound();
 
-  const parsed = InviteSchema.safeParse({ code: formData.get("code") });
-  if (!parsed.success) return { error: "Código inválido." };
+  const parsed = InviteSchema.safeParse({ inviteId: formData.get("inviteId") });
+  if (!parsed.success) return { error: "Invitación inválida." };
 
-  await database
-    .update(invites)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(eq(invites.code, parsed.data.code), isNull(invites.revokedAt)),
-    );
+  let changed: number;
+  try {
+    changed = affectedRows(await database
+      .update(invites)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(eq(invites.publicId, parsed.data.inviteId), isNull(invites.revokedAt)),
+      ));
+  } catch (error) {
+    // Correction 14: before migration 0019 there is no public id to act on.
+    if (isSchemaBehindError(error)) return { error: INVITES_UNAVAILABLE };
+    throw error;
+  }
+  if (changed === 0) return { error: "Esa invitación ya estaba anulada o no existe." };
 
   await recordAudit(database, {
     actorUserId: actor.id,
     action: "invite_revoked",
-    meta: { code: parsed.data.code },
+    meta: { inviteId: parsed.data.inviteId },
   });
 
   revalidatePath("/admin");
@@ -125,22 +145,40 @@ export async function extendInvite(
   const database = adminDb();
   if (!database) notFound();
 
-  const parsed = InviteSchema.safeParse({ code: formData.get("code") });
-  if (!parsed.success) return { error: "Código inválido." };
+  const parsed = InviteSchema.safeParse({ inviteId: formData.get("inviteId") });
+  if (!parsed.success) return { error: "Invitación inválida." };
 
   const expiresAt = new Date(
     Date.now() + INVITE_EXTENSION_DAYS * 24 * 60 * 60 * 1000,
   );
 
-  await database
-    .update(invites)
-    .set({ expiresAt, revokedAt: null })
-    .where(eq(invites.code, parsed.data.code));
+  // 0.7 (A19, correction 12): only an unused, unrevoked invitation, matched
+  // in the UPDATE itself; `revokedAt` is never cleared (support cannot bring
+  // back an invitation she revoked); and never shortened: a live invitation
+  // with more than 7 days left keeps its date (GREATEST).
+  let changed: number;
+  try {
+    changed = affectedRows(await database
+      .update(invites)
+      // sql.param with the column as encoder: the same UTC string the column
+      // writes, not mysql2's local-time Date formatting.
+      .set({ expiresAt: sql`greatest(${invites.expiresAt}, ${sql.param(expiresAt, invites.expiresAt)})` })
+      .where(and(
+        eq(invites.publicId, parsed.data.inviteId),
+        isNull(invites.acceptedAt),
+        isNull(invites.revokedAt),
+      )));
+  } catch (error) {
+    if (isSchemaBehindError(error)) return { error: INVITES_UNAVAILABLE };
+    throw error;
+  }
+  // Checked BEFORE reporting success or writing the audit row.
+  if (changed === 0) return { error: "No se puede extender: la invitación fue anulada, ya se usó o no existe." };
 
   await recordAudit(database, {
     actorUserId: actor.id,
     action: "invite_extended",
-    meta: { code: parsed.data.code, days: INVITE_EXTENSION_DAYS },
+    meta: { inviteId: parsed.data.inviteId, days: INVITE_EXTENSION_DAYS },
   });
 
   revalidatePath("/admin");

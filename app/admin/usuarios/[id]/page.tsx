@@ -172,19 +172,25 @@ export default async function AdminUserPage({
           Participa en {overview.membershipCount}{" "}
           {overview.membershipCount === 1 ? "embarazo" : "embarazos"}.
         </p>
-        {userInvites.length === 0 ? (
+        {userInvites === null ? (
+          // 0.7: migration 0019 has not run yet. Only this section says so.
+          <p className="mt-3 text-sm text-muted">
+            Invitaciones no disponibles por ahora.
+          </p>
+        ) : userInvites.length === 0 ? (
           <p className="mt-3 text-sm text-muted">
             No creó ninguna invitación.
           </p>
         ) : (
           <ul className="mt-3 space-y-2">
-            {userInvites.map((invite) => (
+            {userInvites.map((invite, index) => (
               <li
-                key={invite.code}
+                key={invite.id ?? `pending-${index}`}
                 className="rounded-tile border border-black/10 bg-cream p-3 text-sm"
               >
+                {/* 0.7 (A19): the invitation's public id, never its code. */}
                 <p className="font-semibold text-ink">
-                  {invite.code} · {invite.role}
+                  {invite.id ? `Invitación ${invite.id.slice(0, 8)}` : "Invitación"} · {invite.role}
                 </p>
                 <p className="text-xs text-muted">
                   vence {formatDate(invite.expiresAt)}
@@ -193,7 +199,7 @@ export default async function AdminUserPage({
                     : ""}
                   {invite.revokedAt ? " · anulada" : ""}
                 </p>
-                <AdminUserActions kind="invite" code={invite.code} />
+                {invite.id && <AdminUserActions kind="invite" inviteId={invite.id} />}
               </li>
             ))}
           </ul>

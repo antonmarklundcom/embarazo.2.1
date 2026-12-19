@@ -16,7 +16,8 @@ import {
   users,
 } from "./schema";
 import { isAdminEmail } from "@/lib/admin/allowlist";
-import { parseAuditMeta, type AdminAction } from "@/lib/admin/audit";
+import { parseAuditMeta, readableAuditMeta, type AdminAction } from "@/lib/admin/audit";
+import { isSchemaBehindError } from "./sharingBackend";
 
 export { ADMIN_ACTIONS, type AdminAction } from "@/lib/admin/audit";
 
@@ -125,11 +126,15 @@ export async function recordAudit(
 }
 
 export async function recentAudit(database: Database, limit = 25) {
-  return database
+  const rows = await database
     .select()
     .from(adminAudit)
     .orderBy(desc(adminAudit.createdAt))
     .limit(limit);
+  // 0.7 (correction 15): rows written before 0.7 for the two invitation
+  // actions hold the code in `meta`. The rows are not rewritten here, but
+  // their `meta` never reaches the support console, shown or not.
+  return rows.map((row) => ({ ...row, meta: readableAuditMeta(row.action, row.meta) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -253,22 +258,33 @@ export async function accountOverview(
   };
 }
 
-/** Invites the user created or accepted — codes and dates, never content. */
+/**
+ * Invites the user created — public id, role, dates and state; never the code
+ * (0.7, A19). Null when the database is behind the code (migration 0019 not
+ * run yet): the page then says "no disponible" for this section only.
+ * A row with no public id yet (written by the pre-0.7 code during the
+ * rollout) is listed without one and cannot be acted on until it is adopted.
+ */
 export async function invitesForUser(database: Database, userId: string) {
-  return database
-    .select({
-      code: invites.code,
-      pregnancyId: invites.pregnancyId,
-      role: invites.role,
-      createdAt: invites.createdAt,
-      expiresAt: invites.expiresAt,
-      acceptedAt: invites.acceptedAt,
-      revokedAt: invites.revokedAt,
-    })
-    .from(invites)
-    .where(eq(invites.createdByUserId, userId))
-    .orderBy(desc(invites.createdAt))
-    .limit(20);
+  try {
+    return await database
+      .select({
+        id: invites.publicId,
+        pregnancyId: invites.pregnancyId,
+        role: invites.role,
+        createdAt: invites.createdAt,
+        expiresAt: invites.expiresAt,
+        acceptedAt: invites.acceptedAt,
+        revokedAt: invites.revokedAt,
+      })
+      .from(invites)
+      .where(eq(invites.createdByUserId, userId))
+      .orderBy(desc(invites.createdAt))
+      .limit(20);
+  } catch (error) {
+    if (isSchemaBehindError(error)) return null;
+    throw error;
+  }
 }
 
 /** The handle for admin routes, or null when this deployment has no database. */

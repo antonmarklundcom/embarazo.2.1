@@ -10,9 +10,20 @@ import {
   type SharingPreferences,
 } from "@/lib/sharing/levels";
 import {
-  readSharingPreferences,
-  saveSharingPreferences,
+  readSharingView,
+  switchSharingLevel,
+  type SharingLevelChange,
+  type SharingLevelsView,
 } from "@/lib/sharing/client";
+import { SHARING_LEVELS_COPY } from "@/lib/i18n/es-PY/compartir";
+
+const CHANGE_MESSAGE: Record<Exclude<SharingLevelChange, "done">, string> = {
+  pending: SHARING_LEVELS_COPY.pendingOff,
+  conflict: SHARING_LEVELS_COPY.conflict,
+  "needs-connection": SHARING_LEVELS_COPY.needsConnection,
+  "account-mismatch": SHARING_LEVELS_COPY.accountMismatch,
+  failed: SHARING_LEVELS_COPY.failed,
+};
 
 // BUILD-PLAN K3 — "qué ve tu pareja" (docs/archive/FABLE-PLAN-2026-08.md §3).
 //
@@ -49,31 +60,36 @@ const COPY: Partial<
 // (lib/sharing/levels.ts).
 const SHOWN_LEVELS = SHARING_LEVELS.filter((level) => LEVEL_FIELDS[level].length > 0);
 
-export function SharingLevels({ onChanged }: { onChanged?: () => void }) {
-  const [prefs, setPrefs] = useState<SharingPreferences | null>(null);
+// 0.7 (A07): the switches show the SERVER's levels (with any switch-off still
+// pending on this phone applied). OFF applies on this phone at once and is
+// retried until the server confirms; ON waits for the server's yes.
+export function SharingLevels({ onChanged, refreshKey }: { onChanged?: () => void; refreshKey?: unknown }) {
+  const [view, setView] = useState<SharingLevelsView | null>(null);
   const [busy, setBusy] = useState<SharingLevel | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [message, setMessage] = useState("");
 
   useEffect(() => {
     let cancelled = false;
-    void readSharingPreferences().then((stored) => {
-      if (!cancelled) setPrefs(stored);
+    void readSharingView().then((stored) => {
+      if (!cancelled) setView(stored);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshKey]);
 
-  const current = prefs ?? SHARING_DEFAULTS;
+  const current: SharingPreferences = view?.levels ?? SHARING_DEFAULTS;
+  const pending = view?.pendingOff ?? [];
 
   async function toggle(level: SharingLevel) {
-    const next = { ...current, [level]: !current[level] };
-    setPrefs(next);
+    const turningOn = !current[level];
+    if (!turningOn) setView({ levels: { ...current, [level]: false }, pendingOff: [...pending, level], known: view?.known ?? false });
     setBusy(level);
-    setFailed(false);
-    const ok = await saveSharingPreferences(next);
+    setMessage("");
+    const change = await switchSharingLevel(level, turningOn);
+    setView(await readSharingView());
     setBusy(null);
-    if (!ok) setFailed(true);
+    setMessage(change === "done" ? (turningOn ? "" : SHARING_LEVELS_COPY.doneOff) : CHANGE_MESSAGE[change]);
     onChanged?.();
   }
 
@@ -133,10 +149,14 @@ export function SharingLevels({ onChanged }: { onChanged?: () => void }) {
         })}
       </ul>
 
-      {failed && (
-        <p role="alert" className="mt-2 text-sm font-semibold text-terracotta">
-          Guardamos tu elección en el teléfono, pero no pudimos avisarle al
-          servidor. Se va a aplicar la próxima vez que abras la app con internet.
+      {message && (
+        <p role="status" className="mt-2 text-sm font-semibold text-petrol">
+          {message}
+        </p>
+      )}
+      {!message && pending.length > 0 && (
+        <p role="status" className="mt-2 text-sm font-semibold text-petrol">
+          {SHARING_LEVELS_COPY.pendingOff}
         </p>
       )}
 

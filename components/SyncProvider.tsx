@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 
 import { recheckSyncSession, startSync } from "@/lib/sync/client";
 import { startPhotoSync } from "@/lib/photos/client";
+import { startSharingRetry } from "@/lib/sharing/client";
 
 /**
  * BUILD-PLAN A3 — mounts the sync engine.
@@ -34,5 +35,8 @@ export function SyncProvider() {
   // phone restores and an offline photo uploads without touching the switch.
   // It asks for nothing when backup is off and no deletion is owed.
   useEffect(() => startPhotoSync(), []);
+  // 0.7: a sharing level she switched off offline is retried on start and on
+  // reconnect until the server confirms. Sends nothing when nothing is pending.
+  useEffect(() => startSharingRetry(), []);
   return null;
 }

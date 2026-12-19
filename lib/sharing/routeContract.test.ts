@@ -37,6 +37,15 @@ const BACKEND = readFileSync(
  * starting with `}`, so the "body" ends before the code does and every
  * assertion about it silently passes.
  */
+/** 0.7: one method of the object a backend factory returns. */
+function methodBody(source: string, name: string): string {
+  const start = source.indexOf(`    async ${name}(`);
+  expect(start, `${name} not found`).toBeGreaterThan(-1);
+  const rest = source.slice(start);
+  const next = rest.indexOf("\n    async ", 1);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
 function fnBody(source: string, name: string): string {
   const start = source.indexOf(`export async function ${name}`);
   expect(start, `${name} not found`).toBeGreaterThan(-1);
@@ -121,13 +130,34 @@ describe("K3 — the levels are applied by the server, not only by the device", 
     // hand-rolled request — must store a null, not a value nobody agreed to
     // share. The device applying the levels first is a courtesy; this is the
     // rule.
+    // 0.7 — CHANGED ON PURPOSE: the levels applied are the SERVER's
+    // authority, never what the publish carries.
     const body = fnBody(SERVER, "publishSnapshot");
-    expect(body).toContain("applyLevels(preferences, extras)");
+    expect(body).toContain("applyLevels(authority.levels, source)");
+    expect(body).toContain("sharePeso: authority.levels.peso");
   });
 
-  it("defaults an absent `sharing` block to everything off", () => {
-    expect(ROUTE).toContain("data.sharing ?? SHARING_DEFAULTS");
+  it("0.7: a publish carries a revision, never the levels; `sharing` is ignored", () => {
+    // CHANGED ON PURPOSE: this was "defaults an absent `sharing` block to
+    // everything off". Under 0.7 the block is not read at all.
+    expect(ROUTE).not.toContain("data.sharing");
+    expect(ROUTE).toContain("data.revision");
     expect(ROUTE).toContain("data.extras ?? emptyExtras()");
+  });
+
+  it("0.7: a level change is checked against the revision in the UPDATE itself", () => {
+    const backend = readFileSync(join(process.cwd(), "lib", "server", "sharingBackend.ts"), "utf8");
+    const body = methodBody(backend, "writeSharingAuthority");
+    expect(body).toContain("eq(pregnancies.sharingRevision, expectedRevision)");
+    expect(body).toContain("affectedRows(result) > 0");
+  });
+
+  it("0.7: invitations are looked up by digest; the plain code column is read only to adopt a legacy row", () => {
+    const backend = readFileSync(join(process.cwd(), "lib", "server", "sharingBackend.ts"), "utf8");
+    const reads = backend.match(/eq\(invites\.code,/g) ?? [];
+    expect(reads).toHaveLength(1);
+    expect(methodBody(backend, "adoptLegacyInvite")).toContain("isNull(invites.codeDigest)");
+    expect(methodBody(backend, "findInvite")).toContain("eq(invites.codeDigest, codeDigest)");
   });
 
   it("bounds the values rather than storing whatever arrives", () => {

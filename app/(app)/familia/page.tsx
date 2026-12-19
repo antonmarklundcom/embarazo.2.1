@@ -9,6 +9,7 @@ import {
   createInviteCode,
   fetchSharedViews,
   publishCompanionSnapshot,
+  readSharingView,
   revokeMember,
   unassignTaskFromPartner,
   type SharedView,
@@ -87,6 +88,12 @@ export default function FamiliaPage() {
   }, []);
 
   const owned = views?.find((v) => v.role === "owner");
+  // 0.7: whether this phone has the server's levels stored (an owner who
+  // opened the app offline still sees her switches).
+  const [levelsKnown, setLevelsKnown] = useState(false);
+  useEffect(() => {
+    void readSharingView().then((view) => setLevelsKnown(view.known));
+  }, [views]);
   const shared = views?.filter((v) => v.role !== "owner") ?? [];
 
   async function onInvite(role: "partner" | "family") {
@@ -232,7 +239,9 @@ export default function FamiliaPage() {
         </section>
       ))}
 
-      {owned && <SharingLevels onChanged={() => void reload()} />}
+      {/* 0.7: also offline, when this phone already knows her levels from an
+          earlier visit, so she can still switch one OFF (kept pending). */}
+      {(owned || levelsKnown) && <SharingLevels refreshKey={views} onChanged={() => void reload()} />}
 
       {owned && <PartnerTasks view={owned} onChanged={reload} />}
 

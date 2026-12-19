@@ -4,7 +4,8 @@ import { db, wipeAllData } from "@/lib/db";
 import { exportBackup, importBackup } from "@/lib/backup";
 import { decryptNote, lock, setPin } from "@/lib/crypto";
 import {
-  BIRTH_STORY_KIND, PinLockedError, currentStory, deleteStory, isBirthStory, readStories, saveStory, type StoryEntry,
+  BIRTH_STORY_KIND, PinLockedError, WithheldStoryError, currentStory, deleteStory, isBirthStory, readStories, saveStory,
+  type StoryEntry,
 } from "@/lib/journal/birthStory";
 import { recordMoodToday } from "@/lib/journal/mood.client";
 import { removePinSafely } from "@/lib/journal/pinRemoval";
@@ -111,7 +112,7 @@ describe("the story syncs like a diary note, with no schema or wire change", () 
     await saveStory(`${STORY} Y después dormimos.`, 39, await only());
     await syncNow();
     expect(stored()[0]!.payload).toMatchObject({ note: `${STORY} Y después dormimos.`, kind: BIRTH_STORY_KIND });
-    await deleteStory(await only());
+    await deleteStory();
     await syncNow();
     expect(stored()[0]!.deletedAt).not.toBeNull();
     expect(stored()[0]!.payload).toBeNull();
@@ -145,6 +146,42 @@ describe("PIN protection", () => {
     expect(row.noteEncrypted).toBe(false);
     expect(row.note).toBe(STORY);
     expect(isBirthStory(row)).toBe(true);
+  });
+});
+
+describe("two phones (review findings)", () => {
+  it("a story written with a PIN on another phone is shown as held there and never overwritten from here", async () => {
+    // The writing phone: PIN set, so its text is withheld from the server.
+    await setPin("123456");
+    await saveStory(STORY, 39);
+    await syncNow();
+    const serverBefore = JSON.stringify(stored()[0]!.payload);
+    // This phone: no PIN material, pulls only the placeholder.
+    await wipeAllData();
+    values.clear();
+    lock();
+    resetSyncAvailability();
+    await syncNow();
+    const placeholder = await only();
+    expect((placeholder as { noteWithheld?: boolean }).noteWithheld).toBe(true);
+    await expect(saveStory("otra versión", 39, placeholder)).rejects.toBeInstanceOf(WithheldStoryError);
+    await syncNow();
+    expect(JSON.stringify(stored()[0]!.payload)).toBe(serverBefore);
+  });
+
+  it("two stories started on two phones are both deleted, so no older copy comes back", async () => {
+    const now = Date.now();
+    await pushRecords(backend, USER, [{
+      store: "journalEntries", recordId: "other-phone", updatedAt: now - 5000, deletedAt: null,
+      payload: { week: 39, symptoms: [], note: "La otra", createdAt: now - 5000, kind: BIRTH_STORY_KIND },
+    }], now);
+    await syncNow();
+    await saveStory(STORY, 39);
+    expect(currentStory(await readStories())?.note).toBe(STORY);
+    await deleteStory();
+    expect(currentStory(await readStories())).toBeUndefined();
+    await syncNow();
+    expect(stored().every((r) => r.deletedAt !== null && r.payload === null)).toBe(true);
   });
 });
 

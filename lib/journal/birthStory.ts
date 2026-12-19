@@ -46,8 +46,22 @@ export class PinLockedError extends Error {
   constructor() { super("pin-locked"); }
 }
 
-/** Save (or replace) the story's text. Encrypted when a PIN is set, like the diary. */
+/** Written with a PIN on another phone: this phone holds no text, only the marker. */
+export class WithheldStoryError extends Error {
+  constructor() { super("withheld"); }
+}
+
+export function isWithheld(entry: StoryEntry | undefined): boolean {
+  return !!entry && (entry as { noteWithheld?: boolean }).noteWithheld === true;
+}
+
+/**
+ * Save (or replace) the story's text. Encrypted when a PIN is set, like the diary.
+ * A story whose text was withheld (PIN on another phone) is never overwritten
+ * from here: this phone cannot see it, and an edit would fork it silently.
+ */
 export async function saveStory(text: string, week: number, existing?: StoryEntry): Promise<void> {
+  if (isWithheld(existing)) throw new WithheldStoryError();
   const plain = text.slice(0, STORY_MAX_LENGTH);
   let note = plain;
   let noteEncrypted = false;
@@ -64,9 +78,15 @@ export async function saveStory(text: string, week: number, existing?: StoryEntr
   await db().journalEntries.add(row);
 }
 
-/** Deleting is a soft delete, so it reaches her other devices like a diary note's. */
-export async function deleteStory(entry: StoryEntry): Promise<void> {
-  if (entry.id) await softDelete("journalEntries", entry.id);
+/**
+ * "Borrar mi historia" deletes every story row, including one another phone
+ * started at the same time, so an older copy never reappears. Soft deletes,
+ * so it reaches her other devices like a diary note's.
+ */
+export async function deleteStory(): Promise<void> {
+  for (const entry of notDeleted(await readStories())) {
+    if (entry.id) await softDelete("journalEntries", entry.id);
+  }
 }
 
 /** What she chose to share: her title, and only the words she picked. */

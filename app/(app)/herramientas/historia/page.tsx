@@ -9,7 +9,7 @@ import { isPinSet, isUnlocked, unlock } from "@/lib/crypto";
 import { STORY_COPY } from "@/lib/i18n/es-PY/historia";
 import { useJournalNote } from "@/lib/journal/useJournalNote";
 import {
-  PinLockedError, STORY_MAX_LENGTH, currentStory, deleteStory, isBirthStory, saveStory, shareText, whatsAppHref,
+  PinLockedError, STORY_MAX_LENGTH, currentStory, deleteStory, isBirthStory, isWithheld, saveStory, shareText, whatsAppHref,
   type StoryEntry,
 } from "@/lib/journal/birthStory";
 import { storyCardPng } from "@/lib/journal/storyCard";
@@ -48,10 +48,12 @@ export default function HistoriaPage() {
         <p className="text-sm text-muted">{STORY_COPY.intro}</p>
         <p className="text-xs text-muted">{STORY_COPY.privacy}</p>
       </header>
-      <SyncConflicts />
-      {pinNeeded
-        ? <PinPrompt onUnlocked={() => setPinNeeded(false)} />
-        : <StoryEditor story={story} week={week} onLocked={() => setPinNeeded(true)} />}
+      <SyncConflicts birthStory />
+      {isWithheld(story)
+        ? <section className="rounded-card border border-line bg-white p-4"><p className="text-sm text-ink">{STORY_COPY.withheld}</p></section>
+        : pinNeeded
+          ? <PinPrompt onUnlocked={() => setPinNeeded(false)} />
+          : <StoryEditor story={story} week={week} onLocked={() => setPinNeeded(true)} />}
     </div>
   );
 }
@@ -80,9 +82,12 @@ function StoryEditor({ story, week, onLocked }: { story?: StoryEntry; week: numb
   const [text, setText] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [saving, setSaving] = useState(false);
   const value = text ?? saved ?? "";
 
   async function save() {
+    // One save at a time: a second tap while encrypting would add a second row.
+    setSaving(true);
     try {
       await saveStory(value, week, story);
       setText(null);
@@ -90,6 +95,8 @@ function StoryEditor({ story, week, onLocked }: { story?: StoryEntry; week: numb
     } catch (error) {
       if (error instanceof PinLockedError) onLocked();
       else throw error;
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -100,7 +107,7 @@ function StoryEditor({ story, week, onLocked }: { story?: StoryEntry; week: numb
         <textarea id="historia" value={value} maxLength={STORY_MAX_LENGTH} rows={12}
           onChange={(e) => { setText(e.target.value); setStatus(""); }}
           className="mt-2 w-full rounded-tile border border-line px-4 py-3 text-[16px] leading-relaxed text-ink" />
-        <button type="button" onClick={() => void save()} disabled={text === null || (!story && value.trim() === "")}
+        <button type="button" onClick={() => void save()} disabled={saving || text === null || (!story && value.trim() === "")}
           className={`${BUTTON} mt-3 w-full bg-terracotta text-white disabled:opacity-50`}>
           {STORY_COPY.save}
         </button>
@@ -116,7 +123,7 @@ function StoryEditor({ story, week, onLocked }: { story?: StoryEntry; week: numb
             <div className="mt-2 flex flex-wrap gap-x-4">
               <button type="button" className="min-h-11 font-bold text-petrol" onClick={() => setConfirming(false)}>{STORY_COPY.cancel}</button>
               <button type="button" className="min-h-11 font-bold text-terracotta underline"
-                onClick={async () => { await deleteStory(story); setConfirming(false); setText(null); setStatus(STORY_COPY.deleted); }}>
+                onClick={async () => { await deleteStory(); setConfirming(false); setText(null); setStatus(STORY_COPY.deleted); }}>
                 {STORY_COPY.deleteYes}
               </button>
             </div>
@@ -158,11 +165,12 @@ function ShareCard() {
       <textarea id="historia-extracto" value={excerpt} maxLength={600} rows={4} onChange={(e) => setExcerpt(e.target.value)}
         className="mt-1 w-full rounded-tile border border-line px-4 py-3 text-[16px]" />
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
-        <a href={whatsAppHref(message)} target="_blank" rel="noopener noreferrer"
-          aria-disabled={message === "" || undefined}
-          className={`${BUTTON} flex items-center justify-center bg-petrol text-white aria-disabled:pointer-events-none aria-disabled:opacity-50`}>
-          {STORY_COPY.shareWhatsApp}
-        </a>
+        {message === ""
+          ? <span aria-disabled="true" className={`${BUTTON} flex items-center justify-center bg-petrol text-white opacity-50`}>{STORY_COPY.shareWhatsApp}</span>
+          : <a href={whatsAppHref(message)} target="_blank" rel="noopener noreferrer"
+              className={`${BUTTON} flex items-center justify-center bg-petrol text-white`}>
+              {STORY_COPY.shareWhatsApp}
+            </a>}
         {canShare && (
           <button type="button" className={`${BUTTON} border border-line text-petrol`} disabled={message === ""}
             onClick={async () => { try { await navigator.share({ text: message }); } catch { /* Closed. */ } }}>

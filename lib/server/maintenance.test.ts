@@ -13,6 +13,10 @@ vi.mock("./account", () => ({ finishPendingDeletions: async () => 0 }));
 // the ordinary orphan batch, even if it has more work than one tick can finish.
 vi.mock("./photoUploadIntents", () => ({
   retryUploadIntents: async () => 0,
+  // 0.6: the retired-generation queue and marker expiry are tested in
+  // photoUploadIntents.test.ts; still here, like the intent queue.
+  retryRetiredGenerations: async () => 0,
+  expireDeletionMarkers: async () => 0,
   isUploadIntentStore: (store: string) => store.startsWith("upload:"),
 }));
 vi.mock("./photoStorage", () => ({

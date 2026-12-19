@@ -6,7 +6,7 @@ import type { Database } from "./db";
 import { finishPendingDeletions } from "./account";
 import { deleteObject } from "./photoStorage";
 import { photoBlobs, users, verificationTokens } from "./schema";
-import { retryUploadIntents } from "./photoUploadIntents";
+import { expireDeletionMarkers, retryRetiredGenerations, retryUploadIntents } from "./photoUploadIntents";
 import { PHOTO_STORES } from "@/lib/photos/keys";
 
 // Housekeeping that has to happen even when nobody signs in again. It rides
@@ -52,7 +52,12 @@ export async function runMaintenance(
       .delete(verificationTokens)
       .where(lt(verificationTokens.expires, new Date(now))),
   );
-  const orphanPhotosDeleted = await retryUploadIntents(database, now) + await retryOrphanPhotos(database, now);
+  const orphanPhotosDeleted = await retryUploadIntents(database, now) + await retryOrphanPhotos(database, now)
+    // Wave 0 item 0.6: copies of a switched-off backup generation whose
+    // storage deletion failed during the switch-off, then expired deletion
+    // markers (30 days; their cleanup pointers stay).
+    + await retryRetiredGenerations(database, now);
+  await expireDeletionMarkers(database, now);
   return { deletionsCompleted, expiredTokens, orphanPhotosDeleted };
 }
 

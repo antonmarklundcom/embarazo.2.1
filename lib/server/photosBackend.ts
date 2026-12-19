@@ -1,9 +1,12 @@
 import "server-only";
 
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, like, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
-import { photoBlobs } from "./schema";
+import { photoBackupConsent, photoBlobs } from "./schema";
+import { intentPhotoStore, rememberUploadIntent } from "./photoUploadIntents";
+import { isMissingTableError, PhotoConsentUnavailable } from "./photos";
+import type { PhotoStore } from "@/lib/photos/keys";
 
 // BUILD-PLAN K4, W5 — the storage half of the photo backup index.
 //
@@ -49,7 +52,7 @@ export interface PhotosBackend {
     recordId: string,
   ): Promise<{ objectKey: string; deletedAt: number | null } | null>;
   /** Drop one row (after its object is confirmed gone). */
-  deleteRow(userId: string, store: string, recordId: string): Promise<void>;
+  deleteRow(userId: string, store: string, recordId: string, objectKey?: string): Promise<void>;
   markDeleted(
     userId: string,
     store: string,
@@ -61,6 +64,43 @@ export interface PhotosBackend {
     userId: string,
   ): Promise<{ store: string; recordId: string; objectKey: string }[]>;
   deleteAllRows(userId: string): Promise<void>;
+
+  // Wave 0 item 0.6 — the server-held consent and the upload intents.
+  /** The consent row, or null when none exists yet. Throws PhotoConsentUnavailable without the table. */
+  readConsent(userId: string): Promise<PhotoConsentRow | null>;
+  /** Insert or replace the consent row. Throws PhotoConsentUnavailable without the table. */
+  writeConsent(userId: string, row: PhotoConsentRow & { updatedAt: number }): Promise<void>;
+  /** Whether this account has at least one live (not deleted) photo row. */
+  hasLivePhoto(userId: string): Promise<boolean>;
+  /** One upload intent row (store is the intent store, e.g. `upload:photoEntries:g2`). */
+  findIntent(userId: string, intentStore: string, recordId: string): Promise<{ objectKey: string; updatedAt: number } | null>;
+  /** Every upload intent for one record, across generations. */
+  intentKeysFor(userId: string, store: string, recordId: string): Promise<string[]>;
+  /** Record a signed upload's cleanup obligation (lib/server/photoUploadIntents.ts). */
+  rememberIntent(userId: string, store: string, recordId: string, objectKey: string, generation: number, now: number): Promise<void>;
+  /** A payload-free deletion marker for a record that has no row yet (A06). */
+  insertMarker(row: {
+    userId: string;
+    store: string;
+    recordId: string;
+    objectKey: string;
+    contentType: string;
+    deletedAt: number;
+  }): Promise<void>;
+}
+
+export interface PhotoConsentRow {
+  enabled: boolean;
+  generation: number;
+}
+
+async function consentQuery<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (isMissingTableError(error)) throw new PhotoConsentUnavailable();
+    throw error;
+  }
 }
 
 function toStored(row: typeof photoBlobs.$inferSelect): StoredPhotoRow {
@@ -81,14 +121,14 @@ function toStored(row: typeof photoBlobs.$inferSelect): StoredPhotoRow {
 export function drizzlePhotosBackend(database: Database): PhotosBackend {
   return {
     async upsert(row) {
-      // F03 — the last-write-wins this file's header always promised, now in
-      // SQL. A row is replaced only while it is live, or when the incoming
-      // write is newer than its tombstone. A `confirm` that arrives after the
-      // photo was deleted (a slow upload, an offline phone) carries the photo's
-      // creation time, which is older than the deletion, so it no longer
-      // resurrects the record. `deletedAt` is assigned LAST: MySQL evaluates
-      // these left to right, and every condition must read the stored value.
-      const wins = sql`(${photoBlobs.deletedAt} is null or values(${photoBlobs.updatedAt}) > ${photoBlobs.deletedAt})`;
+      // F03, then wave 0 item 0.6 (A06): a row is replaced only while it is
+      // live. A tombstone is final. Record ids are never reused for a new
+      // photo, so a write that meets a tombstone is always a late confirm of
+      // the deleted photo; it used to win whenever its client `updatedAt` was
+      // newer than the deletion, which resurrected a photo she had deleted.
+      // `deletedAt` is assigned LAST: MySQL evaluates these left to right, and
+      // every condition must read the stored value.
+      const wins = sql`(${photoBlobs.deletedAt} is null)`;
       const pick = (column: typeof photoBlobs.objectKey | typeof photoBlobs.contentType | typeof photoBlobs.bytes | typeof photoBlobs.payload | typeof photoBlobs.updatedAt | typeof photoBlobs.serverUpdatedAt | typeof photoBlobs.deletedAt) =>
         sql`if(${wins}, values(${column}), ${column})`;
       await database
@@ -122,7 +162,7 @@ export function drizzlePhotosBackend(database: Database): PhotosBackend {
       return rows[0] ?? null;
     },
 
-    async deleteRow(userId, store, recordId) {
+    async deleteRow(userId, store, recordId, objectKey) {
       await database
         .delete(photoBlobs)
         .where(
@@ -130,6 +170,7 @@ export function drizzlePhotosBackend(database: Database): PhotosBackend {
             eq(photoBlobs.userId, userId),
             eq(photoBlobs.store, store),
             eq(photoBlobs.recordId, recordId),
+            objectKey === undefined ? undefined : eq(photoBlobs.objectKey, objectKey),
           ),
         );
     },
@@ -183,6 +224,61 @@ export function drizzlePhotosBackend(database: Database): PhotosBackend {
 
     async deleteAllRows(userId) {
       await database.delete(photoBlobs).where(eq(photoBlobs.userId, userId));
+    },
+
+    async readConsent(userId) {
+      const rows = await consentQuery(() => database
+        .select({ enabled: photoBackupConsent.enabled, generation: photoBackupConsent.generation })
+        .from(photoBackupConsent)
+        .where(eq(photoBackupConsent.userId, userId))
+        .limit(1));
+      return rows[0] ?? null;
+    },
+
+    async writeConsent(userId, row) {
+      await consentQuery(() => database
+        .insert(photoBackupConsent)
+        .values({ userId, enabled: row.enabled, generation: row.generation, updatedAt: row.updatedAt })
+        .onDuplicateKeyUpdate({ set: { enabled: row.enabled, generation: row.generation, updatedAt: row.updatedAt } }));
+    },
+
+    async hasLivePhoto(userId) {
+      // Intent rows always carry a deletedAt, so `deletedAt is null` is a photo.
+      const rows = await database
+        .select({ recordId: photoBlobs.recordId })
+        .from(photoBlobs)
+        .where(and(eq(photoBlobs.userId, userId), isNull(photoBlobs.deletedAt)))
+        .limit(1);
+      return rows.length > 0;
+    },
+
+    async findIntent(userId, intentStore, recordId) {
+      const rows = await database
+        .select({ objectKey: photoBlobs.objectKey, updatedAt: photoBlobs.updatedAt })
+        .from(photoBlobs)
+        .where(and(eq(photoBlobs.userId, userId), eq(photoBlobs.store, intentStore), eq(photoBlobs.recordId, recordId)))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async intentKeysFor(userId, store, recordId) {
+      const rows = await database
+        .select({ store: photoBlobs.store, objectKey: photoBlobs.objectKey })
+        .from(photoBlobs)
+        .where(and(eq(photoBlobs.userId, userId), like(photoBlobs.store, `upload:${store}%`), eq(photoBlobs.recordId, recordId)));
+      return rows.filter((row) => intentPhotoStore(row.store) === store).map((row) => row.objectKey);
+    },
+
+    async rememberIntent(userId, store, recordId, objectKey, generation, now) {
+      await rememberUploadIntent(database, userId, store as PhotoStore, recordId, objectKey, now, generation);
+    },
+
+    async insertMarker(row) {
+      await database
+        .insert(photoBlobs)
+        .values({ ...row, bytes: 0, payload: null, updatedAt: row.deletedAt, serverUpdatedAt: row.deletedAt })
+        // Under the account lock there is no row; if one appeared anyway, keep it.
+        .onDuplicateKeyUpdate({ set: { userId: sql`${photoBlobs.userId}` } });
     },
   };
 }

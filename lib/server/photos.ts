@@ -1,7 +1,32 @@
 import "server-only";
 
 import type { PhotosBackend } from "./photosBackend";
-import { isPhotoStore, type PhotoStore } from "@/lib/photos/keys";
+import { generationOfKey, isPhotoStore, type PhotoStore } from "@/lib/photos/keys";
+
+/**
+ * Wave 0 item 0.6: the consent table does not exist (the code was deployed
+ * before migration 0018 ran). Signing, confirming and enabling refuse;
+ * listing, restoring, deleting and login keep working.
+ */
+export class PhotoConsentUnavailable extends Error {
+  constructor() {
+    super("photoBackupConsent table missing");
+    this.name = "PhotoConsentUnavailable";
+  }
+}
+
+/** MySQL ER_NO_SUCH_TABLE, raw or wrapped in a Drizzle query error's `cause`. */
+export function isMissingTableError(error: unknown): boolean {
+  for (let current = error, depth = 0; current && depth < 4; depth++) {
+    const value = current as { code?: unknown; errno?: unknown; cause?: unknown };
+    if (value.code === "ER_NO_SUCH_TABLE" || value.errno === 1146) return true;
+    current = value.cause;
+  }
+  return false;
+}
+
+/** 0.6: the contentType of a payload-free deletion marker (see `deletePhoto`). */
+export const DELETION_MARKER_CONTENT_TYPE = "application/x-mibebe-delete-marker";
 
 // BUILD-PLAN K4 — the index of what a user has backed up.
 //
@@ -144,12 +169,145 @@ export async function photoRow(
   return backend.findRow(userId, store, recordId);
 }
 
+// ---------------------------------------------------------------------------
+// Wave 0 item 0.6 — "off means off", held by the server
+// ---------------------------------------------------------------------------
+
+export interface PhotoConsentState {
+  enabled: boolean;
+  /** Goes up by one every time backup is switched off. */
+  generation: number;
+}
+
+/**
+ * The default for an account that has no consent row yet (every account that
+ * existed before migration 0018): backup counts as ON at generation 0 when the
+ * account has at least one live photo, OFF otherwise. It is decided in code,
+ * lazily, and written the first time a photo action takes the account lock, so
+ * it cannot flip later when she deletes her last photo.
+ */
+async function defaultConsent(backend: PhotosBackend, userId: string): Promise<PhotoConsentState> {
+  return { enabled: await backend.hasLivePhoto(userId), generation: 0 };
+}
+
+/** What the server would answer now, without writing. Null without the table. */
+export async function readPhotoConsent(backend: PhotosBackend, userId: string): Promise<PhotoConsentState | null> {
+  try {
+    return (await backend.readConsent(userId)) ?? (await defaultConsent(backend, userId));
+  } catch (error) {
+    if (error instanceof PhotoConsentUnavailable) return null;
+    throw error;
+  }
+}
+
+/**
+ * The account's consent, creating its row from the default if needed. Call
+ * ONLY inside `withAccountWrite`, with that transaction's backend. Throws
+ * `PhotoConsentUnavailable` when the table is missing.
+ */
+export async function ensurePhotoConsent(backend: PhotosBackend, userId: string, now: number): Promise<PhotoConsentState> {
+  const existing = await backend.readConsent(userId);
+  if (existing) return existing;
+  const fresh = await defaultConsent(backend, userId);
+  await backend.writeConsent(userId, { ...fresh, updatedAt: now });
+  return fresh;
+}
+
+/**
+ * May this request sign or confirm an upload? Only while backup is on AND the
+ * request names the current generation. A client that names none (installed
+ * before 0.6) is an old setting and is refused.
+ */
+export function uploadAllowed(consent: PhotoConsentState, generation: number | undefined): boolean {
+  return consent.enabled && generation === consent.generation;
+}
+
+/** A row whose key belongs to a switched-off generation is logically deleted. */
+export function isRetiredKey(objectKey: string, consent: PhotoConsentState | null): boolean {
+  return consent !== null && generationOfKey(objectKey) < consent.generation;
+}
+
+/** Switch backup on for the account. The generation does not change. */
+export async function switchPhotoBackupOn(backend: PhotosBackend, userId: string, now: number): Promise<PhotoConsentState> {
+  const current = await ensurePhotoConsent(backend, userId, now);
+  const next = { enabled: true, generation: current.generation };
+  if (!current.enabled) await backend.writeConsent(userId, { ...next, updatedAt: now });
+  return next;
+}
+
+/**
+ * Switch backup off, idempotently per generation.
+ *
+ * `requested` is the generation the phone is switching off. When it is the
+ * current one, backup goes OFF and the generation goes up. When it is older,
+ * that switch-off already happened: nothing changes, and only the copies of
+ * generations up to `requested` are deleted, never a newer generation's. A
+ * request with no generation (a client installed before 0.6, or its queued
+ * retry) is a switch-off of the current generation: that client's opt-out is
+ * honoured, even if it was queued before a newer switch-on elsewhere.
+ *
+ * Returns the state after it and the newest generation whose copies go, or
+ * null for a generation the server never issued.
+ */
+export async function switchPhotoBackupOff(
+  backend: PhotosBackend,
+  userId: string,
+  requested: number | undefined,
+  now: number,
+): Promise<{ consent: PhotoConsentState; cutoff: number } | null> {
+  const current = await ensurePhotoConsent(backend, userId, now);
+  const target = requested ?? current.generation;
+  if (target > current.generation) return null;
+  if (target < current.generation) return { consent: current, cutoff: target };
+  const next = { enabled: false, generation: current.generation + 1 };
+  await backend.writeConsent(userId, { ...next, updatedAt: now });
+  return { consent: next, cutoff: target };
+}
+
+/**
+ * Delete one photo, whether or not it was ever confirmed (A06).
+ *
+ * - live: tombstone it (payload nulled), as before;
+ * - already a tombstone: nothing to write, its key is retried;
+ * - no row, but an upload was signed for it: write a payload-free marker so a
+ *   late confirm is refused. Without an intent nothing can be confirmed for
+ *   it, so nothing is written.
+ *
+ * Returns every object key that must be deleted: the row's and every signed
+ * upload's for this record, in every generation. Call under the account lock;
+ * delete the objects AFTER it commits.
+ */
+export async function deletePhoto(
+  backend: PhotosBackend,
+  userId: string,
+  store: PhotoStore,
+  recordId: string,
+  markerKey: string,
+  now: number,
+): Promise<string[]> {
+  const row = await backend.findRow(userId, store, recordId);
+  const intents = await backend.intentKeysFor(userId, store, recordId);
+  const keys = new Set(intents);
+  if (row) {
+    if (row.deletedAt === null) await markPhotoDeleted(backend, userId, store, recordId, now);
+    keys.add(row.objectKey);
+  } else if (intents.length > 0) {
+    await backend.insertMarker({
+      userId, store, recordId, objectKey: intents[0] ?? markerKey,
+      contentType: DELETION_MARKER_CONTENT_TYPE, deletedAt: now,
+    });
+  }
+  return [...keys];
+}
+
 /** Drop one row — only once its object is confirmed gone. */
 export async function forgetPhotoRow(
   backend: PhotosBackend,
   userId: string,
   store: string,
   recordId: string,
+  /** 0.6: only while the row still points at this object (outside the lock). */
+  objectKey?: string,
 ): Promise<void> {
-  await backend.deleteRow(userId, store, recordId);
+  await backend.deleteRow(userId, store, recordId, objectKey);
 }

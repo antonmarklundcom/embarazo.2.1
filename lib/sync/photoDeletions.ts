@@ -79,4 +79,88 @@ export function preserveLegacyPhotoDeletionOwner(accountId: string | undefined):
 export function forgetDeletedAccountPhotoJobs(accountId: string): void {
   writePhotoDeleteQueue(readPhotoDeleteQueue().filter(job => job.accountId !== accountId));
   writePhotoDeleteAllOwners(readPhotoDeleteAllOwners().filter(owner => owner !== accountId));
+  writePhotoDeleteAllGeneration(accountId, undefined);
+  if (readPhotoUploadAgreement()?.accountId === accountId) writePhotoUploadAgreement(null);
+}
+
+// ---------------------------------------------------------------------------
+// Wave 0 item 0.6 — this phone's own agreement to upload
+// ---------------------------------------------------------------------------
+//
+// New keys, next to the old ones (none renamed). The agreement is local and
+// never synced: switching backup on on phone A is not consent on phone B. It
+// names the account and the backup generation the server answered when SHE
+// switched it on HERE; every signed upload and confirm carries that
+// generation, and the server refuses it once that generation was switched off.
+
+const UPLOAD_AGREEMENT_KEY = "mibebe.photos.uploadAgreement";
+const DELETE_ALL_GENERATION_KEY = "mibebe.photos.deleteAllGeneration";
+
+export interface PhotoUploadAgreement {
+  accountId: string;
+  generation: number;
+}
+
+const isGeneration = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+export function readPhotoUploadAgreement(): PhotoUploadAgreement | null {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(UPLOAD_AGREEMENT_KEY) ?? "null");
+    if (!parsed || typeof parsed !== "object") return null;
+    const { accountId, generation } = parsed as Record<string, unknown>;
+    const account = owner(accountId);
+    return account && isGeneration(generation) ? { accountId: account, generation } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePhotoUploadAgreement(agreement: PhotoUploadAgreement | null): void {
+  if (!agreement) localStorage.removeItem(UPLOAD_AGREEMENT_KEY);
+  else localStorage.setItem(UPLOAD_AGREEMENT_KEY, JSON.stringify(agreement));
+}
+
+/** The account whose agreement ended because backup was switched off on another phone (for Ajustes). */
+const AGREEMENT_ENDED_KEY = "mibebe.photos.uploadAgreementEnded";
+
+export function readPhotoAgreementEndedElsewhere(): string | null {
+  try {
+    return owner(localStorage.getItem(AGREEMENT_ENDED_KEY)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePhotoAgreementEndedElsewhere(accountId: string | null): void {
+  if (!accountId) localStorage.removeItem(AGREEMENT_ENDED_KEY);
+  else localStorage.setItem(AGREEMENT_ENDED_KEY, accountId);
+}
+
+/** The generation a queued switch-off is for, per account (absent: unknown). */
+export function readPhotoDeleteAllGeneration(accountId: string): number | undefined {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(DELETE_ALL_GENERATION_KEY) ?? "{}");
+    const value = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>)[accountId] : undefined;
+    return isGeneration(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writePhotoDeleteAllGeneration(accountId: string, generation: number | undefined): void {
+  let map: Record<string, number> = {};
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(DELETE_ALL_GENERATION_KEY) ?? "{}");
+    if (parsed && typeof parsed === "object") {
+      map = Object.fromEntries(Object.entries(parsed as Record<string, unknown>)
+        .filter((entry): entry is [string, number] => isGeneration(entry[1])));
+    }
+  } catch {
+    map = {};
+  }
+  if (generation === undefined) delete map[accountId];
+  else map[accountId] = Math.max(generation, map[accountId] ?? 0);
+  if (Object.keys(map).length === 0) localStorage.removeItem(DELETE_ALL_GENERATION_KEY);
+  else localStorage.setItem(DELETE_ALL_GENERATION_KEY, JSON.stringify(map));
 }

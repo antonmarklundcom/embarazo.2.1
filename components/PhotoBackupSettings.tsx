@@ -3,13 +3,17 @@
 import { useEffect, useState } from "react";
 
 import {
-  isPhotoBackupOn,
+  hasPhotoUploadAgreement,
   pendingPhotoDeletions,
+  photoUploadAgreementFor,
+  photoUploadEndedElsewhere,
   setPhotoBackup,
   syncPhotos,
   type PhotoBackupSummary,
+  type ServerBackupState,
 } from "@/lib/photos/client";
 import { ensureAccountLink } from "@/lib/sync/client";
+import { PHOTO_BACKUP_COPY } from "@/lib/i18n/es-PY/fotos";
 
 // BUILD-PLAN K4 — the opt-in, and the consent copy that goes with it.
 //
@@ -53,18 +57,36 @@ function summaryMessage(summary: PhotoBackupSummary): string {
   if (summary.outcome !== "ok") {
     return "Vamos a sincronizar tus fotos cuando tengas internet.";
   }
-  const parts: string[] = [];
+  // A24: restored, skipped and failed are three different things, said apart.
+  const restored = summary.restored;
+  const skipped = summary.skipped ?? 0;
+  const failed = summary.failed ?? 0;
+  const lines: string[] = [];
+  if (summary.stoppedElsewhere) lines.push(PHOTO_BACKUP_COPY.stoppedElsewhere);
   if (summary.uploaded > 0) {
-    parts.push(`${summary.uploaded} foto${summary.uploaded === 1 ? "" : "s"} guardada${summary.uploaded === 1 ? "" : "s"}`);
+    lines.push(`Listo: ${summary.uploaded} foto${summary.uploaded === 1 ? "" : "s"} guardada${summary.uploaded === 1 ? "" : "s"}.`);
+  } else if (restored + skipped + failed === 0 && !summary.stoppedElsewhere) {
+    lines.push("Listo. Tus fotos están al día.");
   }
-  if (summary.restored > 0) {
-    parts.push(`${summary.restored} recuperada${summary.restored === 1 ? "" : "s"}`);
+  if (restored > 0) lines.push(PHOTO_BACKUP_COPY.restored(restored));
+  if (skipped > 0) lines.push(PHOTO_BACKUP_COPY.skipped(skipped));
+  if (failed > 0) lines.push(PHOTO_BACKUP_COPY.failed(failed));
+  const pending = summary.stoppedElsewhere ? 0 : summary.pending ?? 0;
+  if (pending > 0) lines.push(`Quedan ${pending} por subir; lo intentamos de nuevo cuando tengas mejor conexión.`);
+  return lines.join(" ");
+}
+
+/** 0.6: the server's switch, from the availability probe (null when not reported). */
+async function probeBackupState(res: Response): Promise<ServerBackupState | null> {
+  try {
+    const body = (await res.json()) as { backup?: { enabled?: unknown; generation?: unknown } | null };
+    const backup = body.backup;
+    return backup && typeof backup.enabled === "boolean" && typeof backup.generation === "number"
+      ? { enabled: backup.enabled, generation: backup.generation }
+      : null;
+  } catch {
+    return null;
   }
-  const pending = summary.pending ?? 0;
-  const head = parts.length > 0 ? `Listo: ${parts.join(", ")}.` : "Listo. Tus fotos están al día.";
-  return pending > 0
-    ? `${head} Quedan ${pending} por subir; lo intentamos de nuevo cuando tengas mejor conexión.`
-    : head;
 }
 
 export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
@@ -79,24 +101,38 @@ export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
       // One probe answers both questions: 404 means this deployment has no
       // photo storage (or no account), anything else means the feature exists.
       let available = false;
+      let backup: ServerBackupState | null = null;
       try {
         const res = await fetch(PROBE);
         available = res.ok;
+        if (res.ok) backup = await probeBackupState(res);
       } catch {
         available = false;
       }
-      const on = await isPhotoBackupOn();
       const link = available ? await ensureAccountLink() : null;
       if (cancelled) return;
       if (link?.status === "mismatch") {
         setState("mismatch");
         return;
       }
-      setState(available ? (on ? "on" : "off") : on ? "on" : "unavailable");
+      // 0.6: "on" means THIS phone uploads: its own agreement, at the
+      // generation the server still accepts. The synced flag alone is not it.
+      const agreed = link?.status === "linked" ? photoUploadAgreementFor(link.accountId) : null;
+      const onHere = agreed !== null && (backup === null || (backup.enabled && backup.generation === agreed));
+      if (!available) {
+        setState(hasPhotoUploadAgreement() ? "on" : "unavailable");
+      } else {
+        setState(onHere ? "on" : "off");
+      }
       if (pendingPhotoDeletions() > 0) {
         setMessage(
           "Todavía no pudimos confirmar que se borraron algunas copias del servidor. Lo seguimos intentando cada vez que abrís la app con internet.",
         );
+      } else if (available && !onHere && (agreed !== null ||
+        (link?.status === "linked" && photoUploadEndedElsewhere(link.accountId)))) {
+        setMessage(PHOTO_BACKUP_COPY.stoppedElsewhere);
+      } else if (available && !onHere && backup?.enabled) {
+        setMessage(PHOTO_BACKUP_COPY.notOnThisPhone);
       }
     })();
     return () => {
@@ -117,8 +153,19 @@ export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
       setBusy(false);
       return;
     }
+    if (change === "needs-connection") {
+      setMessage(PHOTO_BACKUP_COPY.needsConnection);
+      setBusy(false);
+      return;
+    }
+    if (change === "account-mismatch") {
+      setState("mismatch");
+      setBusy(false);
+      return;
+    }
     setState("on");
     const summary = await syncPhotos();
+    if (summary.stoppedElsewhere) setState("off");
     setMessage(
       summary.outcome === "ok"
         ? summaryMessage(summary)
@@ -150,7 +197,9 @@ export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
   async function syncNowClicked() {
     setBusy(true);
     setMessage("");
-    setMessage(summaryMessage(await syncPhotos()));
+    const summary = await syncPhotos();
+    if (summary.stoppedElsewhere) setState("off");
+    setMessage(summaryMessage(summary));
     setBusy(false);
   }
 

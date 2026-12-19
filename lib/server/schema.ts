@@ -423,6 +423,29 @@ export const photoBlobs = mysqlTable(
   }),
 );
 
+/**
+ * Wave 0 item 0.6 — "off means off" for photo backup, held by the SERVER.
+ *
+ * One row per account, created lazily under the account write lock the first
+ * time a photo action needs it (lib/server/photos.ts `ensurePhotoConsent`).
+ * `enabled` is whether uploads are accepted at all; `generation` goes up by one
+ * every time backup is switched off, and every signed upload and confirm must
+ * name the current one. An upload that started before a switch-off, or a phone
+ * that still believes an older setting, therefore names an old generation and
+ * is refused.
+ *
+ * A table of its own rather than columns on `users`, deliberately: password
+ * sign-in selects every `users` column, so code deployed before the migration
+ * would have broken login. A missing table here only disables signing and
+ * confirming uploads. No payload, no health data: two numbers and a flag.
+ */
+export const photoBackupConsent = mysqlTable("photoBackupConsent", {
+  userId: varchar("userId", { length: 255 }).primaryKey(),
+  enabled: boolean("enabled").default(false).notNull(),
+  generation: int("generation").default(0).notNull(),
+  updatedAt: bigint("updatedAt", { mode: "number" }).notNull(),
+});
+
 // ---------------------------------------------------------------------------
 // Sync (A3)
 // ---------------------------------------------------------------------------
@@ -817,6 +840,7 @@ export const schema = {
   companionTasks,
   companionCheers,
   photoBlobs,
+  photoBackupConsent,
   syncRecords,
   pushSubscriptions,
   pushReminders,

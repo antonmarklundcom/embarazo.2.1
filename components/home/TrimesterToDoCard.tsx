@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 
 import { db } from "@/lib/db";
@@ -15,7 +16,18 @@ import type { Trimester } from "@/lib/types";
 // place. Nothing renders until her ticks have been read (so a done task never
 // flashes) or once every to-do of the trimester is done.
 
-export function TrimesterToDoCard({ trimester, week }: { trimester: Trimester; week: number }) {
+export function TrimesterToDoCard({
+  trimester,
+  week,
+  visible = true,
+  onAvailable,
+}: {
+  trimester: Trimester;
+  week: number;
+  /** Plan 2.1 follow-up: Hoy shows one optional card at a time (lib/home/optionalCard.ts). */
+  visible?: boolean;
+  onAvailable?: (has: boolean) => void;
+}) {
   const doneKeys = useLiveQuery(
     async () =>
       new Set(
@@ -23,9 +35,12 @@ export function TrimesterToDoCard({ trimester, week }: { trimester: Trimester; w
       ),
     [],
   );
-  if (!doneKeys) return null;
-  const item = openTrimesterToDo(trimester, week, doneKeys);
-  if (!item) return null;
+  const item = doneKeys ? openTrimesterToDo(trimester, week, doneKeys) : undefined;
+  const has = item === undefined ? null : item !== null;
+  useEffect(() => {
+    if (has !== null) onAvailable?.(has);
+  }, [has, onAvailable]);
+  if (!item || !visible) return null;
 
   return (
     // Compact on purpose: "Hoy corto" has a height budget at 360x740

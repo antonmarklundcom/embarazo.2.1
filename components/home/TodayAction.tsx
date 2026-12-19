@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 
 import { NextAppointmentCard, type AppointmentGuest } from "@/components/NextAppointmentCard";
@@ -20,12 +21,20 @@ export function TodayAction({
   appointmentAt,
   guests,
   companionAppointmentAt,
+  photoVisible = true,
+  onPhotoAvailable,
 }: {
   week: number;
   selfCentered: boolean;
   appointmentAt?: number;
   guests: AppointmentGuest[];
   companionAppointmentAt: number | null;
+  /**
+   * The photo is one of Hoy's optional cards (lib/home/optionalCard.ts): it
+   * shows only when nothing above it does. A near control always shows.
+   */
+  photoVisible?: boolean;
+  onPhotoAvailable?: (has: boolean) => void;
 }) {
   const photoWeeks = useLiveQuery(
     async () => (await db().photoEntries.toArray()).map((photo) => photo.week),
@@ -39,7 +48,11 @@ export function TodayAction({
     // Until the photos are read, decide on the control alone.
     photoWeeks: photoWeeks ?? [],
   });
-  if (!action) return null;
+  const photo = photoWeeks === undefined ? null : action?.kind === "photo";
+  useEffect(() => {
+    if (photo !== null) onPhotoAvailable?.(photo);
+  }, [photo, onPhotoAvailable]);
+  if (!action || (action.kind === "photo" && !photoVisible)) return null;
 
   return (
     <section aria-label={COPY.region} className="relative mx-auto mt-3 max-w-md overflow-hidden rounded-card bg-white text-ink shadow-soft">

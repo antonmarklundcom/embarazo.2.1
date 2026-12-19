@@ -53,7 +53,17 @@ async function updateProfile(fields: Partial<Profile>): Promise<boolean> {
   }
 }
 
-export function SetupCards({ profile }: { profile: SetupFacts["profile"] }) {
+export function SetupCards({
+  profile,
+  visible = true,
+  onAvailable,
+}: {
+  profile: SetupFacts["profile"];
+  /** Hoy shows one optional card at a time (lib/home/optionalCard.ts). */
+  visible?: boolean;
+  /** Whether a question is left, once this phone has been read. */
+  onAvailable?: (has: boolean) => void;
+}) {
   const [dismissed, setDismissed] = useState<string[] | null>(null);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [avisosOffered, setAvisosOffered] = useState<boolean | null>(null);
@@ -64,6 +74,17 @@ export function SetupCards({ profile }: { profile: SetupFacts["profile"] }) {
 
   useEffect(() => {
     setDismissed(readDismissed());
+  }, []);
+
+  // The first three cards are decided from this phone alone. Only once none
+  // of them is left does Hoy ask the server whether she is signed in (the
+  // invitation) and whether push is set up (the avisos): every Hoy open would
+  // otherwise add an /api/v1/auth-status request to the entry gate's own.
+  const localCard =
+    dismissed === null ? undefined : nextSetupCard({ profile, signedIn: false, avisosOffered: false, dismissed });
+  const needsRemote = localCard === null;
+  useEffect(() => {
+    if (!needsRemote) return;
     let cancelled = false;
     void fetchAuthStatus()
       .then((status) => !cancelled && setSignedIn(status.signedIn))
@@ -74,12 +95,22 @@ export function SetupCards({ profile }: { profile: SetupFacts["profile"] }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [needsRemote]);
 
-  // Wait for the device reads, so a card does not flash in and back out.
-  if (dismissed === null || signedIn === null || avisosOffered === null) return null;
-  const card = nextSetupCard({ profile, signedIn, avisosOffered, dismissed });
-  if (!card) return null;
+  // Wait for the reads it needs, so a card does not flash in and back out.
+  const card =
+    localCard === undefined
+      ? undefined
+      : localCard ??
+        (signedIn === null || avisosOffered === null
+          ? undefined
+          : nextSetupCard({ profile, signedIn, avisosOffered, dismissed: dismissed! }));
+  const has = card === undefined ? null : card !== null;
+  useEffect(() => {
+    if (has !== null) onAvailable?.(has);
+  }, [has, onAvailable]);
+  // An open card stays open even if Hoy would now pick another one.
+  if (!card || (!visible && !open)) return null;
 
   function dismiss(id: SetupCardId) {
     const next = [...readDismissed().filter((d) => d !== id), id];
@@ -115,25 +146,28 @@ export function SetupCards({ profile }: { profile: SetupFacts["profile"] }) {
   return (
     <section aria-label={COPY.region} data-setup-card={card}>
       {!open ? (
-        <div className="rounded-card border border-line bg-white p-4">
-          <h3 className="text-base font-extrabold text-ink">{copy.title}</h3>
-          <p className="mt-1 text-sm text-muted">{copy.text}</p>
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={() => setOpen(true)}
-              className="min-h-[44px] flex-1 rounded-tile bg-petrol px-4 text-sm font-extrabold text-white"
-            >
-              {COPY.answer}
-            </button>
-            <button
-              type="button"
-              onClick={() => dismiss(card)}
-              className="min-h-[44px] flex-1 rounded-tile bg-cream px-4 text-sm font-extrabold text-petrol"
-            >
-              {COPY.later}
-            </button>
+        // One row, as tall as "Para hacer": Hoy has a fixed height budget.
+        <div className="flex items-center gap-2 rounded-card border border-line bg-white p-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-extrabold leading-snug text-ink">{copy.title}</h3>
+            <p className="sr-only">{copy.text}</p>
           </div>
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="min-h-[44px] shrink-0 rounded-tile bg-petrol px-4 text-sm font-extrabold text-white"
+          >
+            {COPY.answer}
+          </button>
+          <button
+            type="button"
+            onClick={() => dismiss(card)}
+            aria-label={COPY.later}
+            title={COPY.later}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lg text-ink/60"
+          >
+            <span aria-hidden>×</span>
+          </button>
         </div>
       ) : (
         <>

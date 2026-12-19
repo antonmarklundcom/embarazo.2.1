@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, type Page } from "@playwright/test";
 
-import { completeOnboarding } from "./helpers/onboarding";
+import { completeOnboarding, dismissSetupCards } from "./helpers/onboarding";
 
 async function seriousViolations(page: Page, selector: string): Promise<string[]> {
   const results = await new AxeBuilder({ page })
@@ -69,6 +69,8 @@ test("a trimester to-do can be ticked, stays ticked after a reload, and can be u
 test("Hoy shows one open to-do; ticking it there brings the next and ticks the list", async ({ page }) => {
   // Week 11: the first-trimester to-dos are weeks 3, 4, 8, 11 and 13.
   await completeOnboarding(page, { daysAgo: 70 });
+  // Plan 2.1: Hoy shows one optional card; the setup questions come first.
+  await dismissSetupCards(page);
 
   const card = page.getByRole("region", { name: "Para hacer" });
   await expect(card).toBeVisible();

@@ -38,6 +38,25 @@ export interface OnboardOptions {
   stopBeforeAvisos?: boolean;
 }
 
+/**
+ * Plan 2.1 — answer "Ahora no" to every setup card on Hoy, so a spec about
+ * another optional card (Hoy shows one at a time) can reach it.
+ */
+export async function dismissSetupCards(page: Page): Promise<void> {
+  const cards = page.getByRole("region", { name: "Para completar cuando quieras" });
+  const title = cards.getByRole("heading", { level: 3 });
+  for (let i = 0; i < 6; i += 1) {
+    // The cards load after Hoy (next/dynamic) and the next one after the
+    // last tap: give each one time to appear before deciding none is left.
+    await cards.waitFor({ timeout: 3_000 }).catch(() => undefined);
+    if ((await cards.count()) === 0) return;
+    const current = await title.textContent();
+    await cards.getByRole("button", { name: "Ahora no" }).click();
+    await expect(title.filter({ hasText: current ?? "" })).toHaveCount(0);
+  }
+  await expect(cards).toHaveCount(0);
+}
+
 export async function completeOnboarding(
   page: Page,
   options: OnboardOptions = {},

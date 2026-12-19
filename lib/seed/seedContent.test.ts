@@ -45,8 +45,9 @@ describe("seed content validated at build time", () => {
     expect(scripts.prebuild).toContain("scripts/validate-content.mts");
     // The search index (PR 212) is built from content, so only from content
     // that has passed validation.
-    if (scripts.prebuild.includes("build-search-index")) {
-      expect(scripts.prebuild.indexOf("validate-content")).toBeLessThan(scripts.prebuild.indexOf("build-search-index"));
+    const prebuild = scripts.prebuild ?? "";
+    if (prebuild.includes("build-search-index")) {
+      expect(prebuild.indexOf("validate-content")).toBeLessThan(prebuild.indexOf("build-search-index"));
     }
   });
 

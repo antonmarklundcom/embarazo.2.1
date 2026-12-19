@@ -351,7 +351,11 @@ export async function revokeInviteCode(
   pregnancyId: string,
   code: string,
 ): Promise<void> {
-  await backend.revokeInvite(pregnancyId, { codeDigest: inviteCodeDigest(code) }, new Date());
+  // Through `findInviteByCode`, so a row the pre-0.7 code inserted during the
+  // rollout is adopted first and can be revoked too.
+  const invite = await findInviteByCode(backend, code);
+  if (!invite) return;
+  await backend.revokeInvite(pregnancyId, { codeDigest: invite.codeDigest }, new Date());
 }
 
 export async function revokeInviteById(
@@ -377,7 +381,21 @@ const OFF: SharingPreferences = { peso: false, pataditas: false, fotos: false };
 export async function readSharingAuthority(backend: SharingBackend, pregnancyId: string): Promise<SharingAuthority> {
   const row = await backend.findSharingAuthority(pregnancyId);
   if (!row) return { revision: 0, levels: { ...OFF } };
-  return { revision: row.revision, levels: { peso: row.sharePeso, pataditas: row.sharePataditas, fotos: row.shareFotos } };
+  const levels = { peso: row.sharePeso, pataditas: row.sharePataditas, fotos: row.shareFotos };
+  // Review finding: at revision 0 the levels are only the migration's copy of
+  // the snapshot. The pre-0.7 code may have switched one off on the snapshot
+  // after that copy, so until the first explicit change a level counts as on
+  // only where BOTH still say so. A switch-off made during the rollout is
+  // never undone by the new code.
+  if (row.revision === 0) {
+    const snapshot = await backend.findSnapshot(pregnancyId);
+    if (snapshot) {
+      levels.peso &&= snapshot.sharePeso;
+      levels.pataditas &&= snapshot.sharePataditas;
+      levels.fotos &&= snapshot.shareFotos;
+    }
+  }
+  return { revision: row.revision, levels };
 }
 
 export type LevelChange =

@@ -116,7 +116,8 @@ async function publishOnce(accountId: string): Promise<"ok" | "conflict" | "fail
     // as last confirmed, minus any switch-off still pending; with none known
     // yet, nothing is shared. The publish carries only the revision: it never
     // carries authority over the levels.
-    const state = readSharingState(accountId);
+    const known = readSharingState(accountId);
+    const state = known && known.revision !== UNKNOWN_REVISION ? known : null;
     const preferences = state ? withPendingOff(state.levels, state.pendingOff) : { ...SHARING_DEFAULTS };
     const extras = applyLevels(preferences, await readShareableExtras());
 
@@ -157,6 +158,9 @@ async function publishOnce(accountId: string): Promise<"ok" | "conflict" | "fail
 // `profile.sharing` stays where it is as the phone's display copy, written
 // from that state. A copy that arrives from another phone through sync is
 // never an instruction to the server: no request is ever built from it.
+
+/** The server's levels have not been seen yet on this phone: send nothing built from guesses. */
+const UNKNOWN_REVISION = -1;
 
 interface SharingState {
   accountId: string;
@@ -251,7 +255,13 @@ export interface SharingLevelsView {
 export async function readSharingView(): Promise<SharingLevelsView> {
   const accountId = (await db().syncState.get("default").catch(() => undefined))?.accountId;
   const state = accountId ? readSharingState(accountId) : null;
-  if (state) return { levels: withPendingOff(state.levels, state.pendingOff), pendingOff: state.pendingOff, known: true };
+  if (state) {
+    return {
+      levels: withPendingOff(state.levels, state.pendingOff),
+      pendingOff: state.pendingOff,
+      known: state.revision !== UNKNOWN_REVISION,
+    };
+  }
   return { levels: await readSharingPreferences(), pendingOff: [], known: false };
 }
 
@@ -278,11 +288,16 @@ export async function switchSharingLevel(level: SharingLevel, on: boolean): Prom
   const accountId = (await db().syncState.get("default"))?.accountId;
   if (!on) {
     if (!accountId) return "failed";
+    // With no stored state the server's levels are unknown: revision -1
+    // means "fetch them before sending anything". The synced profile copy is
+    // only what the switches show; it is never sent (review finding).
     const state = readSharingState(accountId) ?? {
-      accountId, pregnancyId: null, revision: 0, levels: await readSharingPreferences(), pendingOff: [],
+      accountId, pregnancyId: null, revision: UNKNOWN_REVISION, levels: await readSharingPreferences(), pendingOff: [],
     };
     const next = { ...state, pendingOff: [...new Set([...state.pendingOff, level])] };
     writeSharingState(next);
+    // Storage blocked: the switch-off cannot be kept or retried. Say so.
+    if (!readSharingState(accountId)?.pendingOff.includes(level)) return "failed";
     await writeDisplayCopy(withPendingOff(next.levels, next.pendingOff));
     return (await flushPendingSharing()) ? "done" : "pending";
   }
@@ -291,16 +306,24 @@ export async function switchSharingLevel(level: SharingLevel, on: boolean): Prom
   if (link.status === "mismatch") return "account-mismatch";
   if (link.status !== "linked") return "needs-connection";
   const state = readSharingState(link.accountId);
-  if (!state) {
+  if (!state || state.revision === UNKNOWN_REVISION) {
     // Never saw the server's levels: learn them first (an owner view).
     await fetchSharedViews();
-    if (!readSharingState(link.accountId)) return "needs-connection";
+    const learned = readSharingState(link.accountId);
+    if (!learned || learned.revision === UNKNOWN_REVISION) return "needs-connection";
     return switchSharingLevel(level, on);
   }
   const wanted = { ...withPendingOff(state.levels, state.pendingOff), [level]: true };
   const result = await postLevels(link.accountId, state.revision, wanted);
   if (result.kind === "ok") {
     await settleLevels(link.accountId, result.body, state, wanted);
+    // She switched it back on and the server said yes: her earlier OFF for
+    // this level is superseded, not to be sent again (review finding).
+    const after = readSharingState(link.accountId);
+    if (after?.pendingOff.includes(level)) {
+      writeSharingState({ ...after, pendingOff: after.pendingOff.filter((pending) => pending !== level) });
+      await writeDisplayCopy(after.levels);
+    }
     return "done";
   }
   if (result.kind === "conflict") {
@@ -380,6 +403,13 @@ async function flushNow(): Promise<boolean> {
     if (!state || state.pendingOff.length === 0) return true;
     const link = await ensureAccountLink();
     if (link.status !== "linked" || link.accountId !== accountId) return false;
+    if (state.revision === UNKNOWN_REVISION) {
+      // Learn the server's levels first; the pending OFFs are kept and then
+      // applied on top of them.
+      await fetchSharedViews();
+      state = readSharingState(accountId);
+      if (!state || state.revision === UNKNOWN_REVISION) return false;
+    }
     for (let attempt = 0; attempt < 3 && state; attempt++) {
       const sent = withPendingOff(state.levels, state.pendingOff);
       const result = await postLevels(accountId, state.revision, sent);

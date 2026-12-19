@@ -502,6 +502,18 @@ describe("0.7 — sharing levels have one authority and a revision", () => {
     expect((await readSnapshotFor(backend, PARTNER, pregnancyId))?.extras).toEqual(emptyExtras());
   });
 
+  it("review finding: a switch-off the pre-0.7 code wrote after the migration's copy is not undone", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    // The migration copied peso ON into the authority (revision 0) ...
+    Object.assign(backend.pregnancies.get(pregnancyId)!, { sharePeso: true, sharePataditas: true });
+    // ... then the old code switched peso off on the snapshot.
+    backend.snapshots.set(pregnancyId, { pregnancyId, ...SNAPSHOT, sharePeso: false, sharePataditas: true, shareFotos: false, ...EXTRAS, weightGrams: null, weightAt: null });
+    expect((await readSharingAuthority(backend, pregnancyId)).levels).toEqual({ peso: false, pataditas: true, fotos: false });
+    // The new client's next publish (revision 0) cannot switch it back on.
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, 0, EXTRAS);
+    expect(backend.snapshots.get(pregnancyId)).toMatchObject({ sharePeso: false, weightGrams: null });
+  });
+
   it("the revision survives the last companion leaving; a re-invitation starts from the levels as she left them", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
     await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
@@ -580,6 +592,16 @@ describe("0.7 — codes are stored as digests, looked up by digest", () => {
     const invite = await createInvite(backend, pregnancyId, OWNER, "partner", NOW);
     await acceptInvite(backend, invite.code, PARTNER, NOW);
     expect(await acceptInvite(backend, invite.code, PARTNER, NOW + 1)).toEqual({ ok: true, pregnancyId, role: "partner" });
+  });
+
+  it("the owner's revoke by code also reaches a row the pre-0.7 code inserted during the rollout", async () => {
+    const backend = memoryBackend();
+    const pregnancyId = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    backend.legacy.set("ROLLOUT567", {
+      pregnancyId, role: "partner", expiresAt: new Date(NOW + 86_400_000), acceptedAt: null, acceptedByUserId: null, revokedAt: null,
+    });
+    await revokeInviteCode(backend, pregnancyId, "rollout567");
+    expect(await acceptInvite(backend, "ROLLOUT567", PARTNER, NOW)).toEqual({ ok: false, reason: "revoked" });
   });
 
   it("the owner's revoke by id is scoped to her pregnancy", async () => {

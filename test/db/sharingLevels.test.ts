@@ -174,6 +174,36 @@ describe("0.7 — a sharing switch-off never waits for the network", () => {
     expect(server.levels.peso).toBe(false);
   });
 
+  it("review finding: with no stored state, a switch-off never sends the synced copy's other levels", async () => {
+    localStorage.removeItem(SHARING_PENDING_KEY);
+    server.levels = { peso: true, pataditas: false, fotos: false };
+    server.revision = 0;
+    // Another phone's synced copy says pataditas is on.
+    await db().profile.toCollection().modify({ sharing: { peso: true, pataditas: true, fotos: false } });
+    expect(await switchSharingLevel("peso", false)).toBe("done");
+    expect(server.levels).toEqual({ peso: false, pataditas: false, fotos: false });
+  });
+
+  it("review finding: switching a level back on supersedes its pending switch-off", async () => {
+    server.mismatch = true;
+    await switchSharingLevel("peso", false); // pending: the server refused the account
+    server.mismatch = false;
+    server.levels = { peso: true, pataditas: true, fotos: false };
+    await fetchSharedViews();
+    expect(await switchSharingLevel("peso", true)).toBe("done");
+    expect((await readSharingView()).pendingOff).toEqual([]);
+    expect(await flushPendingSharing()).toBe(true);
+    expect(server.levels.peso).toBe(true);
+  });
+
+  it("review finding: with storage blocked, a switch-off reports failure instead of done", async () => {
+    Object.defineProperty(globalThis, "localStorage", {
+      value: { getItem: () => null, setItem: () => { throw new Error("blocked"); }, removeItem: () => undefined },
+      configurable: true,
+    });
+    expect(await switchSharingLevel("peso", false)).toBe("failed");
+  });
+
   it("a wipe clears the pending key, and a late answer does not recreate it", async () => {
     server.online = false;
     await switchSharingLevel("peso", false);

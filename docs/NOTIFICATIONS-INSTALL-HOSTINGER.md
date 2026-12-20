@@ -23,7 +23,13 @@ Create a private scheduled task that POSTs every5minutes to https://app.embarazo
 curl --fail --silent --show-error --max-time 45 --request POST --header 'Authorization: Bearer <PRIVATE_DISPATCH_SECRET>' https://app.embarazo.com.py/api/v1/push/dispatch
 ```
 
-Schedule: minute */5, every hour/day/month/weekday. Cron is required even when VAPID is configured; otherwise subscriptions can save but scheduled messages never send. Inspect private counts-only responses/failures; no device endpoints, headers or user content in operational reports. Dispatch also runs the existing housekeeping function, so use the intended production scheduler only, not an aggressive test loop. No Cloudflare DNS or Email Routing changes are required.
+Keep dispatch every five minutes. Add this second private cron entry at minutes 2, 17, 32 and 47 of each hour. Supply the same secret through the protected scheduler configuration.
+
+```sh
+2,17,32,47 * * * * curl --fail --silent --show-error --max-time 45 --request POST --header 'Authorization: Bearer <PRIVATE_DISPATCH_SECRET>' 'https://app.embarazo.com.py/api/v1/push/dispatch?mode=maintenance'
+```
+
+Maintenance runs without VAPID and sends no reminders. Dispatch also runs maintenance until the owner confirms the second job. Keep both entries during that transition. Check the private JSON response for each step’s `ok` flag. HTTP success can include a failed cleanup step. Record only counts and failed step names. No DNS or email routing changes are required.
 
 ## Acceptance
 

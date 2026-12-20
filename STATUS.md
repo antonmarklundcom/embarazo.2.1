@@ -1,6 +1,6 @@
 # STATUS: app.embarazo.com.py (Mi Bebé)
 
-Updated: 2026-12-18 (laptop session) by the manager session (Claude Fable 5.2; code by Astra 6.3, diff reviews by Opus 5.5, mapping by Sonnet 5.5)
+Updated: 2026-12-19 23:30 UTC (cloud session) by the manager session (Claude Fable 5.2; code by Opus 5.5 worker sessions on 19 December, by Astra 6.3 on 17 and 18 December)
 
 ## State
 waiting for Anton
@@ -18,61 +18,64 @@ All merged to `main` and deployed on 26 November 2026 unless a line says otherwi
 
 
 ## Running now
-Nothing. No server, worker or scheduled job is left running.
+Two cloud worker sessions (Opus 5.5): PR 217 (rest of plan item 1.9) and the onboarding draft PR 222 (plan item 2.1). The manager session checks on them every 45 minutes, at most 8 times, and stops when both are idle. No server or scheduled job runs.
 
 ## Build after the 17 December review
-Plan: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). Code by Astra 6.3, one diff review each by Opus 5.5, managed and checked by Claude Fable 5.2. Every brief got one read-only Astra critique before it was built. Final briefs: `prompts/wave0/`.
+Plan: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). 17 and 18 December: code by Astra 6.3 on the laptop, diff reviews by Opus 5.5. 19 December: code by Opus 5.5 in seven cloud worker sessions, managed and rechecked by Claude Fable 5.2 in a cloud session. Briefs: `prompts/wave0/`.
 
-Open check on everything below: nothing is tested with Paraguayan mothers or signed by a clinical reviewer.
+Open checks on everything below: nothing is tested on a real phone, on the live site, with Paraguayan mothers, or signed by a clinical reviewer. The Astra review the plan asks for has not run on the 19 December work (no Codex in the cloud container). GitHub Actions are disabled; every merge of 19 December was preceded by `npm run verify` in the manager's container, from PR 220 on with the whole Playwright suite.
 
-- **Merged to `main`:** PRs 180 to 183 (17 December) and **PR 185, session check and AI pause fail closed** (18 December, merge `5a65559`, on Anton's yes). Whether the merges are live was not checked; nobody looked at the live site.
-- **Wave 0, 14 pieces: 5 merged (0.1, 0.3, 0.5, 0.12, 0.14), 5 built and waiting for Anton (0.2, 0.4, 0.8, 0.10, 0.11), 1 built but blocked (0.13 pause), 3 not built (0.6, 0.7, 0.9).** Waves 1 to 4 not started.
+**26 of 50 plan pieces are merged (52%); 9 more are built and waiting.**
 
-### Waiting for Anton's yes (checked locally; GitHub Actions are disabled)
-| PR | Piece | Head | Local result | Before a yes |
-|---|---|---|---|---|
-| 187 | Test-only: photo-backup and revoked-companion specs | `2cb8dc7` | Playwright 11/11 on those two specs against a build of `main` | none; merge it first |
-| 190 | 0.11 MySQL gate in verify, four more pages offline | `5332435` | verify passed (vitest 2280, test:db 130, build), MySQL NOT RUN, Playwright 21 passed, 2 skipped | it documents a defect it does not fix (below) |
-| 189 | 0.2 Emergency page after sign-out | `4992caf` | verify green (vitest 2293, test:db 134), Playwright 49/49 | read six new Spanish strings; one real-phone check |
-| 188 | 0.10 Reminders and audit | `d83c0a5` | verify green (vitest 2328, test:db 130), Playwright 8/8 | **HOLD for production** until `test:mysql` has run on a throwaway database; deploy stop-then-start; rollback needs one SQL statement (in the PR) |
-| 191 | 0.8 Account deletion completes | `7a44bbd` | verify green (vitest 2352, test:db 141), Playwright 33/33 | stacked on 188 (merge 188 first), same HOLD; read six new Spanish strings |
-| 184 | 0.4 Journal recovery | `3a9f1e1` | verify green (vitest 2301, test:db 136); Playwright 68 of 69 as it stands (one test times out at 30 s), 69/69 with PR 187's test limit | **two-phone test first**; after PR 187 |
+| Wave | Merged | Built, waiting | Not built |
+|---|---|---|---|
+| 0 (14) | 0.1, 0.3, 0.5, 0.8, 0.10, 0.11, 0.12, 0.14 | 0.2 (PR 189), 0.4 (PR 184), 0.9 (PR 194), 0.6 (PR 198), 0.7 (PR 200), 0.13 (PR 210) | none |
+| 1 (10) | 1.1, 1.2, 1.3, 1.4, 1.5, 1.10 | 1.6 (PR 195), 1.7 (inside PR 194) | 1.8 (needs decision 2), 1.9 (PR 217 open, no gain yet) |
+| 2 (12) | 2.3, 2.5, 2.6, 2.7, 2.8, 2.11 | 2.1 (draft PR 222) | 2.2, 2.4, 2.9, 2.12 (build on PR 200), 2.10 (builds on PR 189) |
+| 3 (7) | 3.5 (ticks only; skip and remind-later need new stored fields) | none | 3.1 three sample weeks are draft PR 216; 3.2 to 3.7 need the reviewer |
+| 4 (7) | 4.1, 4.2, 4.3, 4.4, 4.7 | none | 4.5 (needs decision 6), 4.6 (only when files are next touched) |
 
-### Not ready
-- **PR 186, pause (0.13), stays a draft.** Astra's review: fix first, 7 blockers. One cause: the pause lives on the phone and the server only infers it, so a second phone still gets notices and an offline pause can leave the family seeing her week. Recommendation: rebuild it on top of 0.7 (server-side authority), keeping its screens and copy. The review is a comment on the PR.
-- **0.6 photos and 0.7 sharing and invitations:** briefs written and critiqued (`prompts/wave0/`), **not built**: each needs a migration, and nobody runs a migration without Anton's yes. 0.7 after 0.6 (same migration files).
-- **0.9 sync leaves nothing behind:** brief draft only, not critiqued. Waits for PR 184 to merge (same file).
+Merged on 19 December: PRs 187, 190, 192, 188, 191, 193, 196, 197, 199, 201 to 209, 211, 212, 213, 215, 218 to 221, 223.
 
-### Found on the way
-- **Offline, tapping a tab in the bottom bar does not navigate** (opening the page directly works). Reproduced by the two new offline journeys in PR 190, which are marked `fixme` at that step. Cause only partly established; needs a browser trace. Next small piece.
-- `e2e/revoked-companion.spec.ts:122` takes about 20 s alone and timed out at 30 s in two full runs with two workers. PR 187 gives it 90 s.
-- `e2e/sync.spec.ts:345` failed once ("execution context destroyed") in a run of PR 191's branch and passed on the rerun with no change to the code it exercises. Not explained.
-- Account deletion by support is the one admin action that still commits its change and its audit row separately (PR 188 explains why).
+### Waiting for Anton
+| PR | Piece | Manager's check | Before a yes |
+|---|---|---|---|
+| 198, 200, 210 | 0.6 photos, 0.7 sharing, 0.13 pause (stacked, in that order) | `6227ab8` merged with `main` `343c423`: verify with a throwaway MySQL 8.4, test:mysql 71/71 with 0018, 0019, 0020 applied there, Playwright 393/393, backfill rehearsal for 0019 passed | Migrations 0018, 0019, 0020 on production, one per PR, each before its code. Not checked on MariaDB or real data. Rollback notes in each PR. |
+| 184 | 0.4 journal recovery | 18 December results; contained in the 195 rerun of 19 December (verify green, Playwright 12/12) | Two-phone test |
+| 194, 195 | 0.9 sync, 1.6 sync limits (stacked on 184) | Rerun on `bed0657`; heads later moved to `6c49067` and `4b9a00d` for the removed reload, not rerun by the manager | Merge after 184; manager reruns first |
+| 189 | 0.2 emergency page after sign-out | 18 December results | Six strings, one real-phone check |
+| 222 (draft) | 2.1 onboarding in three screens | 388 of 392 on `main` `f25be21`: Hoy height budget with the new card, two calculator tests | Worker is fixing; Anton looks at the screens |
+| 216 (draft) | 3.1 sample weeks 8, 20, 34, hidden | Not rerun | Three claims without a confirmed source; clinical reviewer |
 
-### Design task
-- Six current screens, Astra's six mock-ups and its notes: `docs/research/design-2026-12-18/`. Comparison page (private artifact): https://claude.ai/artifact/RuD6UCtJNJPySqbEiVB55m
-- Manager's picks: Hoy: the "Anotar control" row on today's hero. Week page: keep today's, take the three section rows. Herramientas: the mock-up. Contraction timer: the mock-up. Familia: no pick (the capture is the no-account state). Onboarding: the mock-up's order with two changes.
-- Three claims in Astra's notes were struck. Claims were checked against the captures and the app's source, not a running app. Nothing is built.
+### Found on the way, 19 December
+- PR 206 (1.3) broke the no-account preview: a tool tile sent a fresh visitor back to Hoy. The manager had not run those two specs. Fixed in PR 220; production builds refuse that preview mode.
+- Serwist reloaded the page on every `online` event; it cancelled offline tab taps and could drop typing. Off since PR 193.
+- `scripts/perf.mjs` measures a redirect to `/cuenta`, so its scores are not usable. A first claim of a large gain in PR 217 was withdrawn by its worker. Fix is part of PR 217.
+- One unit test failed once for two workers and did not recur; not explained. `e2e/new-tools.spec.ts:26` raced a write; fixed in PR 223.
+- First-load script for `/` is about 291,000 bytes gzipped against a budget of 300,000 (`build-budgets` gate in `npm run verify`).
 
-### How the laptop session ran
-- The heavy-job queue blocked work several times (a design round blocking all builds, a memory hold with no way to wait, the wrapper dying on a warning line, and once a job that never ran while an old log was read as new). A prompt to fix the queue was given to Anton on 18 December.
-- Worktrees: `C:\dev\embarazo.2.1-wt\a` (0.10), `b` (0.11), `c` (PR 187), `d` (0.2), `e` (0.8), `f` (this file), `read-main` (reviews). The main checkout is on `fix/wave0-journal-recovery`. Their `node_modules` are junctions to the main checkout's. Briefs, review outputs and check logs: `C:\dev\.cache\embarazo.2.1\`.
-- Astra sessions to resume for fixes: 0.4 `01a286d4-1d0b-78f1-a54b-2d4f1c1d7ea4`, 0.10 `01a2875e-a223-72b3-b725-3cdbe4505cc9`, 0.11 `01a2875e-f2a5-7ac0-8518-1572f7b876f7`, 0.2 `01a28761-7d12-7043-b412-2ef7b830adc5`, 0.8 `01a28782-5a7d-7640-b1ea-f43b6a690092`.
+### Design
+- Status page with screenshots of the built screens, the onboarding draft and Astra's six mock-ups (private artifact): https://claude.ai/artifact/Fi2CbWxkf4gs5akJyEzdMG
+- Mock-ups and notes: `docs/research/design-2026-12-18/`. Built from them so far: Ajustes groups, the contraction timer's accessible name, and the onboarding order (draft).
+
+### How the cloud session ran
+- Workers are separate cloud sessions that open PRs and never merge. The manager trial-merges each with `main`, runs `npm run verify`, reads the risky diffs and merges.
+- A throwaway MySQL 8.4 in Docker inside the manager's container runs `test:mysql`; it is gone when the container is.
+- Two stacks went stale when `main` moved (198/200/210 and 206); both were brought up to date with merge commits.
 
 ## Needs Anton
-From the 18 December laptop session:
-1. Yes or no per PR in the table above. Suggested order: 187, 190, 189, then 188 and 191 after `test:mysql` has run once, then 184 after the two-phone test.
-2. A throwaway local MySQL database whose name ends in `_test`, so `npm run test:mysql` can run for PRs 188 and 191 (setup is in the README after PR 190).
-3. PR 188: may the audit record for a deletion by support be written in two steps (accepted, then finished with counts)? Recommended: yes.
-4. PR 191: do you want a migration so a deleted account's phone can never subscribe again, even by an explicit opt-in on that phone? Recommended: no.
-5. PR 191: add the second cron line on Hostinger (text in `docs/NOTIFICATIONS-INSTALL-HOSTINGER.md` after the merge).
-6. Pause (PR 186): rebuild on top of 0.7 instead of patching? Recommended: yes.
-7. 0.6 and 0.7 each need one additive migration. May they be built now (the migration is written and reviewed, and run only on your later yes)? Recommended: yes.
-8. Read the 12 new Spanish strings (PRs 189 and 191).
-9. Two-phone test for PR 184: edit and delete the same note on two phones, PIN on and off.
-10. One real-phone check for PR 189: sign out with the switch on, airplane mode, open the emergency page.
+From the 19 December cloud session:
+1. Migrations 0018, 0019, 0020 on production, one at a time, each before its PR (198, 200, 210) is merged. A prompt for a local session that runs 0018 was given on 19 December. Hostinger deploys from `main`, so each merge is the deploy.
+2. Two-phone test for PR 184: edit and delete the same note on two phones, PIN on and off. It also unblocks PRs 194 and 195.
+3. One real-phone check for PR 189: sign out with the switch on, airplane mode, open the emergency page. Read its six strings.
+4. On Hostinger: deploy as stop-then-start (PR 188), add the second cron line (text in `docs/NOTIFICATIONS-INSTALL-HOSTINGER.md`), and confirm the panel runs `npm run build`, not `next build` (PR 211 adds a `postbuild` step).
+5. Look at the live app and at one real phone: nobody has since 17 December. Install size, offline, the update notice and the account recheck all changed.
+6. Decisions: the error counter (plan decision 2, for 1.8); retention period for inactive accounts (decision 6, for 4.5); skip and "remind me later" on the checklist need two new stored fields (PR 213); should the account block lead Ajustes again (PR 209).
+7. Read the new Spanish strings, listed in each PR: 191, 194, 198, 200, 202, 205, 208, 209, 210, 212, 213, 215, 218, 219, 221, 222.
+8. The onboarding draft (PR 222) and the three sample weeks (PR 216): your look before either goes further.
+9. Astra review of the 19 December risky pieces, from the laptop: PR 206 (account gate, `77f5889`), and PRs 198, 200, 210 before they merge.
+10. Clinical reviewer (unchanged): unlocks all of wave 3 and the pause's support line.
 11. Design: your pick per screen on the comparison page.
-12. Look at the live app after the merges of 17 and 18 December (nobody has).
 For a soft launch on the web:
 1. One real-phone test: sign in on a cheap Android, open Hoy, a week and pataditas, switch to airplane mode, open them again. Also: Ajustes → Avisos → test notification with the app closed. The Play short description says "Funciona sin internet"; it must be true before the listing is pasted.
 2. A monitored e-mail for support and deletion requests (`NEXT_PUBLIC_SUPPORT_EMAIL` on Hostinger); check sign-up and reset mail lands in the inbox.
@@ -98,24 +101,23 @@ Smaller:
 16. In the hero, a "Detalles de la semana" button shows where the per-person card was. Say if you want it gone.
 
 ## Still red
-- Nothing in the merged work.
-- Offline tab navigation (see "Found on the way"). PR 186 (pause) has open blockers and is a draft.
-- `npm run test:mysql` has never run on this laptop: there is no local test database.
-- On this laptop: port 3000 is used by another app, so `npm run verify -- --e2e` tests the wrong server. e2e runs with the config copies in `C:/dev/.cache/embarazo.2.1/e2e/` (port 3210 for the main checkout, 3211 for worktrees). `lib/server/passwordReset.test.ts` can time out at 5 s when the laptop is busy and passes with a 30 s limit.
-- The daily question's count is sent once; an answer given offline is kept on the phone but not counted (the existing view counter behaves the same).
-- The repo has no `npm run done`, `ready` or `secrets:check` yet (apps-lane gap list); `npm run verify` exists.
+- Nothing on `main`: `npm run verify -- --e2e all` passed on the content of `f25be21` (`343c423` plus PRs 221 and 223), Playwright 387/387.
+- PR 222 (onboarding draft): 4 of 392 browser tests fail on today's `main`. PR 186 (old pause) is replaced by PR 210 and can be closed.
+- `npm run test:mysql` has run only in the manager's cloud container (MySQL 8.4), never against MariaDB.
+- On the laptop: port 3000 is used by another app, so `npm run verify -- --e2e` tests the wrong server there; e2e runs with the config copies in `C:/dev/.cache/embarazo.2.1/e2e/`.
+- The daily question's count is sent once; an answer given offline is kept on the phone but not counted.
 
 ## Numbers
-- Typed prompts: 14
+- Typed prompts: 14 to 18 December; 6 on 19 December
 - Anton minutes:
 - Tokens (Claude output / Codex total): not measured
-- Fix rounds: PR 167: 1. 18 December: 0.10: 1, 0.11: 2, 0.2: 2, 0.8: 2, 0.4: 2 (limit 3)
+- Fix rounds: PR 167: 1. 18 December: 0.10: 1, 0.11: 2, 0.2: 2, 0.8: 2, 0.4: 2 (limit 3). 19 December: stacks brought up to date 198/200/210: 1, 206: 1, 194/195: 1; PR 217: 1 open; PR 222: 1 open
 - Day 30: impressions / leads
 
 ## Next step
 Ideas, decisions and the full backlog from the 26 November session: [docs/PRODUCT-BACKLOG-2026-11-26.md](docs/PRODUCT-BACKLOG-2026-11-26.md).
 
 1. Anton's answers above.
-2. Buildable without him: the offline tab navigation fix; a critique of the 0.9 brief; a `ready` command; baby-mode wording that still talks about the pregnancy ("Diario de tu panza").
-3. On his yes: 0.6, then 0.7, then the pause on top of 0.7; 0.9 after PR 184 merges.
+2. Buildable without him: the rest of 1.9 (PR 217) and the onboarding fixes (PR 222), both in progress.
+3. On his yes and each migration: PRs 198, 200, 210. Then 2.2, 2.4, 2.9 and 2.12, which build on PR 200, and 2.10 after PR 189.
 4. When the first approvals land in `lib/seed/approvals.json`, the food lookup and weekly notes switch on without new code.

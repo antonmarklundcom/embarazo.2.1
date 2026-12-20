@@ -66,7 +66,7 @@ export function PopularThisWeek() {
     <section aria-labelledby="lo-mas-leido" className="space-y-2.5 pt-1">
       <h2
         id="lo-mas-leido"
-        className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+        className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
       >
         Lo más leído esta semana
       </h2>

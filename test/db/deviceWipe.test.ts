@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { encryptNote, isPinSet, setPin } from "@/lib/crypto";
 import { resetSyncAvailability, syncNow } from "@/lib/sync/client";
 import { resumePhotoSyncAfterFailedWipe, syncPhotos } from "@/lib/photos/client";
-import { wipeSignedOutDevice } from "@/lib/sync/deviceWipe";
+import { wipeMismatchedDevice, wipeSignedOutDevice } from "@/lib/sync/deviceWipe";
 
 beforeEach(() => {
   resetSyncAvailability();
@@ -115,5 +115,38 @@ describe("phone-only deletion", () => {
     });
     await Promise.all(writers);
     expect(await db().profile.count()).toBe(0);
+  });
+});
+
+describe("confirmed mismatched phone reset", () => {
+  beforeEach(async () => {
+    await db().syncState.put({ key: "default", lastPulledAt: 0, accountId: "original" });
+    await db().profile.add({ city: "Original", createdAt: 1 });
+    localStorage.setItem("mibebe.push.categories", '["consejos"]');
+  });
+
+  it.each(["matches", "restored", "signed-out", "offline"])("refuses a stale reset when %s", async reason => {
+    const request = vi.fn(async () => {
+      if (reason === "restored") await db().syncState.update("default", { accountId: "replacement" });
+      if (reason === "offline") throw new TypeError("offline");
+      return Response.json({ signedIn: reason !== "signed-out", accountId: reason === "matches" ? "original" : "other" });
+    });
+    vi.stubGlobal("fetch", request);
+    await expect(wipeMismatchedDevice("original")).rejects.toThrow();
+    expect(await db().profile.count()).toBe(1);
+    expect(localStorage.getItem("mibebe.push.categories")).toBe('["consejos"]');
+    expect(request).toHaveBeenCalledExactlyOnceWith("/api/v1/auth-status", { cache: "no-store" });
+  });
+
+  it("clears local data and private access, with no account write", async () => {
+    localStorage.setItem("mibebe.auth.offline.v1", "fixture");
+    const request = vi.fn(async () => Response.json({ signedIn: true, accountId: "other" }));
+    vi.stubGlobal("fetch", request);
+    await wipeMismatchedDevice("original");
+    expect(await db().profile.count()).toBe(0);
+    expect(await db().syncState.count()).toBe(0);
+    expect(localStorage.getItem("mibebe.auth.offline.v1")).toBeNull();
+    expect(localStorage.getItem("mibebe.push.categories")).toBe("[]");
+    expect(request).toHaveBeenCalledExactlyOnceWith("/api/v1/auth-status", { cache: "no-store" });
   });
 });

@@ -51,7 +51,7 @@ export default function OfflinePage() {
             className="min-h-[44px] flex-1 rounded-tile border border-terracotta bg-white px-3 py-2 text-center text-terracotta transition active:scale-[0.98]"
           >
             <span className="block text-lg font-black">{n.number}</span>
-            <span className="block text-[11px] font-bold">{n.name}</span>
+            <span className="block text-xs font-bold">{n.name}</span>
           </a>
         ))}
       </div>

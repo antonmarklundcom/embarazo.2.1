@@ -134,7 +134,7 @@ export default function CercaTuyoPage() {
         href="/eventos"
         className="block rounded-card bg-pastel-lavanda p-4 transition active:scale-[0.99]"
       >
-        <span className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <span className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Eventos
         </span>
         <h2 className="mt-1 text-base font-extrabold text-ink">
@@ -251,7 +251,7 @@ export default function CercaTuyoPage() {
         <section aria-labelledby="mientras-tanto" className="space-y-2.5">
           <h2
             id="mientras-tanto"
-            className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol"
+            className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol"
           >
             Mientras tanto
           </h2>
@@ -322,7 +322,7 @@ export default function CercaTuyoPage() {
         ))}
       </div>
 
-      <p className="text-[11px] leading-relaxed text-muted">
+      <p className="text-xs leading-relaxed text-muted">
         Las listas pueden incluir lugares patrocinados, siempre señalados como
         “Patrocinado”. La información es referencial.
       </p>

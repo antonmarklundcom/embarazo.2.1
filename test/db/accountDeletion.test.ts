@@ -70,3 +70,67 @@ describe("account deletion completes before local cleanup",()=>{
     expect(await db().profile.count()).toBe(1);
   });
 });
+
+describe("push consent at the deletion acknowledgement", () => {
+  function phone(unsubscribe: () => Promise<boolean>) {
+    const subscription = { unsubscribe, endpoint: "https://fcm.googleapis.com/fixture" };
+    vi.stubGlobal("window", { PushManager: {}, Notification: {}, localStorage });
+    vi.stubGlobal("navigator", { serviceWorker: { ready: Promise.resolve({
+      pushManager: { getSubscription: async () => subscription },
+    }) } });
+    localStorage.setItem("mibebe.push.categories", '["consejos"]');
+    localStorage.setItem("mibebe.push.resync", "opt-in");
+  }
+
+  it.each([true, false])("ends push before the second session check, wipe=%s", async wipe => {
+    const events: string[] = [];
+    phone(async () => { events.push("unsubscribe"); return true; });
+    vi.stubGlobal("fetch", async (path: string) => {
+      if (path === "/api/v1/push") return Response.json({});
+      events.push("status");
+      return Response.json({ signedIn: events.length === 1, accountId: "owner" });
+    });
+    const result = await deleteSignedInAccount(async () => {
+      events.push("ack");
+      return { deleted: true };
+    }, wipe);
+    expect(events).toEqual(["status", "ack", "unsubscribe", "status"]);
+    expect(result).toEqual({ deviceWiped: wipe, cleanupFailed: false });
+    expect(localStorage.getItem("mibebe.push.categories")).toBe("[]");
+    expect(localStorage.getItem("mibebe.push.resync")).toBeNull();
+  });
+
+  it.each(["reject", "hang", "false"])("finishes and stays opted out on restart when unsubscribe returns %s", async failure => {
+    const unsubscribe = vi.fn(async () => {
+      if (failure === "reject") throw new Error("browser");
+      if (failure === "hang") return new Promise<boolean>(() => {});
+      return false;
+    });
+    phone(unsubscribe);
+    let signedIn = true;
+    const fetcher = vi.fn(async () => Response.json({ signedIn, accountId: "owner" }));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await deleteSignedInAccount(async () => {
+      signedIn = false;
+      return { deleted: true };
+    }, false)).toEqual({ deviceWiped: false, cleanupFailed: false });
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    fetcher.mockClear();
+    const { refreshWeeklyTips, refreshReminders } = await import("@/lib/push/client");
+    await refreshWeeklyTips();
+    await refreshReminders();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(localStorage.getItem("mibebe.push.categories")).toBe("[]");
+    expect(localStorage.getItem("mibebe.push.resync")).toBeNull();
+  }, 10_000);
+
+  it("leaves browser and stored consent alone when erasure is refused", async () => {
+    const unsubscribe = vi.fn(async () => true);
+    phone(unsubscribe);
+    session(() => ({ signedIn: true, accountId: "owner" }));
+    await expect(deleteSignedInAccount(async () => ({ deleted: false }), true)).rejects.toThrow();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(localStorage.getItem("mibebe.push.categories")).toBe('["consejos"]');
+    expect(localStorage.getItem("mibebe.push.resync")).toBe("opt-in");
+  });
+});

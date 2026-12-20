@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { mysqlEnabled, sql } from "./setup";
 import type { Database } from "@/lib/server/db";
-import { pushSubscriptions, schema } from "@/lib/server/schema";
+import { pushReminders, pushSubscriptions, schema } from "@/lib/server/schema";
 import { drizzle } from "drizzle-orm/mysql2";
 import type { Connection } from "mysql2/promise";
-import type { SQL } from "drizzle-orm";
+import { eq, type SQL } from "drizzle-orm";
 
 describe.skipIf(!mysqlEnabled)("push schedules on a disposable MySQL database", () => {
   let push: typeof import("@/lib/server/push");
@@ -17,6 +17,87 @@ describe.skipIf(!mysqlEnabled)("push schedules on a disposable MySQL database", 
   });
   const real = () => backend.drizzlePushBackend(db.db());
   const endpoint = "https://fcm.googleapis.com/disposable-test-push";
+
+  const now = 1_760_000_000_000;
+  const input = { endpoint, p256dh: "synthetic", auth: "synthetic", categories: ["consejos"], userId: null };
+
+  it("only refreshes existing endpoints and preserves linked owners", async () => {
+    const refresh = { ...input, refreshOnly: true, categories: ["mimos"] };
+    await expect(push.saveSubscription(real(), refresh)).rejects.toBeInstanceOf(backend.UnknownPushSubscription);
+    expect(await real().subscriptionOf(endpoint)).toBeNull();
+    await push.saveSubscription(real(), { ...input, refreshOnly: false });
+    await push.saveSubscription(real(), refresh);
+    expect(await real().subscriptionOf(endpoint)).toEqual({ userId: null, categories: ["mimos"] });
+    await push.saveSubscription(real(), { ...input, userId: "linked" });
+    await push.saveSubscription(real(), refresh);
+    expect(await real().subscriptionOf(endpoint)).toEqual({ userId: "linked", categories: ["mimos"] });
+    await expect(push.saveSubscription(real(), { ...refresh, userId: "other" })).rejects.toThrow();
+    await push.deleteSubscription(real(), endpoint);
+    await expect(push.saveSubscription(real(), refresh)).rejects.toBeInstanceOf(backend.UnknownPushSubscription);
+    expect(await real().subscriptionOf(endpoint)).toBeNull();
+  });
+
+  it("serializes claims and recovers a killed run without letting stale results overwrite the retry", async () => {
+    const store = real();
+    await push.saveSubscription(store, input);
+    await push.scheduleReminders(store, endpoint, "consejos", [now - 1, now]);
+    const [row] = await store.dueReminders(now, 1);
+    expect(row!.totalDue).toBe(2);
+    const claims = await Promise.all([store.claim(row!, now), real().claim(row!, now)]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const lease = claims.find(Boolean)!.lease;
+    await store.pruneSentBefore(now);
+    const expiry = now + backend.LEASE_MS;
+    expect((await store.dueReminders(expiry - 1, 10)).map((r) => r.fireAt)).toEqual([now]);
+    const retry = (await store.dueReminders(expiry, 10)).find((r) => r.id === row!.id)!;
+    const next = await store.claim(retry, expiry);
+    expect(next).not.toBeNull();
+    await store.release(row!.id, lease);
+    await store.markSent(row!.id, lease, now);
+    await store.expireSubscription(row!, lease);
+    const [held] = await db.db().select().from(pushReminders).where(eq(pushReminders.id, row!.id));
+    expect(held!.sentAt).toBe(next!.lease);
+    await store.markSent(row!.id, next!.lease, expiry);
+    expect((await store.dueReminders(expiry + backend.LEASE_MS, 10)).map((r) => r.fireAt)).toEqual([now]);
+  });
+
+  it("rechecks opt-ins and endpoint under lock, cancels omitted leases, and prioritizes unattempted rows", async () => {
+    const store = real();
+    await push.saveSubscription(store, input);
+    await push.scheduleReminders(store, endpoint, "consejos", [now - 1, now]);
+    const [row, other] = await store.dueReminders(now, 2);
+    await push.saveSubscription(store, { ...input, categories: [] });
+    const claim = await store.claim(row!, now);
+    expect(claim!.categories).toEqual([]);
+    await store.release(row!.id, claim!.lease);
+    expect((await store.dueReminders(now + 1, 1))[0]!.id).toBe(other!.id);
+    const target = endpoint + "-new";
+    await push.rotateSubscription(store, endpoint, { ...input, endpoint: target }, now);
+    expect(await store.claim(other!, now + 1)).toBeNull();
+    const [moved] = await store.dueReminders(now + 1, 1);
+    expect(await store.claim(moved!, now + 1)).not.toBeNull();
+    await push.scheduleReminders(store, target, "consejos", []);
+    expect(await store.dueReminders(now + backend.LEASE_MS + 2, 10)).toEqual([]);
+  });
+
+  it("health counts in-flight and expired leases as unsent, and pruning preserves both", async () => {
+    const { drizzlePushHealthStore } = await import("@/lib/server/pushHealth");
+    const store = real();
+    await push.saveSubscription(store, input);
+    await push.scheduleReminders(store, endpoint, "consejos", [now - 4_000_000, now - 1, now]);
+    const [old, live, legacy] = await store.dueReminders(now, 3);
+    await store.claim(old!, now - backend.LEASE_MS);
+    await store.claim(live!, now);
+    await db.db().update(pushReminders).set({ sentAt: now }).where(eq(pushReminders.id, legacy!.id));
+    const health = drizzlePushHealthStore(db.db());
+    expect(await health.reminderCounts(now)).toMatchObject([{
+      dueUnsent: 2, dueUnsentOverHour: 1, sentLast24h: 1, sentLast7d: 1, lastSentAt: now,
+    }]);
+    await store.pruneSentBefore(now + 1);
+    expect(await health.reminderCounts(now)).toMatchObject([{
+      dueUnsent: 2, sentLast24h: 0, sentLast7d: 0, lastSentAt: null,
+    }]);
+  });
 
   it("concurrent equal schedules commit only one event per category/time", async () => {
     await push.saveSubscription(real(), { endpoint, p256dh: "synthetic", auth: "synthetic", categories: ["consejos"], userId: null });

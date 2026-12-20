@@ -76,8 +76,23 @@ describe("verify MySQL gate", () => {
     expect(code).toBe(0);
     expect(fake.commands).not.toContain(mysql);
     expect(output.match(/^MySQL tests .*$/gm)).toEqual(["MySQL tests NOT RUN (no TEST_DATABASE_URL)"]);
-    expect(summary).toContain("test-db, validate-content, build");
+    expect(summary).toContain("test-db, validate-content, build, build-budgets");
     expect(summary).not.toContain("test-mysql");
+  });
+
+  // Plan item 1.10: the build-output budgets run right after the build, with
+  // the flag that turns their skip into a requirement, and only with a build.
+  it("runs the build budgets right after the build, and skips them with it", async () => {
+    await run(undefined);
+    const build = fake.commands.indexOf("npm run build");
+    expect(build).toBeGreaterThan(-1);
+    expect(fake.commands[build + 1]).toBe(
+      "npx vitest run lib/sw/precacheBudget.test.ts lib/invariants/firstLoadBudget.test.ts",
+    );
+    fake.commands.length = 0;
+    const { summary } = await run(undefined, ["--skip-build"]);
+    expect(fake.commands.some((command) => command.includes("precacheBudget"))).toBe(false);
+    expect(summary).toContain("build NOT RUN (--skip-build)");
   });
 
   it.each(["localhost", "127.0.0.1"])("runs after test-db on %s", async host => {
@@ -101,7 +116,7 @@ describe("verify MySQL gate", () => {
     expect(fake.commands).toEqual([]);
     expect(output.match(/^MySQL tests REFUSED .*$/gm)).toHaveLength(1);
     expect(output).toContain(reason);
-    expect(summary).toBe("verify: passed: none\nNOT RUN: typescript, lint, vitest, test-db, test-mysql, validate-content, build");
+    expect(summary).toBe("verify: passed: none\nNOT RUN: typescript, lint, vitest, test-db, test-mysql, validate-content, build, build-budgets");
   });
 
   it("separates a skipped build from gates blocked by refusal", async () => {

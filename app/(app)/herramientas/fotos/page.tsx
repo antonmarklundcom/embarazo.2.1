@@ -8,10 +8,13 @@ import { useProfile } from "@/lib/useProfile";
 import { downscaleImage } from "@/lib/images";
 import { PrivacyLine } from "@/components/PrivacyLine";
 import { ShareCard } from "@/components/ShareCard";
+import { PhotoViewer as SharedPhotoViewer } from "@/components/PhotoViewer";
 
 export default function FotosPage() {
   const profile = useProfile();
   const week = profile.week ?? 1;
+  // Plan 2.7: once the birth is recorded, the screen stops talking about the bump.
+  const born = !profile.loading && profile.birthDate !== undefined;
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState<PhotoEntry | null>(null);
@@ -70,10 +73,12 @@ export default function FotosPage() {
     <div className="space-y-5">
       <header>
         <h1 className="text-2xl font-black tracking-tight text-ink">
-          Diario de fotos
+          Fotos
         </h1>
         <p className="text-sm text-muted">
-          Seguí el crecimiento de tu panza semana a semana.
+          {born
+            ? "Guardá los recuerdos de tu bebé."
+            : "Seguí el crecimiento de tu panza semana a semana."}
         </p>
       </header>
 
@@ -124,7 +129,7 @@ export default function FotosPage() {
       ))}
 
       {viewing && (
-        <PhotoViewer photo={viewing} onClose={() => setViewing(null)} onRemove={remove} />
+        <PhotoViewer photo={viewing} born={born} onClose={() => setViewing(null)} onRemove={remove} />
       )}
     </div>
   );
@@ -163,66 +168,42 @@ function PhotoThumb({
 
 function PhotoViewer({
   photo,
+  born,
   onClose,
   onRemove,
 }: {
   photo: PhotoEntry;
+  born: boolean;
   onClose: () => void;
   onRemove: (id?: number) => void;
 }) {
-  const url = usePhotoUrl(photo.blob);
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-black/80 p-4"
-      role="dialog"
-      aria-modal="true"
-      onClick={onClose}
+    <SharedPhotoViewer
+      blob={photo.blob}
+      alt={`${born ? "Foto" : "Foto de tu panza"}, semana ${photo.week}, ${new Date(
+        photo.createdAt,
+      ).toLocaleDateString("es-PY", { day: "numeric", month: "long" })}`}
+      label={`Foto de la semana ${photo.week}`}
+      title={`Semana ${photo.week}`}
+      onClose={onClose}
     >
-      <div className="flex items-center justify-between text-white">
-        <span className="text-sm">Semana {photo.week}</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="min-h-[44px] px-3 text-sm"
-          aria-label="Cerrar"
-        >
-          Cerrar
-        </button>
-      </div>
-      <div className="flex flex-1 items-center justify-center">
-        {url && (
-          // eslint-disable-next-line @next/next/no-img-element -- blob: URL from IndexedDB, next/image can't optimize it.
-          <img
-            src={url}
-            alt={`Foto de tu panza, semana ${photo.week}, ${new Date(
-              photo.createdAt,
-            ).toLocaleDateString("es-PY", { day: "numeric", month: "long" })}`}
-            className="max-h-full max-w-full rounded-card object-contain"
-          />
-        )}
-      </div>
       {/* E2: the bump frame. Composited on this device, from this blob — the
           sharing path never uploads anything.
           K4 note: the photo itself now has ONE path off the device, and only
           one — "Copia de tus fotos" in Ajustes, off unless she turned it on
           (ARCHITECTURE.md §4.4 as amended). This card is still not it. */}
-      <div className="mt-3" onClick={(e) => e.stopPropagation()}>
-        <ShareCard
-          week={photo.week}
-          photo={photo.blob}
-          label="Compartir con marco"
-        />
-      </div>
+      <ShareCard
+        week={photo.week}
+        photo={photo.blob}
+        label="Compartir con marco"
+      />
       <button
         type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onRemove(photo.id);
-        }}
-        className="mx-auto mt-2 min-h-[44px] rounded-tile bg-white px-4 py-2.5 text-sm font-medium text-terracotta"
+        onClick={() => onRemove(photo.id)}
+        className="mx-auto min-h-[44px] rounded-tile bg-white px-4 py-2.5 text-sm font-medium text-terracotta"
       >
         Borrar esta foto
       </button>
-    </div>
+    </SharedPhotoViewer>
   );
 }

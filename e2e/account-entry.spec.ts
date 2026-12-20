@@ -100,10 +100,38 @@ test("a different account cannot open the device's existing pregnancy", async ({
   await serveAccount(context, account);
   await page.goto("/");
   await expect(page.getByText("Tip de hoy")).toBeVisible();
+  const reset = page.getByRole("button", { name: "Borrar los datos de este teléfono" });
+  await expect(reset).toHaveCount(0);
   account.current = "other";
   await page.goto("/herramientas/resumen");
   await expect(page.getByRole("heading", { name: "Este teléfono tiene datos de otra cuenta" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Descargar/ })).toHaveCount(0);
+  const counts = () => page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("mibebe");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const results = await Promise.all(["profile", "pregnancy", "syncState"].map(store => new Promise<number>((resolve, reject) => {
+      const request = database.transaction(store).objectStore(store).count();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    })));
+    database.close();
+    return results;
+  });
+  const before = await counts();
+  expect(before.every(count => count > 0)).toBe(true);
+  await reset.click();
+  const warning = page.getByText("no llegó a guardarse en la otra cuenta");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("ninguna cuenta en el servidor");
+  await page.getByRole("button", { name: "Cancelar" }).click();
+  expect(await counts()).toEqual(before);
+  await reset.click();
+  await page.getByRole("button", { name: "Sí, borrar los datos del teléfono" }).click();
+  await expect(page).toHaveURL(/\/cuenta$/);
+  expect(await counts()).toEqual([0, 0, 0]);
 });
 
 test("local-owner changes in another tab revoke an already-open private screen", async ({ page, context }) => {
@@ -126,6 +154,8 @@ test("local-owner changes in another tab revoke an already-open private screen",
 });
 
 test("overlapping rechecks cannot let a stale signed-in answer reopen signed-out records", async ({ page, context }) => {
+  // Plan 1.3: focus rechecks at most every 5 minutes; the clock makes them due.
+  await page.clock.install();
   await completeOnboarding(page);
   await serveAccount(context, { current: "owner" });
   // A signed-in sync, so the sync engine confirms the session and stops asking
@@ -159,6 +189,7 @@ test("overlapping rechecks cannot let a stale signed-in answer reopen signed-out
   });
   await page.waitForTimeout(1000);
   counting = true;
+  await page.clock.fastForward("05:01");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(() => requestNumber).toBe(1);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -168,12 +199,14 @@ test("overlapping rechecks cannot let a stale signed-in answer reopen signed-out
 });
 
 test("offline continuation belongs to the verified owner and ends immediately on sign-out", async ({ page, context }) => {
+  await page.clock.install();
   await completeOnboarding(page);
   await serveAccount(context, { current: "owner" });
   await page.goto("/");
   await expect(page.getByText("Tip de hoy")).toBeVisible();
   await context.route("**/api/v1/auth-status", (route) => route.abort());
   await context.setOffline(true);
+  await page.clock.fastForward("05:01");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByText("Sin internet: estás viendo los registros guardados de tu cuenta.")).toBeVisible();
   await expect(page.getByText("Tip de hoy")).toBeVisible();

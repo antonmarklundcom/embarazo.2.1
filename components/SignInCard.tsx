@@ -180,7 +180,7 @@ export function SignInCard({
   return (
     <div className="space-y-4">
       <header className="px-1">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Tu cuenta
         </p>
         <h1 className="mt-1 text-2xl font-black tracking-tight text-ink">
@@ -230,7 +230,7 @@ export function SignInCard({
         <div className="space-y-3">
           {/* The consent step. A control the user acts on, above every form. */}
           <section className="rounded-card border border-line bg-pastel-celeste p-4">
-            <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+            <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
               Paso 1 · Tu permiso
             </p>
             <label
@@ -282,7 +282,7 @@ export function SignInCard({
           </section>
 
           <section className="space-y-2">
-            <p className="px-1 text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+            <p className="px-1 text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
               Paso 2 · Entrá
             </p>
 

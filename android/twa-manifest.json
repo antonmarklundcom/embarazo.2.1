@@ -4,7 +4,7 @@
   "name": "Mi Bebé · Embarazo Paraguay",
   "launcherName": "Mi Bebé",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "themeColor": "#2F5D50",
   "navigationColor": "#2F5D50",
   "navigationColorDark": "#2F5D50",

@@ -21,6 +21,11 @@ const withSerwist = withSerwistInit({
   // she was typing. Sync, photos and the account gate already listen for
   // `online` themselves; nothing needs a whole-page reload.
   reloadOnOnline: false,
+  // Plan item 1.2 — Serwist's injected client script otherwise registers
+  // /sw.js as soon as the main bundle runs, ahead of the first screen, and
+  // ServiceWorkerRegistration registered it a second time. The component now
+  // registers it once, after `load` and idle time.
+  register: false,
   // Plan item 1.1 — install the shell, fonts and icons; pictures are cached
   // when first seen (runtime rules in app/sw.ts). The default ("**/*") put
   // every file in public/ in the precache: 536 editorial renders, their

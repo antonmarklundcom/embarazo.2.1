@@ -50,7 +50,7 @@ export async function AccountSection() {
   if (!isAuthAvailable()) {
     return (
       <section className="rounded-card border border-line bg-white p-4 shadow-soft">
-        <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Tu cuenta
         </p>
         <h2 className="mt-1 text-[15px] font-extrabold text-ink">
@@ -66,7 +66,7 @@ export async function AccountSection() {
 
   return (
     <section className="rounded-card border border-line bg-pastel-celeste p-4">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Tu cuenta
       </p>
       <h2 className="mt-1 text-[15px] font-extrabold text-ink">

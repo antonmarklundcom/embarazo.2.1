@@ -96,7 +96,34 @@ export async function waitForPrecache(
   // resolved in 40 ms). It looked fine while every picture was in the
   // install precache; once pictures moved to the runtime cache the race
   // showed.
-  await expect.poll(() => page.evaluate(
+  //
+  // Once the wait was real, a rare state showed (about 1 run in 30): the
+  // worker active, the page never controlled. `clientsClaim` raced the
+  // page's own navigation. A person reopening the app gets a controlled page,
+  // so after 5 s in that state the helper reloads once, the same way.
+  let uncontrolledSince = 0;
+  let reloaded = false;
+  await expect.poll(async () => {
+    const state = await pollState();
+    if (state === "no controller" && !reloaded) {
+      uncontrolledSince ||= Date.now();
+      if (Date.now() - uncontrolledSince > 5_000) {
+        reloaded = true;
+        await page.reload();
+      }
+    }
+    return state;
+  }, {
+    message: `service worker installed, controlling, and holding ${urls.join(", ")}`,
+    // Generous on purpose. This is the one wait in the suite that is allowed to
+    // be slow: precaching ~55 routes on a shared CI runner with two workers
+    // competing for it is genuinely not fast, and a ceiling that trips under
+    // load is indistinguishable from the bug it is here to prevent.
+    timeout: 60_000,
+  }).toBe("ready");
+
+  function pollState(): Promise<string> {
+    return page.evaluate(
     async (wanted: string[]) => {
       // The worker has to be the one answering this page's fetches. Without a
       // controller the offline navigation never reaches the cache.
@@ -119,14 +146,8 @@ export async function waitForPrecache(
       return "ready";
     },
     urls,
-  ), {
-    message: `service worker installed, controlling, and holding ${urls.join(", ")}`,
-    // Generous on purpose. This is the one wait in the suite that is allowed to
-    // be slow: precaching ~55 routes on a shared CI runner with two workers
-    // competing for it is genuinely not fast, and a ceiling that trips under
-    // load is indistinguishable from the bug it is here to prevent.
-    timeout: 60_000,
-  }).toBe("ready");
+    );
+  }
 }
 
 // Opt in only from fresh contexts. A runtime HTML or RSC prefetch can satisfy

@@ -11,6 +11,7 @@ import { useProfile } from "@/lib/useProfile";
 import {
   CompanionHome,
   DailyQuestionCard,
+  TrimesterToDoCard,
   InstallCard,
   InviteFriend,
   MoodCheckIn,
@@ -66,6 +67,8 @@ import { WeekContentRail } from "@/components/home/WeekContentRail";
 import { WeekHero } from "@/components/home/WeekHero";
 import { StoryRail } from "@/components/home/StoryRail";
 import { NewWeekCard } from "@/components/home/NewWeekCard";
+import { TodayAction } from "@/components/home/TodayAction";
+import { controlLeads } from "@/lib/home/todayAction";
 import { BirthCard } from "@/components/baby/BirthCard";
 import { clearHandoff, completeHandoff, readHandoff, rememberHandoff } from "@/lib/auth/access.client";
 import { BabyHome } from "@/components/baby/BabyHome";
@@ -272,6 +275,7 @@ export default function InicioPage() {
   // keeps this defensive rather than asserting non-null).
   const weekPlusDay = profile.completed ? formatWeekPlusDay(profile.completed) : String(week);
 
+  const companionAppointmentAt = companionViewOf(shared.views)?.snapshot?.nextAppointmentAt ?? null;
   const lmpDate = profile.lmpDate!;
   const gestationDays = profile.gestationDays;
   const daysElapsed = getDaysSinceLMP(lmpDate, profile.now);
@@ -297,6 +301,15 @@ export default function InicioPage() {
           dueDateLabel={dueDateLabel}
           babies={profile.babies}
           role={profile.role}
+          today={
+            <TodayAction
+              week={week}
+              selfCentered={isSelfCentered(profile.role)}
+              appointmentAt={profile.nextAppointment}
+              guests={ownerView?.members ?? []}
+              companionAppointmentAt={companionAppointmentAt}
+            />
+          }
         />
         <NewWeekCard
           week={week}
@@ -315,15 +328,21 @@ export default function InicioPage() {
         <h2 id="hoy-para-vos" className="text-xl font-extrabold tracking-tight text-ink">
           Hoy
         </h2>
-        <NextAppointmentCard
-          appointmentAt={profile.nextAppointment}
-          guests={ownerView?.members ?? []}
-          companionAppointmentAt={companionViewOf(shared.views)?.snapshot?.nextAppointmentAt ?? null}
-        />
+        {/* Plan 2.11: when the control leads Hoy (it is near, or there is
+            none to show), it sits at the top instead, never twice. */}
+        {!controlLeads(profile.nextAppointment, Date.now()) && (
+          <NextAppointmentCard
+            appointmentAt={profile.nextAppointment}
+            guests={ownerView?.members ?? []}
+            companionAppointmentAt={companionAppointmentAt}
+          />
+        )}
         <DailyTipCard text={tip.text} tipId={tip.id} />
         {/* Asked of her, so not of a partner or family member who set up
             the app with her dates. */}
         {isSelfCentered(profile.role) && <DailyQuestionCard week={week} trimester={trimester} />}
+        {/* Wave 3 item 3.5: her own to-do list, so hers alone, like the question. */}
+        {isSelfCentered(profile.role) && <TrimesterToDoCard trimester={trimester} week={week} />}
         <MoodCheckIn role={profile.role} week={week} />
       </section>
 

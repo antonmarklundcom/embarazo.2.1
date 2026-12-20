@@ -66,6 +66,22 @@ Merged on 19 December: PRs 187, 190, 192, 188, 191, 193, 196, 197, 199, 201 to 2
 - A throwaway MySQL 8.4 in Docker inside the manager's container runs `test:mysql`; it is gone when the container is.
 - Two stacks went stale when `main` moved (198/200/210 and 206); both were brought up to date with merge commits.
 
+### Worker sessions (cloud, Opus 5.5)
+They keep their context. A new manager session reaches them with `send_message` by id and reads them with `get_session` and `list_events`; their work is in the pull requests named here. Reuse a worker for fixes in its own lane.
+
+| Worker | Session id | Lane and pull requests | State on 20 December 03:20 UTC |
+|---|---|---|---|
+| A | `session_01NCLextxFTXmicjX8828ChT` | Service worker: PRs 193, 197, 199, 203, 207, 211, 217 | Finished, all merged |
+| B | `session_01NCLexwPiTNxqDRdUJuDHcB` | Photos, sharing, pause: PRs 198, 200, 210 | Finished, built; waits for migrations |
+| C | `session_01NCLextsXgyCvywdBWGv7zS` | Sync: PRs 196 (merged), 184, 194, 195 | Still bringing 184, 194, 195 up to date with `main` |
+| D | `session_01NCLextTDhub3CXVLPUxzwy` | Account gate 206, search 212, calculator 215, birth story 221 | Finished, all merged |
+| E | `session_01NCLextYwFbuCPiMQS7WVX9` | Wave 2: PRs 201, 202, 204, 205, 208, 209; onboarding draft 222 | Finished; 222 waits for Anton's look |
+| F | `session_01NCLexvwd4uDrd5x61HERa3` | Wave 3: checklist 213; sample weeks draft 216 | Finished; 216 waits for the reviewer |
+| G | `session_01NCLextaHcKL5VDrKK31rJf` | Public pages: PRs 218, 219 | Finished, all merged |
+| H | `session_01NCLextk2kcd1EwntfVLmzu` | Error counter 226, data notice and retention 227 | Finished, built; waits for migrations |
+
+The manager session of 19 and 20 December was `session_01NCLexxLDPYEyL2gz8sg8V5`. It reruns PRs 184, 194 and 195 when worker C reports and records the result on those pull requests.
+
 ## Needs Anton
 From the 19 and 20 December cloud session:
 1. Migrations 0018, 0019, 0020 on production with PRs 198, 200, 210: three rounds (migrate, check, merge, check live), run by a local Opus session with Anton. The full prompt was given on 20 December. Expected heads: 198 `619afd2`, 200 `5fcae1d`, 210 `6227ab8`. Afterwards tell the manager which rounds are done. Then 0021 and 0022 with PRs 226 and 227.

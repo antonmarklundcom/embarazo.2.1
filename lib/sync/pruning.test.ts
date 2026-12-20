@@ -31,6 +31,20 @@ it("a stalled cursor still runs local conflict cleanup daily", async () => {
   }
 });
 
+it("a sweep on an empty phone (just wiped) writes no sync state", async () => {
+  await pruneRecoveryData();
+  expect(await db().syncState.count()).toBe(0);
+});
+
+it("a sweep on a never-linked phone with records still keeps its daily schedule (opposite failure)", async () => {
+  const id = await db().weightEntries.add({ date: 1, kg: 60 });
+  await softDelete("weightEntries", id);
+  await pruneRecoveryData();
+  const state = await db().syncState.get("default") as { lastRecoveryPruneAt?: number; accountId?: string } | undefined;
+  expect(state?.lastRecoveryPruneAt).toBeGreaterThan(0);
+  expect(state?.accountId).toBeUndefined();
+});
+
 it("offline cleanup has a 60-day bound", async () => {
   const wall = Date.now();
   await db().syncState.put({ key: "default", accountId: "synthetic", lastPulledAt: wall - 100 * day });

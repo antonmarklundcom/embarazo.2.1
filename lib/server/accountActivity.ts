@@ -43,6 +43,11 @@ export const RETENTION_DAYS = 730; // 24 months
 export const WARNING_LEAD_DAYS = 30;
 export const WARN_AFTER_DAYS = RETENTION_DAYS - WARNING_LEAD_DAYS; // 23 months
 export const STALE_WARNING_DAYS = 90;
+/**
+ * The e-mail says "si no entrás antes del <warning + 30 days>"; deletion waits
+ * one more day, so she can still come back on the date itself.
+ */
+export const DELETE_GRACE_DAYS = 1;
 export const WARN_CLAIM_RETRY_MS = DAY_MS;
 const TOUCH_THROTTLE_MS = 60 * 60_000;
 const TOUCH_TIMEOUT_MS = 1_500;
@@ -69,15 +74,25 @@ export interface RetentionUser {
   emailVerified: boolean;
   /** Signed in through an OAuth provider (a row in `accounts`). */
   oauthLinked: boolean;
+  /** Has a password (created by e-mail + password signup). */
+  hasPassword: boolean;
   role: "user" | "admin";
   deleting: boolean;
 }
 
 const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * The address in `users.email` is one we have reason to think reaches her:
+ * confirmed by link, or the account was made by an OAuth provider (no
+ * password). An OAuth link added later to a password account does NOT vouch
+ * for the typed address: Auth.js links a provider to whoever is signed in,
+ * whatever address the provider returns, so a mistyped, unconfirmed signup
+ * address would otherwise get the warning and the deletion.
+ */
 export function hasWorkingAddress(user: RetentionUser): boolean {
   return !user.deleting && user.role !== "admin" && ADDRESS.test(user.email) &&
-    (user.emailVerified || user.oauthLinked);
+    (user.emailVerified || (user.oauthLinked && !user.hasPassword));
 }
 
 export function isDueForWarning(row: ActivityRow, now: number): boolean {
@@ -91,7 +106,7 @@ export function isClaimable(row: ActivityRow, now: number): boolean {
 
 export function isDueForDeletion(row: ActivityRow, now: number): boolean {
   return row.warnedAt !== null &&
-    row.warnedAt <= now - WARNING_LEAD_DAYS * DAY_MS &&
+    row.warnedAt <= now - (WARNING_LEAD_DAYS + DELETE_GRACE_DAYS) * DAY_MS &&
     row.warnedAt >= now - STALE_WARNING_DAYS * DAY_MS &&
     row.lastActiveAt === row.warnedActiveAt &&
     row.lastActiveAt <= now - RETENTION_DAYS * DAY_MS;
@@ -109,9 +124,11 @@ function workingAddressSql(): SQL {
     sql`${users.email} not like '% %'`,
     or(
       isNotNull(users.emailVerified),
-      // An OAuth provider vouched for the address (the rule
-      // `canPromoteFromAllowlist` in lib/server/auth.ts uses).
-      sql`exists (select 1 from ${accounts} where ${accounts.userId} = ${users.id})`,
+      // Made by an OAuth provider (no password); see `hasWorkingAddress`.
+      and(
+        isNull(users.passwordHash),
+        sql`exists (select 1 from ${accounts} where ${accounts.userId} = ${users.id})`,
+      ),
     ),
   )!;
 }
@@ -130,7 +147,7 @@ function claimableSql(now: number): SQL {
 function dueForDeletionSql(now: number): SQL {
   return and(
     isNotNull(accountActivity.warnedAt),
-    lte(accountActivity.warnedAt, now - WARNING_LEAD_DAYS * DAY_MS),
+    lte(accountActivity.warnedAt, now - (WARNING_LEAD_DAYS + DELETE_GRACE_DAYS) * DAY_MS),
     sql`${accountActivity.warnedAt} >= ${now - STALE_WARNING_DAYS * DAY_MS}`,
     eq(accountActivity.lastActiveAt, accountActivity.warnedActiveAt),
     lte(accountActivity.lastActiveAt, now - RETENTION_DAYS * DAY_MS),
@@ -151,7 +168,9 @@ export function resetActivityThrottleForTests(): void {
 /**
  * "She used her account just now." Called from authenticated sync requests and
  * app opens. Never throws and never waits long. Writes only for a live user
- * row (no orphan rows for a deleted account) and clears any pending warning:
+ * row (a stamp racing a deletion under READ COMMITTED can still leave one
+ * orphan row; it joins to no user, so it is never a candidate, and the
+ * deletion plan's sweep or a later deletion removes it) and clears any pending warning:
  * activity cancels it. A skipped (throttled) stamp is safe: the throttle is
  * set only after a stamp reached the database, so `lastActiveAt` is then less
  * than an hour old and nobody is due for anything.

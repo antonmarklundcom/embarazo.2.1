@@ -18,7 +18,8 @@ describe("the privacy page's retention sentence", () => {
     flag.value = true;
     const html = renderToStaticMarkup(createElement(RetentionSentence));
     expect(html).toContain("24 meses");
-    expect(html).toContain("único correo");
+    expect(html).toContain("Un mes antes te mandamos un correo de aviso");
+    expect(html).not.toContain("único");
     expect(html).toContain(RETENTION_SENTENCE.slice(0, 40));
   });
 

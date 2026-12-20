@@ -11,6 +11,7 @@ vi.mock("./account", () => ({
 
 import type { Database } from "./db";
 import {
+  DELETE_GRACE_DAYS,
   RETENTION_DAYS,
   STALE_WARNING_DAYS,
   WARN_AFTER_DAYS,
@@ -32,6 +33,8 @@ import {
 const DAY = 86_400_000;
 const T0 = Date.UTC(2027, 0, 1); // her last activity, in every scenario
 const at = (days: number) => T0 + days * DAY;
+/** Warning at 700 days, deletion at warning + 30 days + 1 day of grace. */
+const DUE = RETENTION_DAYS + DELETE_GRACE_DAYS;
 
 // ---------------------------------------------------------------------------
 // A store that applies the reference rules to rows in memory. Each mutating
@@ -98,7 +101,7 @@ function world(users: RetentionUser[], rows: ActivityRow[]) {
 }
 
 function her(overrides: Partial<RetentionUser> = {}): RetentionUser {
-  return { id: "u1", email: "ana@example.com", emailVerified: true, oauthLinked: false, role: "user", deleting: false, ...overrides };
+  return { id: "u1", email: "ana@example.com", emailVerified: true, oauthLinked: false, hasPassword: false, role: "user", deleting: false, ...overrides };
 }
 function activity(overrides: Partial<ActivityRow> = {}): ActivityRow {
   return { userId: "u1", lastActiveAt: T0, warnClaimAt: null, warnedAt: null, warnedActiveAt: null, ...overrides };
@@ -173,11 +176,14 @@ describe("retention, table-driven with a fake clock", () => {
     const w = world([her()], [activity()]);
     const { deps: d } = deps();
     await run(w.store, at(WARN_AFTER_DAYS), d);
-    expect(await run(w.store, at(RETENTION_DAYS) - 1, d)).toBe(0);
+    // The e-mail's date (warning + 30 days) is itself still safe: she can
+    // come back that day. Deletion is the day after.
+    expect(await run(w.store, at(RETENTION_DAYS), d)).toBe(0);
+    expect(await run(w.store, at(DUE) - 1, d)).toBe(0);
     expect(w.deleted).toEqual([]);
-    expect(await run(w.store, at(RETENTION_DAYS), d)).toBe(1);
+    expect(await run(w.store, at(DUE), d)).toBe(1);
     expect(w.deleted).toEqual(["u1"]);
-    await run(w.store, at(RETENTION_DAYS + 1), d);
+    await run(w.store, at(DUE + 1), d);
     expect(w.deleted).toEqual(["u1"]);
   });
 
@@ -204,11 +210,21 @@ describe("retention, table-driven with a fake clock", () => {
     expect(w.deleted).toEqual([]);
   });
 
-  it("opposite failure: an address an OAuth provider vouched for is warned and then deleted", async () => {
+  it("review fix: a password account with an unconfirmed address is not vouched for by a later OAuth link", async () => {
+    // A mistyped signup address plus "Continuar con Google" while signed in:
+    // the warning would go to the typo. Never warned, never deleted.
+    const w = world([her({ emailVerified: false, oauthLinked: true, hasPassword: true })], [activity()]);
+    const { deps: d, sent } = deps();
+    for (const day of [WARN_AFTER_DAYS, DUE, DUE + 60]) await run(w.store, at(day), d);
+    expect(sent).toEqual([]);
+    expect(w.deleted).toEqual([]);
+  });
+
+  it("opposite failure: an account an OAuth provider created (no password) is warned and then deleted", async () => {
     const w = world([her({ emailVerified: false, oauthLinked: true })], [activity()]);
     const { deps: d, sent } = deps();
     await run(w.store, at(WARN_AFTER_DAYS), d);
-    await run(w.store, at(RETENTION_DAYS), d);
+    await run(w.store, at(DUE), d);
     expect(sent).toHaveLength(1);
     expect(w.deleted).toEqual(["u1"]);
   });
@@ -258,7 +274,7 @@ describe("retention, table-driven with a fake clock", () => {
     expect(sent).toHaveLength(1);
     await Promise.all([run(w.store, at(WARN_AFTER_DAYS) + 5, d), run(w.store, at(WARN_AFTER_DAYS) + 7, d)]);
     expect(sent).toHaveLength(1);
-    const counts = await Promise.all([run(w.store, at(RETENTION_DAYS), d), run(w.store, at(RETENTION_DAYS), d)]);
+    const counts = await Promise.all([run(w.store, at(DUE), d), run(w.store, at(DUE), d)]);
     expect(counts.sort()).toEqual([0, 1]);
     expect(w.deleted).toEqual(["u1"]);
   });
@@ -283,7 +299,7 @@ describe("retention, table-driven with a fake clock", () => {
     await run(w.store, late, d);
     expect(w.deleted).toEqual([]);
     expect(sent).toHaveLength(2);
-    await run(w.store, late + WARNING_LEAD_DAYS * DAY, d);
+    await run(w.store, late + (WARNING_LEAD_DAYS + DELETE_GRACE_DAYS) * DAY, d);
     expect(w.deleted).toEqual(["u1"]);
   });
 
@@ -292,7 +308,7 @@ describe("retention, table-driven with a fake clock", () => {
     const w = world([her(), bystander], [activity(), activity({ userId: "u2", lastActiveAt: at(RETENTION_DAYS - 1) })]);
     const { deps: d, sent } = deps();
     await run(w.store, at(WARN_AFTER_DAYS), d);
-    await run(w.store, at(RETENTION_DAYS), d);
+    await run(w.store, at(DUE), d);
     expect(sent.map((s) => s.to)).toEqual(["ana@example.com"]);
     expect(w.deleted).toEqual(["u1"]);
   });

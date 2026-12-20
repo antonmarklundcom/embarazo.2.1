@@ -127,7 +127,9 @@ describe("4.5 inactive-account warning", () => {
     expect(body.subject).toContain("se va a borrar");
     expect(body.text).toContain("30 de diciembre de 2028");
     expect(body.text).toContain("https://app.example.com");
-    expect(body.text).toContain("único aviso");
+    expect(body.text).toContain("No te vamos a mandar otro recordatorio");
+    // A renewed warning (after 90 days) must not contradict the mail itself.
+    expect(body.text).not.toMatch(/único|casi dos años/);
     expect(body.text + body.html).not.toMatch(/token=/);
     fetchMock.mockResolvedValueOnce(response({ delivered: [], queued: [], permanent_bounces: [recipient] }));
     await expect(sendInactiveAccountWarningEmail(recipient, "x", "https://app.example.com")).rejects.toThrow();

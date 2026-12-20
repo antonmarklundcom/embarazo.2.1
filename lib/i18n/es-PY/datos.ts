@@ -13,4 +13,4 @@ export const DATA_NOTICE = {
 
 /** Shown on /privacidad only while the `inactive_account_retention` flag is on. */
 export const RETENTION_SENTENCE =
-  "Si no usás tu cuenta durante 24 meses (no abrís la app con tu sesión ni se sincroniza), te mandamos un único correo de aviso y, si en los 30 días siguientes no volvés a entrar, borramos la cuenta y sus registros del servidor. Las cuentas sin un correo confirmado no se borran por esta vía.";
+  "Borramos del servidor las cuentas que pasan 24 meses sin uso (sin abrir la app con la sesión iniciada ni sincronizar), junto con sus registros. Un mes antes te mandamos un correo de aviso; si volvés a entrar, la cuenta se conserva. Las cuentas sin un correo confirmado no se borran por esta vía.";

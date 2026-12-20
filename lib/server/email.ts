@@ -210,9 +210,9 @@ export async function sendInactiveAccountWarningEmail(
     text: [
       `Hola,`,
       ``,
-      `Hace casi dos años que no usás tu cuenta de ${APP_NAME} con este correo. Para no guardar datos que ya no usás, borramos las cuentas que pasan 24 meses sin uso.`,
+      `Hace mucho que no usás tu cuenta de ${APP_NAME} con este correo. Para no guardar datos que ya no usás, borramos las cuentas que pasan 24 meses sin uso.`,
       ``,
-      `Si no entrás antes del ${deletionDate}, vamos a borrar tu cuenta y los registros guardados en ella. Este es el único aviso que te mandamos.`,
+      `Si no entrás antes del ${deletionDate}, vamos a borrar tu cuenta y los registros guardados en ella. No te vamos a mandar otro recordatorio antes de esa fecha.`,
       ``,
       `Si querés conservarla, solo abrí la app e iniciá sesión con este correo:`,
       ``,
@@ -227,8 +227,8 @@ export async function sendInactiveAccountWarningEmail(
     html: [
       `<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.6;color:#22303c">`,
       `<p>Hola,</p>`,
-      `<p>Hace casi dos años que no usás tu cuenta de ${escapeHtml(APP_NAME)} con este correo. Para no guardar datos que ya no usás, borramos las cuentas que pasan 24 meses sin uso.</p>`,
-      `<p><strong>Si no entrás antes del ${safeDate}, vamos a borrar tu cuenta</strong> y los registros guardados en ella. Este es el único aviso que te mandamos.</p>`,
+      `<p>Hace mucho que no usás tu cuenta de ${escapeHtml(APP_NAME)} con este correo. Para no guardar datos que ya no usás, borramos las cuentas que pasan 24 meses sin uso.</p>`,
+      `<p><strong>Si no entrás antes del ${safeDate}, vamos a borrar tu cuenta</strong> y los registros guardados en ella. No te vamos a mandar otro recordatorio antes de esa fecha.</p>`,
       `<p>Si querés conservarla, solo abrí la app e iniciá sesión con este correo:</p>`,
       `<p><a href="${safeUrl}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#1f6f78;color:#ffffff;font-weight:700;text-decoration:none">Abrir ${escapeHtml(APP_NAME)}</a></p>`,
       `<p style="font-size:14px;color:#6b7b8a">O copiá esta dirección: ${safeUrl}</p>`,

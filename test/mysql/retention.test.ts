@@ -18,12 +18,12 @@ describe.skipIf(!mysqlEnabled)("inactive-account retention on a disposable datab
     db = await import("@/lib/server/db");
   });
 
-  async function seed(id: string, options: { verified?: boolean; oauth?: boolean; email?: string; admin?: boolean; lastActiveAt?: number } = {}) {
+  async function seed(id: string, options: { verified?: boolean; oauth?: boolean; password?: boolean; email?: string; admin?: boolean; lastActiveAt?: number } = {}) {
     const connection = await sql();
     try {
       await connection.query(
-        "INSERT INTO users (id, email, emailVerified, role) VALUES (?, ?, ?, ?)",
-        [id, options.email ?? `${id}@example.test`, options.verified === false ? null : new Date(0), options.admin ? "admin" : "user"],
+        "INSERT INTO users (id, email, emailVerified, role, passwordHash) VALUES (?, ?, ?, ?, ?)",
+        [id, options.email ?? `${id}@example.test`, options.verified === false ? null : new Date(0), options.admin ? "admin" : "user", options.password ? "x" : null],
       );
       if (options.oauth) {
         await connection.query(
@@ -78,9 +78,9 @@ describe.skipIf(!mysqlEnabled)("inactive-account retention on a disposable datab
     await run(at(activity.WARN_AFTER_DAYS), deps(sent));
     expect(sent).toEqual(["u1@example.test"]);
     expect(Number((await row("u1"))!.warnedActiveAt)).toBe(T0);
-    await run(at(activity.RETENTION_DAYS) - 1, deps(sent));
-    expect(await userExists("u1")).toBe(true);
     await run(at(activity.RETENTION_DAYS), deps(sent));
+    expect(await userExists("u1")).toBe(true);
+    await run(at(activity.RETENTION_DAYS + activity.DELETE_GRACE_DAYS), deps(sent));
     expect(await userExists("u1")).toBe(false);
     // The existing path removed the activity row too (deletion coverage).
     expect(await row("u1")).toBeUndefined();
@@ -104,15 +104,16 @@ describe.skipIf(!mysqlEnabled)("inactive-account retention on a disposable datab
     await seed("n2", { email: "no-address" });
     await seed("n3", { admin: true });
     await seed("n4");
+    await seed("n5", { verified: false, oauth: true, password: true });
     await seed("y1", { verified: false, oauth: true });
     const sent: string[] = [];
     await run(at(activity.WARN_AFTER_DAYS), { ...deps(sent), sendWarning: async (to: string) => { if (to.startsWith("n4")) throw new Error("down"); sent.push(to); } }).catch(() => 0);
     expect(sent).toEqual(["y1@example.test"]);
     await run(at(activity.RETENTION_DAYS + 1), deps([], true)).catch(() => 0);
-    for (const id of ["n1", "n2", "n3", "n4"]) expect(await userExists(id), id).toBe(true);
+    for (const id of ["n1", "n2", "n3", "n4", "n5"]) expect(await userExists(id), id).toBe(true);
     expect(await userExists("y1")).toBe(false);
     const dry = await activity.retentionDryRun(db.db(), at(activity.RETENTION_DAYS + 1));
-    expect(dry!.neverWithoutAddress).toBe(3);
+    expect(dry!.neverWithoutAddress).toBe(4);
   });
 
   it("two overlapping runs: one e-mail, one deletion", async () => {
@@ -120,7 +121,8 @@ describe.skipIf(!mysqlEnabled)("inactive-account retention on a disposable datab
     const sent: string[] = [];
     await Promise.all([run(at(activity.WARN_AFTER_DAYS), deps(sent)), run(at(activity.WARN_AFTER_DAYS), deps(sent))]);
     expect(sent).toEqual(["u3@example.test"]);
-    const counts = await Promise.all([run(at(activity.RETENTION_DAYS), deps(sent)), run(at(activity.RETENTION_DAYS), deps(sent))]);
+    const due = at(activity.RETENTION_DAYS + activity.DELETE_GRACE_DAYS);
+    const counts = await Promise.all([run(due, deps(sent)), run(due, deps(sent))]);
     expect(counts.sort()).toEqual([0, 1]);
   });
 

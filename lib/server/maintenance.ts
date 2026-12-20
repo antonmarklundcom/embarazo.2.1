@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
 import { finishMaintenanceDeletions } from "./account";
+import { pruneErrorStats } from "./errorStats";
 import { deleteObject } from "./photoStorage";
 import { photoBlobs, users, verificationTokens } from "./schema";
 import { expireDeletionMarkers, retryRetiredGenerations, retryUploadIntents } from "./photoUploadIntents";
@@ -22,7 +23,9 @@ import { PHOTO_STORES } from "@/lib/photos/keys";
 
 const PENDING_DELETION_GRACE_MS = 10 * 60 * 1000;
 
-type Step = "deletionsCompleted" | "expiredTokens" | "uploadIntents" | "orphanPhotosDeleted" | "retiredGenerations";
+// - 1.8: error counts older than 30 days (`errorStats`, days only, no rows
+//   about anyone) are forgotten. 0 while the table does not exist yet.
+type Step = "deletionsCompleted" | "expiredTokens" | "errorStatsPruned" | "uploadIntents" | "orphanPhotosDeleted" | "retiredGenerations";
 type StepResult = { ok: true; count: number } | { ok: false; step: Step };
 export type MaintenanceResult = Record<Step, StepResult>;
 
@@ -61,6 +64,7 @@ export async function runMaintenance(
   const jobs: Record<Step, () => Promise<number>> = {
     expiredTokens: async () => affected(await database
       .delete(verificationTokens).where(lt(verificationTokens.expires, new Date(now)))),
+    errorStatsPruned: () => pruneErrorStats(database, now),
     deletionsCompleted: () => finishMaintenanceDeletions(database, new Date(now - PENDING_DELETION_GRACE_MS), deadline),
     uploadIntents: () => retryUploadIntents(database, now, 20, deadline),
     orphanPhotosDeleted: () => retryOrphanPhotos(database, now, deadline),
@@ -87,7 +91,7 @@ export async function runMaintenance(
   // storage queue goes first on each quarter-hour maintenance tick.
   const queues: Step[] = ["deletionsCompleted", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"];
   const first = Math.floor(now / (15 * 60_000)) % queues.length;
-  const order: Step[] = ["expiredTokens", ...queues.slice(first), ...queues.slice(0, first)];
+  const order: Step[] = ["expiredTokens", "errorStatsPruned", ...queues.slice(first), ...queues.slice(0, first)];
   const result = {} as MaintenanceResult;
   for (const step of order) result[step] = await report(step, deadline, jobs[step]);
   return result;

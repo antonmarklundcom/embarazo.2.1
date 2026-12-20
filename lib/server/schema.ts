@@ -769,6 +769,51 @@ export const funnelStats = mysqlTable(
 );
 
 // ---------------------------------------------------------------------------
+// Error counts (plan item 1.8, owner decision 2)
+// ---------------------------------------------------------------------------
+
+/**
+ * How many times the app's error screens were shown, per day, route group,
+ * error kind and app version: one bare increment each.
+ *
+ * The fourth aggregate table, and it holds to the first three's rule: **no
+ * user, session, device or IP column**, and nothing finer than a day. Every
+ * column but `count` is a closed vocabulary (`lib/stats/errorReport.ts`): the
+ * route group and kind come from short allowlists, and `version` is either the
+ * server's own build revision or the constant "other", so a caller can never
+ * choose what is written into it. No message, stack, URL or user agent is
+ * received, let alone stored.
+ */
+export const errorStats = mysqlTable(
+  "errorStats",
+  {
+    // "YYYY-MM-DD", same daily bucket as `contentStats`.
+    day: varchar("day", { length: 10 }).notNull(),
+    routeGroup: varchar("routeGroup", { length: 16 }).notNull(),
+    kind: varchar("kind", { length: 16 }).notNull(),
+    version: varchar("version", { length: 16 }).notNull(),
+    count: int("count").default(0).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      columns: [table.day, table.routeGroup, table.kind, table.version],
+    }),
+    // NO user column here either. See the note above, and §4.5.
+  }),
+);
+
+/**
+ * When each scheduled job last ran (plan item 1.8): one row per job name from
+ * a fixed list (`lib/server/errorStats.ts`), overwritten on every run.
+ * Deployment state, like `appFlags`: no user, no content, no history.
+ */
+export const jobHeartbeats = mysqlTable("jobHeartbeats", {
+  job: varchar("job", { length: 32 }).primaryKey(),
+  // Epoch ms of the last run that reached the database.
+  lastRunAt: bigint("lastRunAt", { mode: "number" }).notNull(),
+});
+
+// ---------------------------------------------------------------------------
 // Curated Q&A (K20)
 // ---------------------------------------------------------------------------
 
@@ -888,6 +933,8 @@ export const schema = {
   contentStats,
   placementClicks,
   funnelStats,
+  errorStats,
+  jobHeartbeats,
   communityQuestions,
   adminAudit,
   appFlags,

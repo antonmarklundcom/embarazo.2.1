@@ -10,7 +10,9 @@ import {
   companionCheers,
   companionTasks,
   contentStats,
+  errorStats,
   funnelStats,
+  jobHeartbeats,
   photoBlobs,
   photoBackupConsent,
   placementClicks,
@@ -74,7 +76,24 @@ describe("placementClicks carries no identity either (K15)", () => {
     const aggregates = Object.keys(schema).filter((name) =>
       /Stats$|Clicks$/.test(name),
     );
-    expect(aggregates.sort()).toEqual(["contentStats", "funnelStats", "placementClicks"]);
+    // Plan item 1.8 (owner decision 2, 20 December 2026) added `errorStats`,
+    // on purpose; its DECISIONS.md line is in docs/decisions-needed.md.
+    expect(aggregates.sort()).toEqual(["contentStats", "errorStats", "funnelStats", "placementClicks"]);
+  });
+
+  it("errorStats (plan 1.8) is the fourth, holds to the same rule and has exactly these columns", () => {
+    const columns = columnNames(errorStats).map((c) => c.toLowerCase());
+    for (const forbidden of ["user", "session", "device", "ip", "token", "message", "stack", "url", "agent", "path"]) {
+      expect(
+        columns.some((c) => c.includes(forbidden)),
+        `errorStats must not carry a "${forbidden}" column`,
+      ).toBe(false);
+    }
+    expect(columnNames(errorStats).sort()).toEqual(["count", "day", "kind", "routeGroup", "version"]);
+  });
+
+  it("jobHeartbeats holds a job name and a time, nothing else", () => {
+    expect(columnNames(jobHeartbeats).sort()).toEqual(["job", "lastRunAt"]);
   });
 });
 
@@ -249,6 +268,9 @@ describe("schema export", () => {
         "contentStats",
         // Growth plan 16–18 — the third aggregate counter.
         "funnelStats",
+        // Plan item 1.8 — the fourth aggregate counter, and when cron jobs last ran.
+        "errorStats",
+        "jobHeartbeats",
         "photoBlobs",
         // Wave 0 item 0.6 — photo backup on/off and its generation, per account.
         "photoBackupConsent",

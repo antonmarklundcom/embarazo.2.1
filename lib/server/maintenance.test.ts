@@ -13,8 +13,11 @@ const storage = vi.hoisted(() => ({
   intents: vi.fn(async () => 0),
   retired: vi.fn(async () => 0),
   markers: vi.fn(async () => 0),
+  errorStats: vi.fn(async () => 0),
 }));
 vi.mock("./account", () => ({ finishMaintenanceDeletions: storage.accounts }));
+// 1.8: the error-count prune is tested in errorStats.test.ts.
+vi.mock("./errorStats", () => ({ pruneErrorStats: storage.errorStats }));
 // Keep the other independent queue still; its retained rows must never consume
 // the ordinary orphan batch, even if it has more work than one tick can finish.
 vi.mock("./photoUploadIntents", () => ({
@@ -118,10 +121,11 @@ describe("ordinary orphan-photo maintenance", () => {
 });
 
 describe("independent, redacted maintenance results", () => {
-  for (const step of ["deletionsCompleted", "expiredTokens", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"] as const) {
+  for (const step of ["deletionsCompleted", "expiredTokens", "errorStatsPruned", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"] as const) {
     it("isolates a failure of " + step, async () => {
       const { database } = fixture(2);
       const error = new Error("private details");
+      if (step === "errorStatsPruned") storage.errorStats.mockRejectedValueOnce(error);
       if (step === "deletionsCompleted") storage.accounts.mockRejectedValueOnce(error);
       if (step === "uploadIntents") storage.intents.mockRejectedValueOnce(error);
       if (step === "retiredGenerations") storage.retired.mockRejectedValueOnce(error);
@@ -131,6 +135,7 @@ describe("independent, redacted maintenance results", () => {
       expect(result).toEqual({
         deletionsCompleted: { ok: true, count: 0 },
         expiredTokens: { ok: true, count: 0 },
+        errorStatsPruned: { ok: true, count: 0 },
         uploadIntents: { ok: true, count: 0 },
         orphanPhotosDeleted: { ok: true, count: 2 },
         retiredGenerations: { ok: true, count: 0 },
@@ -141,6 +146,7 @@ describe("independent, redacted maintenance results", () => {
       expect(storage.markers).toHaveBeenCalledWith(database, NOW);
       expect(storage.deleted.at(-1)).toContain("orphan-1");
       expect(storage.accounts).toHaveBeenCalledWith(database, new Date(NOW - 600_000), expect.any(Number));
+      expect(storage.errorStats).toHaveBeenCalledWith(database, NOW);
     });
   }
 

@@ -118,6 +118,12 @@ export const TABLE_DISPOSITION = {
   // Growth plan 16–18. Same shape and reason: `(metric, key, day, count)`
   // with no identity column, so there is no row of hers to delete.
   funnelStats: "no user data",
+  // Plan item 1.8. Same shape and reason: `(day, routeGroup, kind, version,
+  // count)` with no identity column, so there is no row of hers to delete.
+  errorStats: "no user data",
+  // Plan item 1.8. When the cron jobs last ran: a job name from a fixed list
+  // and a timestamp. Deployment state, nobody's data.
+  jobHeartbeats: "no user data",
 
   // K20. DELETED, and this was the decision worth arguing about.
   //

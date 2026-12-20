@@ -8,6 +8,7 @@ import {
 } from "@/lib/server/push";
 import { drizzlePushBackend } from "@/lib/server/pushBackend";
 import { runMaintenance } from "@/lib/server/maintenance";
+import { recordHeartbeat } from "@/lib/server/errorStats";
 
 // BUILD-PLAN B5 — the thing a scheduler calls.
 //
@@ -67,13 +68,17 @@ export async function POST(req: NextRequest) {
   };
   const mode = req.nextUrl.searchParams.get("mode");
   if (mode === "maintenance") {
-    return NextResponse.json({ maintenance: await maintain() }, { headers: { "Cache-Control": "no-store" } });
+    const maintenance = await maintain();
+    // 1.8: "last ran" for /admin/errores. Never throws, never fails the run.
+    await recordHeartbeat(database, "maintenance", now);
+    return NextResponse.json({ maintenance }, { headers: { "Cache-Control": "no-store" } });
   }
   if (mode !== null || !isPushConfigured()) {
     return NextResponse.json({ error: "no disponible" }, { status: 404 });
   }
   const backend = drizzlePushBackend(database);
   const result = await dispatchDueReminders(backend, now);
+  await recordHeartbeat(database, "push-dispatch", now);
   await pruneSentReminders(backend, now - PRUNE_AFTER_MS);
   // F02/F19 housekeeping; a failure here must not fail the dispatch.
   const maintenance = await maintain();

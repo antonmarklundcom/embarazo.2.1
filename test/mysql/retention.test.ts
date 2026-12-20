@@ -23,7 +23,7 @@ describe.skipIf(!mysqlEnabled)("inactive-account retention on a disposable datab
     try {
       await connection.query(
         "INSERT INTO users (id, email, emailVerified, role, passwordHash) VALUES (?, ?, ?, ?, ?)",
-        [id, options.email ?? `${id}@example.test`, options.verified === false ? null : new Date(0), options.admin ? "admin" : "user", options.password ? "x" : null],
+        [id, options.email ?? `${id}@example.test`, options.verified === false ? null : new Date("2025-01-01T00:00:00Z"), options.admin ? "admin" : "user", options.password ? "x" : null],
       );
       if (options.oauth) {
         await connection.query(

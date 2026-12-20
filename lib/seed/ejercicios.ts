@@ -1,4 +1,4 @@
-import { ExerciseSchema, validateContentArray, type Exercise } from "../content/schemas";
+import type { Exercise } from "../content/schemas";
 import { publishedOnly } from "./gate";
 import rawEjercicios from "./ejercicios.json";
 
@@ -10,16 +10,10 @@ import rawEjercicios from "./ejercicios.json";
 // containing "placeholder" as unpublished, so this reuses that mechanism
 // rather than inventing a second one: an exercise lights up the moment its
 // JSON entry is edited to point at real, committed files, no code change.
-const { valid, errors } = validateContentArray(
-  "lib/seed/ejercicios.json",
-  rawEjercicios as unknown[],
-  ExerciseSchema,
-);
-if (errors.length > 0) {
-  throw new Error(`Contenido inválido en lib/seed/ejercicios.json:\n${errors.join("\n")}`);
-}
-
-export const EJERCICIOS: Exercise[] = valid;
+//
+// Validated at BUILD time only (plan 1.9): `npm run validate:content` (run by
+// `prebuild`) and lib/seed/seedContent.test.ts, not at import in the browser.
+export const EJERCICIOS = rawEjercicios as Exercise[];
 
 export const PUBLISHED_EJERCICIOS: Exercise[] = publishedOnly(EJERCICIOS);
 

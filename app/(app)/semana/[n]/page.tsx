@@ -6,6 +6,7 @@ import { clampWeek, MIN_WEEK, MAX_WEEK } from "@/lib/pregnancy";
 import { MedicalReviewByline } from "@/components/MedicalReviewByline";
 import { WeekHeroImage } from "@/components/WeekHeroImage";
 import { ShareCard } from "@/components/ShareCard";
+import { WeekLinkShare } from "@/components/WeekLinkShare";
 import { WeekArticleFeed } from "@/components/WeekArticleFeed";
 import { EditorialPicture } from "@/components/EditorialPicture";
 import { perspectivesFor } from "@/lib/seed/perspectives";
@@ -154,6 +155,8 @@ export default async function SemanaPage({
       )}
 
       <ShareCard week={week} label={`Compartir la semana ${week}`} />
+
+      <WeekLinkShare week={week} />
 
       <WeekArticleFeed week={week} />
 

@@ -1,4 +1,3 @@
-import { PerspectiveBandSchema, validateContentArray } from "../content/schemas";
 import { publishedOnly } from "./gate";
 import type { PerspectiveBand } from "../types";
 import rawBands from "./perspectives.json";
@@ -15,19 +14,9 @@ import rawBands from "./perspectives.json";
 // override any single week by adding `{fromWeek: 24, toWeek: 24, ...}`, with
 // no code change. See DECISIONS.md "C4" for why that beat 126 per-week strings.
 
-const { valid, errors } = validateContentArray(
-  "lib/seed/perspectives.json",
-  rawBands as unknown[],
-  PerspectiveBandSchema,
-  (band) => `${band.fromWeek}-${band.toWeek}`,
-);
-if (errors.length > 0) {
-  throw new Error(
-    `Contenido inválido en lib/seed/perspectives.json:\n${errors.join("\n")}`,
-  );
-}
-
-export const PUBLISHED_PERSPECTIVES: PerspectiveBand[] = publishedOnly(valid);
+// Validated at BUILD time only (plan 1.9): `npm run validate:content` (run by
+// `prebuild`) and lib/seed/seedContent.test.ts, not at import in the browser.
+export const PUBLISHED_PERSPECTIVES: PerspectiveBand[] = publishedOnly(rawBands as PerspectiveBand[]);
 
 /**
  * The narrowest band covering `week`, or `null`.

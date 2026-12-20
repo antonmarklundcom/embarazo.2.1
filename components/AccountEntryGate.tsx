@@ -249,9 +249,12 @@ export function AccountEntryGate({ children }: { children: React.ReactNode }) {
         if (held.pathname !== pathname) commit({ ...held, pathname });
         const handoff = pathname === "/" && new URLSearchParams(window.location.search).has("continue");
         if (held.mode !== "allowed" || handoff || accountRecheckDue(lastVerifiedAt.current, Date.now())) void check();
-        else if (pathname !== "/") {
+        else if (pathname !== "/" && held.accountId !== null) {
           // Setup can be undone in another tab (profile removed, draft
           // started); the full check would have sent her to onboarding.
+          // Only for a verified account: the full check never asks a
+          // no-account preview (accountId null) for setup, so a carried
+          // route must not either, or opening /herramientas there lands on Hoy.
           void localSetupReady().catch(() => false).then(ready => {
             if (ready || !active || leaving || latest.current.pathname !== pathname) return;
             rememberHandoff();

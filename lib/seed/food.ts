@@ -1,4 +1,4 @@
-import { FoodEntrySchema, validateContentArray, type FoodEntry } from "../content/schemas";
+import type { FoodEntry } from "../content/schemas";
 import { foodClinicalText, foodContentId, reviewFor } from "../content/approvals";
 import { REVIEW_REGISTRY } from "./approvals";
 import { reviewedOnly } from "./gate";
@@ -12,16 +12,10 @@ import rawFood from "./food.json";
 // reuses the same gate *pattern* as the placeholder gate (lib/seed/gate.ts)
 // rather than inventing a second mechanism — call sites only ever import
 // PUBLISHED_FOOD, never FOOD directly.
-const { valid, errors } = validateContentArray(
-  "lib/seed/food.json",
-  rawFood as unknown[],
-  FoodEntrySchema,
-);
-if (errors.length > 0) {
-  throw new Error(`Contenido inválido en lib/seed/food.json:\n${errors.join("\n")}`);
-}
-
-export const FOOD: FoodEntry[] = valid;
+//
+// Validated at BUILD time only (plan 1.9): `npm run validate:content` (run by
+// `prebuild`) and lib/seed/seedContent.test.ts, not at import in the browser.
+export const FOOD = rawFood as FoodEntry[];
 
 // F22: `reviewedBy` alone is a claim. An entry publishes only when that claim
 // is backed by a current approval of its exact verdict text in

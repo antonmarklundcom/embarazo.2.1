@@ -1,6 +1,6 @@
 # STATUS: app.embarazo.com.py (Mi Bebé)
 
-Updated: 2026-12-20 03:10 UTC (cloud session) by the manager session (Claude Fable 5.2; code by Opus 5.5 worker sessions on 19 and 20 December, by Astra 6.3 on 17 and 18 December)
+Updated: 2026-12-20 04:45 UTC (cloud session) by the manager session (Claude Fable 5.2; code by Opus 5.5 worker sessions on 19 and 20 December, by Astra 6.3 on 17 and 18 December)
 
 ## State
 waiting for Anton
@@ -18,7 +18,7 @@ All merged to `main` and deployed on 26 November 2026 unless a line says otherwi
 
 
 ## Running now
-One cloud worker session (Opus 5.5) is bringing PRs 184, 194 and 195 up to date with `main`. The manager session checks on it at most 4 times, 45 minutes apart. No server or scheduled job runs. `main` is frozen for code until Anton reports on the migration rounds, so PRs 198, 200 and 210 stay on the commits that were tested.
+Nothing. All eight worker sessions are finished. `main` is frozen for code until Anton reports on the migration rounds, so PRs 198, 200 and 210 stay on the commits that were tested.
 
 ## Build after the 17 December review
 Plan: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). 17 and 18 December: code by Astra 6.3 on the laptop, diff reviews by Opus 5.5. 19 December: code by Opus 5.5 in seven cloud worker sessions, managed and rechecked by Claude Fable 5.2 in a cloud session. Briefs: `prompts/wave0/`.
@@ -42,8 +42,8 @@ Merged on 19 December: PRs 187, 190, 192, 188, 191, 193, 196, 197, 199, 201 to 2
 |---|---|---|---|
 | 198, 200, 210 | 0.6 photos, 0.7 sharing, 0.13 pause (stacked, in that order) | `6227ab8` merged with `main` `343c423`: verify with a throwaway MySQL 8.4, test:mysql 71/71 with 0018, 0019, 0020 applied there, Playwright 393/393, backfill rehearsal for 0019 passed | Migrations 0018, 0019, 0020 on production, one per PR, each before its code. Not checked on MariaDB or real data. Rollback notes in each PR. |
 | 226, 227 | 1.8 error counter, 4.5 data notice and retention (stacked on 210) | `2dc4630` merged with `main` `b63e9a1`: verify with a throwaway MySQL 8.4, test:mysql 80/80 with 0018 to 0022 applied, Playwright 396/398 (two calculator tests timed out under load, 33/33 alone). Retention code read in full. | Migrations 0021 and 0022 after 210. Retention is behind the flag `inactive_account_retention`, default off; a lawyer confirms 24 months before it is switched on. |
-| 184 | 0.4 journal recovery | Conflicts with `main` since PR 221 (birth story); a worker is merging `main` in and adding tests for a story edited or deleted on two phones. Not rerun yet. | Two-phone test, after the manager has rerun it |
-| 194, 195 | 0.9 sync, 1.6 sync limits (stacked on 184) | Being brought up to date with 184; not rerun by the manager on their new heads | Merge after 184; manager reruns first |
+| 184 | 0.4 journal recovery | Brought up to date with `main` by worker C, with tests for a birth story on two phones and two fixes to its recovery sweep (a write lock on every page start; a state row recreated after a wipe). Rerun inside PR 195: see next row. | Two-phone test: it can go ahead |
+| 194, 195 | 0.9 sync, 1.6 sync limits (stacked on 184) | `b59eac6` (contains 184 `5eff77e` and 194 `6709a1f`) merged with `main` `b073313`: verify green, test:db 178/178, Playwright 388/388 | Merge after 184, in the order 184, 194, 195 |
 | 189 | 0.2 emergency page after sign-out | 18 December results | Six strings, one real-phone check |
 | 222 (draft) | 2.1 onboarding in three screens | `392a27e` merged with `main` `a2cdf31`: verify green, Playwright 392/393 (the one failure was a test on `main`, fixed in PR 225). Hoy shows at most one optional card. | Anton looks at the screens on the status page |
 | 216 (draft) | 3.1 sample weeks 8, 20, 34, hidden | Not rerun | Three claims without a confirmed source; clinical reviewer |
@@ -53,6 +53,7 @@ Merged on 19 December: PRs 187, 190, 192, 188, 191, 193, 196, 197, 199, 201 to 2
 - Serwist reloaded the page on every `online` event; it cancelled offline tab taps and could drop typing. Off since PR 193.
 - `scripts/perf.mjs` measures a redirect to `/cuenta`, so its scores are not usable. A first claim of a large gain in PR 217 was withdrawn by its worker. Fix is part of PR 217.
 - One unit test failed once for two workers and did not recur; not explained. `e2e/new-tools.spec.ts:26` raced a write; fixed in PR 223.
+- `e2e/today-action.spec.ts:48` (photo of the week) fails about 3 of 40 runs on `main`; not explained yet.
 - About 2 of 396 browser tests fail at random under full load: the entry gate gives up on `/api/v1/auth-status` after 10 s on the loaded test server and a test waits on "No pudimos comprobar tu cuenta" or the welcome button. Each passes alone. Not fixed yet; next piece for a worker.
 - The real-MySQL tests caught a fixture date MySQL refuses in PR 227 (fixed). Workers cannot run `test:mysql`, so only the manager's run finds this kind.
 - First-load script for `/` is about 289,000 bytes after PR 217; before it about 294,000 bytes gzipped against a budget of 300,000 (`build-budgets` gate in `npm run verify`).
@@ -73,19 +74,19 @@ They keep their context. A new manager session reaches them with `send_message` 
 |---|---|---|---|
 | A | `session_01NCLextxFTXmicjX8828ChT` | Service worker: PRs 193, 197, 199, 203, 207, 211, 217 | Finished, all merged |
 | B | `session_01NCLexwPiTNxqDRdUJuDHcB` | Photos, sharing, pause: PRs 198, 200, 210 | Finished, built; waits for migrations |
-| C | `session_01NCLextsXgyCvywdBWGv7zS` | Sync: PRs 196 (merged), 184, 194, 195 | Still bringing 184, 194, 195 up to date with `main` |
+| C | `session_01NCLextsXgyCvywdBWGv7zS` | Sync: PRs 196 (merged), 184, 194, 195 | Finished; 184, 194, 195 rerun by the manager, wait for the two-phone test |
 | D | `session_01NCLextTDhub3CXVLPUxzwy` | Account gate 206, search 212, calculator 215, birth story 221 | Finished, all merged |
 | E | `session_01NCLextYwFbuCPiMQS7WVX9` | Wave 2: PRs 201, 202, 204, 205, 208, 209; onboarding draft 222 | Finished; 222 waits for Anton's look |
 | F | `session_01NCLexvwd4uDrd5x61HERa3` | Wave 3: checklist 213; sample weeks draft 216 | Finished; 216 waits for the reviewer |
 | G | `session_01NCLextaHcKL5VDrKK31rJf` | Public pages: PRs 218, 219 | Finished, all merged |
 | H | `session_01NCLextk2kcd1EwntfVLmzu` | Error counter 226, data notice and retention 227 | Finished, built; waits for migrations |
 
-The manager session of 19 and 20 December was `session_01NCLexxLDPYEyL2gz8sg8V5`. It reruns PRs 184, 194 and 195 when worker C reports and records the result on those pull requests.
+The manager session of 19 and 20 December was `session_01NCLexxLDPYEyL2gz8sg8V5`. Its rerun results are comments on the pull requests.
 
 ## Needs Anton
 From the 19 and 20 December cloud session:
 1. Migrations 0018, 0019, 0020 on production with PRs 198, 200, 210: three rounds (migrate, check, merge, check live), run by a local Opus session with Anton. The full prompt was given on 20 December. Expected heads: 198 `619afd2`, 200 `5fcae1d`, 210 `6227ab8`. Afterwards tell the manager which rounds are done. Then 0021 and 0022 with PRs 226 and 227.
-2. Two-phone test for PR 184: edit and delete the same note on two phones, PIN on and off. Wait until the manager says PR 184 is rerun (it is being brought up to date). It also unblocks PRs 194 and 195.
+2. Two-phone test for PR 184: edit and delete the same note on two phones, PIN on and off. It is rerun and ready (20 December 04:40 UTC). It also unblocks PRs 194 and 195.
 3. One real-phone check for PR 189: sign out with the switch on, airplane mode, open the emergency page. Read its six strings.
 4. Look at the live app and at one real phone: nobody has since 17 December. Install size, offline, the update notice and the account recheck all changed.
 5. The onboarding draft (PR 222): look at the four screenshots on the status page and say yes, no, or what to change.
@@ -123,7 +124,7 @@ Smaller:
 
 ## Still red
 - Nothing on `main`: `npm run verify -- --e2e all` passed on the content of `f25be21` (`343c423` plus PRs 221 and 223), Playwright 387/387.
-- PR 184 conflicts with `main` (a worker is resolving it). PR 186 (old pause) is replaced by PR 210 and can be closed.
+- PR 186 (old pause) is replaced by PR 210 and can be closed.
 - About 2 of 396 browser tests fail at random under full load (see "Found on the way, 19 December").
 - `npm run test:mysql` has run only in the manager's cloud container (MySQL 8.4), never against MariaDB.
 - On the laptop: port 3000 is used by another app, so `npm run verify -- --e2e` tests the wrong server there; e2e runs with the config copies in `C:/dev/.cache/embarazo.2.1/e2e/`.

@@ -98,7 +98,16 @@ test("the share card carries only what she picks, and nothing goes to the app's 
   expect(await whatsapp.getAttribute("href")).not.toContain("madrugada");
 
   const ours: string[] = [];
-  const watch = (request: Request) => { if (new URL(request.url()).origin === new URL(page.url()).origin) ours.push(request.url()); };
+  // Requests that could carry her text. The app's own build files under
+  // /_next/static/ are fixed URLs fetched with GET and no body (Next loads
+  // `_buildManifest.js` late, which failed this test 1 run in 393 under load);
+  // a GET of one is counted only if its URL carries a query string.
+  const watch = (request: Request) => {
+    const url = new URL(request.url());
+    if (url.origin !== new URL(page.url()).origin) return;
+    const buildFile = url.pathname.startsWith("/_next/static/") && request.method() === "GET" && url.search === "";
+    if (!buildFile) ours.push(request.url());
+  };
   context.on("request", watch);
   await share.getByLabel("Título").fill("Cómo llegó Ana");
   await share.getByLabel("Lo que querés compartir (opcional)").fill("Llegaste de madrugada.");

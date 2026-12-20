@@ -84,7 +84,7 @@ export default function ChecklistPage() {
         );
       })}
 
-      <TrimesterToDos current={profile.trimester} />
+      <TrimesterToDos current={profile.trimester} done={done} />
     </div>
   );
 }

@@ -1,16 +1,16 @@
-import { ComparisonSchema, validateContentArray } from "../content/schemas";
 import type { Comparison } from "../content/schemas";
 import rawComparisons from "./comparisons.json";
 
 // Familiar seeds/fruits help imagine growth, but neither fruit shape nor market
 // size is a measurement. Repeated fruit labels are intentional. Clinical cm/g
 // stay in weeks.ts; from week 20 these references suggest weight, not length.
-const { valid, errors } = validateContentArray(
-  "lib/seed/comparisons.json", rawComparisons as unknown[], ComparisonSchema,
-  (entry) => String(entry.week),
-);
-if (errors.length > 0) throw new Error(errors.join("\n"));
-export const COMPARISONS: Comparison[] = valid;
+//
+// Plan item 1.9: validated at BUILD time only (`npm run validate:content`, run
+// by `prebuild`, and lib/seed/seedContent.test.ts). Hoy's week hero imports
+// this file, so validating here put the schemas and zod in the first screen's
+// JavaScript. `import type` above is erased; nothing from the schema module
+// reaches the browser.
+export const COMPARISONS = rawComparisons as Comparison[];
 const BY_WEEK = new Map(COMPARISONS.map((entry) => [entry.week, entry]));
 /** No fruit before week 4; week 3 is microscopic. Invalid/missing rows are null. */
 export function comparisonFor(week: number): Comparison | null {

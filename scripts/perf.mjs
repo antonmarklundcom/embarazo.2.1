@@ -6,9 +6,17 @@
 // Uses the pre-installed Chromium at /opt/pw-browsers/chromium when present
 // (same convention as scripts/gen-screenshots.mjs); otherwise lets Lighthouse
 // launch its own Chrome via chrome-launcher.
+//
+// Plan item 1.9: measure the real screens. The server runs with
+// AUTH_REQUIRE_ACCOUNT=false, as the Playwright suite does (playwright.config.ts).
+// Without it, a fresh visit to `/` was sent by the account gate to
+// /cuenta?returnTo=%2F, and the score measured that redirect: whether Hoy's
+// JavaScript ran before it was a race, so the same build scored ~80 or 100.
+// A run that ends anywhere but the URL it asked for now FAILS, loudly, instead
+// of being counted. Each URL's figures are the median of 3 runs.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -89,6 +97,8 @@ function runLighthouseOnce(url) {
       `lighthouse produced unparseable output for ${url}: ${result.stderr?.slice(0, 2000) ?? result.stdout?.slice(0, 500)}`
     );
   }
+  const redirected = redirectProblem(url, report.finalDisplayedUrl ?? report.finalUrl);
+  if (redirected) throw new Error(redirected);
   const perf = report.categories?.performance?.score;
   const lcp = report.audits?.["largest-contentful-paint"]?.numericValue;
   const cls = report.audits?.["cumulative-layout-shift"]?.numericValue;
@@ -103,6 +113,20 @@ function runLighthouseOnce(url) {
     throw new Error(`lighthouse report for ${url} is missing expected audits`);
   }
   return { performance: perf * 100, lcp, cls, tbt };
+}
+
+/**
+ * Null when Lighthouse measured the page it was sent to; otherwise the reason.
+ * Compared by pathname: a redirect to another screen is a measurement of that
+ * screen (or of the redirect), never of the one asked for.
+ */
+export function redirectProblem(requested, finalUrl) {
+  if (!finalUrl) return `lighthouse report for ${requested} does not say which page it measured`;
+  const want = new URL(requested);
+  const got = new URL(finalUrl, requested);
+  if (got.pathname === want.pathname) return null;
+  return `${want.pathname} was redirected to ${got.pathname}${got.search}; this run measured that page, not ${want.pathname}. ` +
+    "Is the server running with AUTH_REQUIRE_ACCOUNT=false?";
 }
 
 function evaluate(metric, actual) {
@@ -120,6 +144,8 @@ async function main() {
     cwd: ROOT,
     stdio: "inherit",
     shell: IS_WINDOWS,
+    // The screens themselves, not the account gate's redirect (header note).
+    env: { ...process.env, AUTH_REQUIRE_ACCOUNT: "false" },
   });
 
   const results = {};
@@ -191,7 +217,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

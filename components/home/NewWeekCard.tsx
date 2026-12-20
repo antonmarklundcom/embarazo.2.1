@@ -13,6 +13,7 @@ import {
   turnoverWeekday,
 } from "@/lib/newWeek";
 import { enableWeekStartNotice, readPushState } from "@/lib/push/client";
+import { WeekSummaryCard } from "@/components/home/WeekSummaryCard";
 
 // "Semana nueva" on Hoy — see `lib/newWeek.ts`.
 //
@@ -116,7 +117,7 @@ export function NewWeekCard({
         ×
       </button>
 
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Semana nueva
       </p>
       <h2 id="semana-nueva" className="mt-1 pr-10 text-xl font-black text-ink">
@@ -128,6 +129,9 @@ export function NewWeekCard({
           ? ". Tu bebé sigue creciendo: mirá sus medidas y la referencia de esta semana."
           : "."}
       </p>
+
+      {/* Plan 2.5: what she recorded last week; nothing when she recorded nothing. */}
+      <WeekSummaryCard week={week} lmpDate={lmpDate} />
 
       <Link
         href={`/semana/${week}`}

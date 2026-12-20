@@ -21,6 +21,16 @@ const GATES = [
   { name: "test-mysql", command: "npm run test:mysql" },
   { name: "validate-content", command: "npm run validate:content" },
   { name: "build", command: "npm run build", env: BUILD_ENV, skippable: true },
+  // Plan item 1.10: checks that read the build output, so they run right after
+  // it (a plain `npm test` skips them; a stale .next would mislead them). The
+  // install precache budget and per-page revisions, and the first-load script
+  // budget for Hoy. Skipped with the build.
+  {
+    name: "build-budgets",
+    command: "npx vitest run lib/sw/precacheBudget.test.ts lib/invariants/firstLoadBudget.test.ts",
+    env: { MIBEBE_CHECK_BUILD: "1" },
+    skippable: true,
+  },
 ];
 
 // Optional e2e gate, run after the build because `playwright test` serves the

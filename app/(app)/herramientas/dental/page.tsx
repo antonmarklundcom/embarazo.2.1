@@ -89,7 +89,7 @@ export default function DentalPage() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Lo que se dice, y lo que pasa
         </h2>
         {MYTHS.map((item) => (

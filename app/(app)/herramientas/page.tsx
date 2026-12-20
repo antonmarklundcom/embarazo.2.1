@@ -24,6 +24,8 @@ interface Tool {
   href: string;
   title: string;
   desc: string;
+  /** Plan 2.7: the sentence once the baby is born, when `desc` is about the bump. */
+  babyDesc?: string;
   icon: ToolIconName;
   tone: string;
   /**
@@ -133,8 +135,9 @@ const TOOLS: Tool[] = [
   },
   {
     href: "/herramientas/fotos",
-    title: "Diario de fotos",
+    title: "Fotos",
     desc: "Seguí el crecimiento de tu panza, semana a semana.",
+    babyDesc: "Guardá los recuerdos de tu bebé.",
     icon: "camera",
     tone: "bg-pastel-salvia",
   },

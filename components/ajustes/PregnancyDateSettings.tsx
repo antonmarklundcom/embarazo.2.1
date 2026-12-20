@@ -149,7 +149,7 @@ export function PregnancyDateSettings({
             onChange={(e) => { dueDraft.current.dirty = true; dueDraft.current.version++; setDueInput(e.target.value); }}
             className="mt-1 min-h-[44px] w-full rounded-tile border border-black/10 bg-cream px-3 py-2 focus:border-petrol focus:outline-none"
           />
-          <p className="mt-1 text-[11px] text-muted">
+          <p className="mt-1 text-xs text-muted">
             Calculamos tu última regla restando {gestationDays} días a esta fecha.
           </p>
         </div>

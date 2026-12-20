@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "postbuild": "node --experimental-strip-types scripts/sw-page-revisions.mts",
     "start": "next start",
     "lint": "eslint .",
     "test": "vitest run",
@@ -26,12 +27,14 @@
     "gen:og": "node scripts/gen-og.mjs",
     "gen:screenshots": "node scripts/gen-screenshots.mjs",
     "perf": "node scripts/perf.mjs",
-    "prebuild": "node --experimental-strip-types scripts/build-article-index.mts",
+    "prebuild": "node --experimental-strip-types scripts/build-article-index.mts && node --experimental-strip-types scripts/validate-content.mts && node --experimental-strip-types scripts/build-search-index.mts",
+    "gen:search-index": "node --experimental-strip-types scripts/build-search-index.mts",
     "gen:article-index": "node --experimental-strip-types scripts/build-article-index.mts",
     "gen:guarani-review": "node --experimental-strip-types scripts/gen-guarani-review.mts",
     "export:weeks": "node --experimental-strip-types scripts/export-weeks.mts",
     "smoke:live": "node scripts/smoke-live.mjs",
-    "gen:play-screenshots": "node scripts/gen-play-screenshots.mjs"
+    "gen:play-screenshots": "node scripts/gen-play-screenshots.mjs",
+    "gen:clinic-qr": "node --experimental-strip-types scripts/gen-clinic-qr.mts"
   },
   "dependencies": {
     "@auth/drizzle-adapter": "^1.11.3",

@@ -59,6 +59,7 @@ export function WeekHero({
   babies,
   role,
   weeklyOverview,
+  today,
 }: {
   week: number;
   weekPlusDay: string;
@@ -74,6 +75,8 @@ export function WeekHero({
   babies: BabyIdentity[];
   role: Role;
   weeklyOverview?: ReactNode;
+  /** Plan 2.11: the one "what today" action, between the week strip and the ring. */
+  today?: ReactNode;
 }) {
   const showFruit = useShowComparison();
   const themeId = useHeroTheme();
@@ -101,6 +104,8 @@ export function WeekHero({
       <div aria-hidden className="absolute inset-x-0 bottom-0 -z-10 h-28 bg-gradient-to-b from-transparent to-cream md:hidden" />
 
       <WeekStrip tone={dark ? "dark" : "light"} />
+
+      {today}
 
       <Link
         href={`/semana/${week}`}
@@ -140,7 +145,7 @@ export function WeekHero({
       </Link>
 
       <div className="mt-4 text-center">
-        <p className={`text-[12px] font-extrabold uppercase tracking-[1.6px] ${dark ? "text-white/85" : "text-ink/75"}`}>
+        <p className={`text-xs font-extrabold uppercase tracking-[1.6px] ${dark ? "text-white/85" : "text-ink/75"}`}>
           {weekPlusDay} semanas · {trimester}.º trimestre
         </p>
         <h1
@@ -156,7 +161,7 @@ export function WeekHero({
           </p>
         )}
         {notes.length > 0 && (
-          <p className={`mx-auto mt-2 max-w-xs text-[11px] leading-relaxed ${dark ? "text-white/80" : "text-ink/75"}`}>
+          <p className={`mx-auto mt-2 max-w-xs text-xs leading-relaxed ${dark ? "text-white/80" : "text-ink/75"}`}>
             {notes.join(" · ")}
           </p>
         )}

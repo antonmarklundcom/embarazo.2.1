@@ -19,6 +19,7 @@ import { SymptomInsight } from "@/components/SymptomInsight";
 // recording with it. Two surfaces that write the same field have to agree on
 // what each face means.
 import { MOODS, moodEmoji, moodLabel } from "@/lib/mood";
+import { isBirthStory } from "@/lib/journal/birthStory";
 
 function fmtDate(ts: number): string {
   return new Date(ts).toLocaleDateString("es-PY", {
@@ -100,7 +101,8 @@ export default function SintomasPage() {
     if (id) await softDelete("journalEntries", id);
   }
 
-  const list = notDeleted(entries);
+  // Plan 4.3: the birth story is a journal row with its own page.
+  const list = notDeleted(entries).filter((entry) => !isBirthStory(entry));
 
   return (
     <div className="space-y-5">
@@ -134,7 +136,7 @@ export default function SintomasPage() {
                 type="button"
                 onClick={() => setMood(active ? null : m.key)}
                 aria-pressed={active}
-                className={`flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 rounded-tile border px-1 py-2 text-[11px] transition ${
+                className={`flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 rounded-tile border px-1 py-2 text-xs transition ${
                   active
                     ? "border-petrol bg-petrol/5 text-petrol"
                     : "border-black/10 text-muted"
@@ -181,7 +183,7 @@ export default function SintomasPage() {
           className="mt-2 w-full rounded-tile border border-black/10 bg-cream px-3 py-2 text-sm focus:border-petrol focus:outline-none"
         />
         {isPinSet() && (
-          <p className="mt-1 text-[11px] text-muted">
+          <p className="mt-1 text-xs text-muted">
             🔒 Tu nota se guarda cifrada con tu PIN.
           </p>
         )}

@@ -3,6 +3,7 @@ import { db, wipeAllData } from "@/lib/db";
 import { clearPin } from "@/lib/crypto";
 import { clearOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { AUTH_STATUS_PATH } from "@/lib/auth/status";
+import { endPushForSignOut } from "@/lib/push/client";
 import { purgePrivateCaches } from "@/lib/sw/privateCaches";
 import { pauseSyncForDeviceWipe, resumeSyncAfterFailedWipe } from "./client";
 import { pausePhotoSyncForDeviceWipe, resumePhotoSyncAfterFailedWipe } from "@/lib/photos/client";
@@ -27,6 +28,7 @@ export async function deleteSignedInAccount(
     const result = await remove(status.accountId);
     if (result.deleted !== true) throw new AccountDeletionError(result.error || "No pudimos confirmar el borrado. Tus datos locales siguen guardados.");
     deleted = true;
+    await endPushForSignOut();
     // The server acknowledges deletion independently of whether its cookie POST
     // succeeded. Do not wipe the phone on an unconfirmed live session.
     const after = await fetch(AUTH_STATUS_PATH, { cache: "no-store" });

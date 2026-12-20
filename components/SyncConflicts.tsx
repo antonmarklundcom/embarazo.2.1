@@ -2,7 +2,8 @@
 
 import { useLiveQuery } from "dexie-react-hooks";
 
-import { canRestoreConflict, discardConflict, restoreConflict, unresolvedConflicts } from "@/lib/sync/client";
+import { canRestoreConflict, discardConflict, restoreConflict } from "@/lib/sync/client";
+import { unresolvedConflictsFor } from "@/lib/journal/birthStory";
 
 // BUILD-PLAN A3. "Journal-note conflicts are kept as a `conflicts` row and
 // surfaced, never silently dropped" — this is the surfacing half. Without a
@@ -20,8 +21,11 @@ function formatDate(ms: number): string {
   });
 }
 
-export function SyncConflicts() {
-  const conflicts = useLiveQuery(unresolvedConflicts, []);
+export function SyncConflicts({ birthStory = false }: { birthStory?: boolean } = {}) {
+  // Plan 4.3: a kept copy of her birth story shows on its own page only,
+  // never under the diary or the symptom log. PR 184: `unresolvedConflicts`
+  // also hides a kept copy that a later deletion has superseded.
+  const conflicts = useLiveQuery(() => unresolvedConflictsFor(birthStory), [birthStory]);
 
   if (!conflicts || conflicts.length === 0) return null;
 
@@ -49,7 +53,7 @@ export function SyncConflicts() {
                   En el otro teléfono esta nota se borró. Si recuperás la tuya, vuelve a aparecer en todos tus teléfonos.
                 </p>
               )}
-              <p className="text-[11px] text-muted">
+              <p className="text-xs text-muted">
                 Tu versión del {formatDate(conflict.localUpdatedAt)}
               </p>
               <p className="mt-1 whitespace-pre-wrap text-sm text-ink">

@@ -12,6 +12,7 @@ import {
   stageFor,
 } from "@/lib/baby/content";
 import { useImageLoaded } from "@/lib/hooks/useImageFailed";
+import { STORY_COPY } from "@/lib/i18n/es-PY/historia";
 import { RealisticPicture } from "@/components/RealisticPicture";
 import { realisticImage } from "@/lib/realisticImages";
 
@@ -58,7 +59,7 @@ export function BabyHome({ birthDate, now = Date.now() }: { birthDate: number; n
   return (
     <div className="space-y-4">
       <section aria-label="Tu bebé" className="overflow-hidden rounded-card bg-pastel-arena p-5 shadow-soft">
-        <p className="text-[11px] font-extrabold tracking-[1.6px] text-sand-text">YA NACIÓ · {born.toUpperCase()}</p>
+        <p className="text-xs font-extrabold tracking-[1.6px] text-sand-text">YA NACIÓ · {born.toUpperCase()}</p>
         <h1 className="mt-1 text-3xl font-black text-ink">Tu bebé tiene {babyAgeLabel(age)}</h1>
         <figure className="m-0 mt-4 flex justify-center">
           {/* Keep the existing decoded-image check and drawn offline fallback. */}
@@ -76,6 +77,14 @@ export function BabyHome({ birthDate, now = Date.now() }: { birthDate: number; n
           {!loaded && <StageFallback />}
         </figure>
       </section>
+
+      {/* Plan 4.3: one calm way in to her own account of the birth. */}
+      <Card title={STORY_COPY.cardTitle} tone="bg-white">
+        <p>{STORY_COPY.cardBody}</p>
+        <Link href="/herramientas/historia" className="inline-block min-h-[44px] py-2 font-bold text-petrol">
+          {STORY_COPY.cardLink} →
+        </Link>
+      </Card>
 
       <Card title="Vacunas" tone="bg-white">
         {VACCINE_LINES.map((line) => (

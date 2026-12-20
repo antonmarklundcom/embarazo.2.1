@@ -77,7 +77,7 @@ export function SyncStatusCard() {
   });
   return (
     <section className="rounded-card border border-line bg-white p-4 shadow-soft" aria-label="Estado de la copia en tu cuenta">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Copia en tu cuenta
       </p>
       <h2 className="mt-1 text-[15px] font-extrabold text-ink">

@@ -1,21 +1,16 @@
 "use client";
 
-import {
-  MAX_WEEK,
-  formatCompletedGestation,
-  getCompletedGestation,
-  getDueDate,
-  getRawWeek,
-  type DueDateMethod,
-} from "@/lib/pregnancy";
+import { formatCompletedGestation, type DueDateMethod } from "@/lib/pregnancy";
+import { formatDueDate, gestationSummary } from "@/lib/onboarding/dates";
+import { DATE_STEP_COPY } from "@/lib/i18n/es-PY/fechas";
 import type { OnboardingAnswers } from "@/lib/onboarding/progress";
 import { ROLE_LABELS } from "@/lib/roleCopy";
 
 import { BackButton, FIELD_CLASS, PrimaryButton } from "./controls";
 
 const METHOD_LABELS: Record<DueDateMethod, string> = {
-  lmp: "Última menstruación",
-  ecografia: "Ecografía (fecha probable de parto)",
+  lmp: DATE_STEP_COPY.methodLmp,
+  ecografia: DATE_STEP_COPY.methodEcografia,
   fiv: "FIV (transferencia de embrión)",
   conception: "Fecha de concepción conocida",
 };
@@ -92,11 +87,10 @@ export function LmpStep({
       {answers.method === "lmp" && (
         <>
           <label htmlFor="lmp" className="mt-4 block text-sm font-extrabold text-ink">
-            ¿Cuándo fue el primer día de tu última menstruación?
+            {DATE_STEP_COPY.lmpQuestion}
           </label>
           <p className="mt-1 text-xs text-muted">
-            Con esto calculamos tu semana de embarazo. Si no la recordás
-            exacta, poné lo más aproximado posible.
+            {DATE_STEP_COPY.lmpHint}
           </p>
           <input
             id="lmp"
@@ -113,11 +107,10 @@ export function LmpStep({
       {answers.method === "ecografia" && (
         <>
           <label htmlFor="due" className="mt-4 block text-sm font-extrabold text-ink">
-            ¿Cuál es tu fecha probable de parto?
+            {DATE_STEP_COPY.dueQuestion}
           </label>
           <p className="mt-1 text-xs text-muted">
-            La que te dio tu médico/a en la ecografía. Calculamos tu semana
-            a partir de ahí.
+            {DATE_STEP_COPY.dueHint}
           </p>
           <input
             id="due"
@@ -198,25 +191,18 @@ export function LmpStep({
  * Silent for a date the Continuar check would reject anyway.
  */
 function GestationPreview({ lmp }: { lmp: number | null }) {
-  if (lmp === null || Number.isNaN(lmp)) return null;
-  const now = Date.now();
-  if (lmp > now || getRawWeek(lmp, now) > MAX_WEEK) return null;
-
-  const gestation = getCompletedGestation(lmp, now);
-  const due = new Date(getDueDate(lmp)).toLocaleDateString("es-PY", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  // Same summary the public calculator shows (lib/onboarding/dates.ts).
+  const summary = gestationSummary(lmp);
+  if (!summary) return null;
 
   return (
     <p
       className="mt-4 rounded-tile bg-pastel-salvia px-3 py-2.5 text-sm text-ink"
       aria-live="polite"
     >
-      Estás de <strong>{formatCompletedGestation(gestation)}</strong>
-      {" "}(semana {gestation.weeks + 1}). Fecha probable de parto:{" "}
-      <strong>{due}</strong>.
+      Estás de <strong>{formatCompletedGestation(summary.gestation)}</strong>
+      {" "}(semana {summary.week}). Fecha probable de parto:{" "}
+      <strong>{formatDueDate(summary.dueDate)}</strong>.
     </p>
   );
 }

@@ -43,6 +43,8 @@ import {
 import { PregnancyDateSettings } from "@/components/ajustes/PregnancyDateSettings";
 import { RoleSettings } from "@/components/ajustes/RoleSettings";
 import { SettingsGroup } from "@/components/ajustes/SettingsGroup";
+import { SettingsIndex } from "@/components/ajustes/SettingsIndex";
+import { AJUSTES_GROUP_TITLE } from "@/lib/i18n/es-PY/ajustes";
 import { SituationSettings } from "@/components/ajustes/SituationSettings";
 
 // BUILD-PLAN A2 — the interactive half of /ajustes. The route's page.tsx is a
@@ -95,12 +97,6 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
         <PrivacyLine className="mt-1" />
       </header>
 
-      {/* Account block (A2). Server-rendered upstream: this file never sees a
-          session, a token or lib/server/*. */}
-      <SettingsGroup title="Cuenta">
-        {account}
-      </SettingsGroup>
-
       {/* K19-L1 — the language toggle sits directly under Cuenta, above every
           pregnancy setting, because a woman who cannot read this screen has to
           find it without reading it: first group, two buttons, each labelled in
@@ -112,41 +108,20 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
         </SettingsGroup>
       )}
 
-      {/* U11 — a second door into U7's theme sheet (the first is the ThemeChip
-          on the hero card itself). Shows the currently chosen theme's label;
-          tapping it opens the same sheet, which also holds the fruit-size
-          toggle. */}
-      <SettingsGroup title="Fondo de la semana">
-        <section className="rounded-card bg-white p-4 shadow-soft">
-          <button
-            type="button"
-            onClick={() => setThemeSheetOpen(true)}
-            className="flex min-h-[44px] w-full items-center justify-between gap-3 text-left"
-          >
-            <span>
-              <span className="block text-sm font-extrabold text-ink">
-                Fondo de la semana
-              </span>
-              <span className="mt-0.5 block text-xs text-muted">
-                Elegí el fondo del bebé y si querés ver la comparación de
-                tamaño con una fruta.
-              </span>
-            </span>
-            <span className="shrink-0 text-xs font-bold text-petrol">
-              {heroTheme(currentTheme).label} →
-            </span>
-          </button>
-        </section>
-        <ThemeSheet open={themeSheetOpen} onClose={() => setThemeSheetOpen(false)} />
-      </SettingsGroup>
+      {/* Plan 2.6: four groups, in this order, with links to each. A new
+          section goes into the group it belongs to; nothing new at the top
+          level. */}
+      <SettingsIndex />
 
-      {/* K7 — the Familia group. `/familia` shipped with E1 and was reachable
-          from nowhere in the app; this is the settings half of the fix. */}
-      <SettingsGroup title="Familia">
-        <FamiliaSettings />
-      </SettingsGroup>
-
-      <SettingsGroup title="Embarazo">
+      {/* 1. Tu embarazo. The próximo control first: it is what the control
+          reminders are scheduled from. */}
+      <SettingsGroup id="ajustes-embarazo" title={AJUSTES_GROUP_TITLE["ajustes-embarazo"]}>
+        <AppointmentSettings
+          mode={profile.mode}
+          nextAppointment={profile.nextAppointment}
+          companionAppointmentAt={companionAppointmentAt}
+          today={today}
+        />
         <ModeSettings mode={profile.mode} hasPregnancy={profile.hasPregnancy} />
         <RoleSettings role={profile.role} />
         <DepartmentSettings profileDepartment={profile.department} />
@@ -176,22 +151,42 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
           birthRecordedAt={profile.birthRecordedAt}
         />
         <BabyNamesSettings mode={profile.mode} babies={profile.babies} />
-        <AppointmentSettings
-          mode={profile.mode}
-          nextAppointment={profile.nextAppointment}
-          companionAppointmentAt={companionAppointmentAt}
-          today={today}
-        />
+
+        {/* U11 — a second door into U7's theme sheet (the first is the
+            ThemeChip on the hero card itself). Shows the currently chosen
+            theme's label; tapping it opens the same sheet, which also holds
+            the fruit-size toggle. */}
+        <section className="rounded-card bg-white p-4 shadow-soft">
+          <button
+            type="button"
+            onClick={() => setThemeSheetOpen(true)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-3 text-left"
+          >
+            <span>
+              <span className="block text-sm font-extrabold text-ink">
+                Fondo de la semana
+              </span>
+              <span className="mt-0.5 block text-xs text-muted">
+                Elegí el fondo del bebé y si querés ver la comparación de
+                tamaño con una fruta.
+              </span>
+            </span>
+            <span className="shrink-0 text-xs font-bold text-petrol">
+              {heroTheme(currentTheme).label} →
+            </span>
+          </button>
+        </section>
+        <ThemeSheet open={themeSheetOpen} onClose={() => setThemeSheetOpen(false)} />
       </SettingsGroup>
 
-      {/* B5. B4 left "Notificaciones" unrendered until this landed; this is
+      {/* 2. Avisos. B5. B4 left "Notificaciones" unrendered until this landed; this is
           the section it was holding open. PushSettings owns its own heading
           rather than sitting inside <SettingsGroup>, because it renders
           nothing at all in a deployment with no VAPID keys — and a group
           wrapper would leave an empty "NOTIFICACIONES" header behind, which is
           the exact thing B4's comment warns against. */}
       <PushSettings
-        groupTitle="Notificaciones"
+        groupTitle={AJUSTES_GROUP_TITLE.avisos}
         companionAppointmentAt={companionAppointmentAt}
         companionDueDate={companionView?.snapshot?.dueDate ?? null}
       />
@@ -199,25 +194,34 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
       {/* K8: only rendered when this device is accompanying somebody. */}
       <CompanionReminderSettings view={companionView} />
 
-      {/* K4: renders nothing when the deployment has no photo storage or the
-          user has no account — an opt-in for something that cannot happen is a
-          broken switch, not a choice. */}
-      <PhotoBackupSettings groupTitle="Tus fotos" />
+      {/* 3. Cuenta y familia. Account block (A2): server-rendered upstream,
+          this file never sees a session, a token or lib/server/*. */}
+      <SettingsGroup id="ajustes-cuenta" title={AJUSTES_GROUP_TITLE["ajustes-cuenta"]}>
+        {account}
 
-      <SettingsGroup title="Privacidad">
+        {/* K7 — `/familia` shipped with E1 and was reachable from nowhere in
+            the app; this is the settings half of the fix. */}
+        <FamiliaSettings />
+
+        {/* E3: the growth surface that matters here — a WhatsApp message from
+            somebody you trust, not a store search. Renders nothing when there
+            is no app URL to send anyone to. */}
+        <InviteFriend />
+      </SettingsGroup>
+
+      {/* 4. Privacidad y datos. */}
+      <SettingsGroup id="ajustes-datos" title={AJUSTES_GROUP_TITLE["ajustes-datos"]}>
         <FaqLinkCard />
 
         <PinSettings />
 
         <PrivacyNotices />
-      </SettingsGroup>
 
-      {/* E3: the growth surface that matters here — a WhatsApp message from
-          somebody you trust, not a store search. Renders nothing when there is
-          no app URL to send anyone to. */}
-      <InviteFriend />
+        {/* K4: renders nothing when the deployment has no photo storage or
+            the user has no account — an opt-in for something that cannot
+            happen is a broken switch, not a choice. */}
+        <PhotoBackupSettings />
 
-      <SettingsGroup title="Datos">
         <BackupSettings />
 
         {/* Install prompt (P1.1) — hides itself once installed/unavailable */}

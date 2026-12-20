@@ -13,6 +13,7 @@ import { composeAllowedNotification } from "@/lib/push/compose";
 import { readNotificationPolicy } from "@/lib/push/notificationPolicy";
 import { repairPrecache } from "@/lib/sw/repair";
 import { revisionedPages } from "@/lib/sw/pageRevision";
+import { pageRoutesFor } from "@/lib/sw/pageRoutes";
 import { upcomingWeekPictureUrls } from "@/lib/sw/weekPictures";
 import {
   PUSH_TEST_CACHE,
@@ -30,83 +31,31 @@ declare global {
 
 declare const self: ServiceWorkerGlobalScope;
 
-// __SW_MANIFEST only contains build-time static assets (JS/CSS chunks,
-// public/ files) — prerendered page ROUTES are served by the Next.js
-// server per-request and are never added to it automatically, even
-// though they're statically generated. List them explicitly so the app
-// shell, all 42 /semana/[n] pages, and the guías are genuinely precached
-// and available offline on first install (not just after a visit).
-const pageRoutes: string[] = [
-  "/",
-  "/guias",
-  "/herramientas",
-  "/herramientas/resumen",
-  "/planeando",
-  "/planeando/checklist",
-  // D3 food lookup: explicitly precached like the weeks/guías so "¿Puedo
-  // comer...?" works fully offline from first install, not just after a
-  // visit — it's meant to be reachable with zero network, ever.
-  "/herramientas/comer",
-  // E6: the questions people ask before trusting an app with a pregnancy.
-  // Needing signal to read the answer is a bad first impression.
-  "/preguntas",
-  // D2: the dental screen is pure reading with no state, and the place it is
-  // most useful is a waiting room with no signal.
-  "/herramientas/dental",
-  // U3: the flag is runtime (useFlag), but the route itself is static and
-  // renders its own honest empty state when the flag is off — precached
-  // unconditionally like the other tool pages above.
-  "/recomendados",
-  // R0-2: README documents both of these as precached, but neither was
-  // actually in this list. A phone that installs the app and goes offline
-  // before ever opening them got the generic /offline fallback instead —
-  // for /emergencia (SOS numbers, alarm signs, saved contacts) that is the
-  // worst possible page to fail on.
-  "/emergencia",
-  "/derechos",
-  // The same gap, one level down (docs/log/r0-2.md flagged it and left it for
-  // a maintainer call): the two timers a woman reaches for when something may
-  // be wrong, and the carné she hands over at the guardia. All three are
-  // "use client" pages whose data is already on the phone (Dexie), so the only
-  // thing standing between them and a cold, signal-less first open was this
-  // list. Contracciones and Pataditas now carry their own alarm (preterm
-  // contractions, 2 hours without 10 movements) — an alarm that only exists
-  // with signal is not one.
-  "/herramientas/contracciones",
-  "/herramientas/pataditas",
-  "/herramientas/carne",
-  // KNOWN-ISSUES R0-2 (#10): the README listed these five as working offline
-  // while only the three above were precached, so a phone that installed the
-  // app and went offline before ever opening them got /offline. Decision, by
-  // evidence rather than by wording: precache them. Each is a static
-  // "use client" page with no server-side session, cookie or fetch in its
-  // render (no getSession/cookies/headers/dynamic, no notFound/redirect), so
-  // the HTML the install downloads is the same for everyone and carries no
-  // account data; the data it shows is read from Dexie after hydration. The
-  // account gate (components/AccountEntryGate.tsx) still decides who may see
-  // that data: offline it admits only a device with a verified account
-  // (`verifiedOfflineAccountId`), and anyone else gets its "unavailable"
-  // panel, never the cached shell's contents. Nothing here matches
-  // PRIVATE_NAVIGATION (admin|familia|cuenta|ajustes), whose pages render
-  // somebody's account and stay NetworkOnly.
-  "/herramientas/sintomas",
-  "/herramientas/diario",
-  "/herramientas/fotos",
-  "/herramientas/peso",
-  "/herramientas/checklist",
-  // "Para conversar": fixed question cards plus a localStorage list of ids, a
-  // static "use client" page with no session, cookie or fetch in its render.
-  // Precached like dental, so it opens on a couch with no signal.
-  "/herramientas/conversar",
-  // Night run item 5: the "Mi semana" app shortcut opens /semana, which sends
-  // her on to her current week from Dexie — offline too.
-  "/semana",
-  ...Array.from(
-    { length: MAX_WEEK - MIN_WEEK + 1 },
-    (_, i) => `/semana/${MIN_WEEK + i}`,
-  ),
-  ...ARTICLE_INDEX.map((a) => `/guias/${a.slug}`),
-];
+// The pages precached by URL, and why each one is: lib/sw/pageRoutes.ts.
+const pageRoutes: string[] = pageRoutesFor(
+  { min: MIN_WEEK, max: MAX_WEEK },
+  ARTICLE_INDEX.map((a) => a.slug),
+);
+
+// Plan item 1.4 follow-up — each page's revision comes from its own
+// prerendered HTML (build id removed), so a deploy that leaves a page
+// unchanged does not make every phone download it again. The pages only exist
+// after `next build` prerenders, which is after this worker is bundled, so the
+// postbuild step `scripts/sw-page-revisions.mts` replaces the placeholder below
+// in public/sw.js with the JSON map {route: revision}; it FAILS the build if a
+// page is missing or the placeholder is not found exactly once. If the worker
+// was built without that step (a bare `next build`), the parse fails and every
+// page falls back to the build-wide revision: always correct, just not
+// incremental. Parsed rather than compared, so the minifier cannot fold it.
+const PAGE_REVISIONS_JSON = "__MIBEBE_PAGE_REVISIONS__";
+function readPageRevisions(): Record<string, string> | null {
+  try {
+    const parsed: unknown = JSON.parse(PAGE_REVISIONS_JSON);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : null;
+  } catch {
+    return null;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // K14 — what the cache is not allowed to hold
@@ -131,10 +80,9 @@ const pageRoutes: string[] = [
 // honest answer: this screen needs the server, and there is nothing safe to
 // show without it.
 //
-// `lib/invariants/swCache.test.ts` reads these two constants back out of this
-// file and fails if an API route that reads a session is not covered by the
-// first one. Adding a route is how this regresses, so adding a route is what
-// the test watches.
+// `lib/invariants/swCache.test.ts` reads these constants back out of this
+// file. Since plan item 1.5 it asserts the default: every API route outside
+// PUBLIC_API is NetworkOnly, and no route in PUBLIC_API reads a session.
 
 /**
  * API paths whose response is scoped to whoever is signed in.
@@ -148,6 +96,21 @@ const pageRoutes: string[] = [
  */
 export const SESSION_BEARING_API =
   /^\/api\/v1\/(sync|sharing|photos|auth-status|ai|push|mis-preguntas)(\/|$)/;
+
+/**
+ * Plan item 1.5 — the only `/api/v1/` answers the worker may keep.
+ *
+ * Private by default: every other `/api/v1/` request is NetworkOnly, so a new
+ * route that reads the session is never cached across accounts while somebody
+ * remembers to add it to `SESSION_BEARING_API` above (which stays, as the named
+ * record of the routes known to be private). Each path here is the same for
+ * everyone and carries nothing about the person asking: the feature flags,
+ * the placements, the directory, the public questions and a daily poll's
+ * results (`GET /api/v1/poll/<questionId>`). Widening this list is a privacy
+ * decision; `lib/invariants/swCache.test.ts` pins it.
+ */
+export const PUBLIC_API =
+  /^\/api\/v1\/(flags|placements|directory|preguntas|poll\/[^/]+)$/;
 
 /**
  * Pages that render somebody's account, family or admin panel.
@@ -182,12 +145,30 @@ const assetPictures = new CacheFirst({
   plugins: [new ExpirationPlugin({ maxEntries: 200, maxAgeSeconds: 30 * DAY_SECONDS, purgeOnQuotaError: true })],
 });
 
+// Network first, so after a deploy she searches the index that matches the
+// pages (a withdrawn guide is not findable); the kept copy only when offline.
+const searchIndex = new NetworkFirst({
+  cacheName: "mibebe-busqueda",
+  networkTimeoutSeconds: 3,
+  plugins: [new ExpirationPlugin({ maxEntries: 1, purgeOnQuotaError: true })],
+});
+
 const serwist = new Serwist({
   // Pages carry a per-build revision (lib/sw/pageRevision.ts). Bare URLs were
   // never refreshed after the first install, so a phone kept HTML whose chunks
   // the next deploy had deleted and the app stopped loading.
-  precacheEntries: [...BUILD_MANIFEST, ...revisionedPages(pageRoutes, BUILD_MANIFEST)],
-  skipWaiting: true,
+  precacheEntries: [...BUILD_MANIFEST, ...revisionedPages(pageRoutes, BUILD_MANIFEST, readPageRevisions())],
+  // Plan item 1.4 — calm updates. A new worker installs and then WAITS while
+  // an older one controls an open tab; `components/UpdateToast.tsx` offers
+  // "Hay una versión nueva · Actualizar", and only her tap sends the
+  // `SKIP_WAITING` message (Serwist handles it when this is false; /reparar
+  // sends the same message). Otherwise it takes over at the next cold start,
+  // when no tab is left. It used to take over mid-session, under a page whose
+  // JavaScript belonged to the previous build.
+  skipWaiting: false,
+  // Still claims tabs when it activates: on a first install, so the page that
+  // installed it works offline at once; after her tap, so every tab moves to
+  // the new worker together.
   clientsClaim: true,
   navigationPreload: true,
   runtimeCaching: [
@@ -224,6 +205,15 @@ const serwist = new Serwist({
         !sameOrigin && url.searchParams.has("X-Amz-Signature"),
       handler: new NetworkOnly(),
     },
+    // Plan item 1.5: private by default. Any same-origin `/api/v1/` request
+    // outside PUBLIC_API is NetworkOnly, so it can never reach the public rule
+    // below or `defaultCache`'s NetworkFirst `apis` cache. A route added
+    // tomorrow is private until somebody decides otherwise.
+    {
+      matcher: ({ url, sameOrigin }) =>
+        sameOrigin && url.pathname.startsWith("/api/v1/") && !PUBLIC_API.test(url.pathname),
+      handler: new NetworkOnly(),
+    },
     // Network-first with cached fallback for the public read APIs (spec §9).
     //
     // K20 put `/api/v1/preguntas` here rather than leaving it to
@@ -233,17 +223,14 @@ const serwist = new Serwist({
     // `/api/v1/mis-preguntas` reads the session and is covered by the
     // NetworkOnly rule above — which is the whole reason the two are separate
     // paths.
+    //
+    // I5/U1: the feature flags are here because `useFlag` must never blank a
+    // render, so an offline device wants its last known answer rather than a
+    // failed fetch falling back to the default and hiding a rail it had
+    // yesterday. Plan item 1.5 adds a daily poll's results, which used to fall
+    // through to `defaultCache` and are the same for everyone.
     {
-      matcher: ({ url }) =>
-        url.pathname === "/api/v1/placements" ||
-        url.pathname === "/api/v1/directory" ||
-        url.pathname === "/api/v1/preguntas" ||
-        // I5/U1: the feature flags. Same everywhere, cheap, and the reason it
-        // is here rather than left to `defaultCache` is the hook's promise —
-        // `useFlag` must never blank a render, so an offline device wants its
-        // last known answer rather than a failed fetch falling back to the
-        // default and hiding a rail it had yesterday.
-        url.pathname === "/api/v1/flags",
+      matcher: ({ url, sameOrigin }) => sameOrigin && PUBLIC_API.test(url.pathname),
       handler: new NetworkFirst({
         cacheName: "mibebe-api",
         networkTimeoutSeconds: 5,
@@ -272,6 +259,14 @@ const serwist = new Serwist({
         (/^\/assets\/semanas\/bebe-\d+\.webp$/.test(url.pathname) ||
           /^\/assets\/comparaciones\/[a-z0-9-]+\.webp$/.test(url.pathname)),
       handler: weekPictures,
+    },
+    // Plan item 4.4: the offline search index. Not in the install precache;
+    // kept the first time she opens search, fetched fresh when online and
+    // served from the phone when not. It is one static file, the
+    // same for everyone; her query never reaches the network.
+    {
+      matcher: ({ url, sameOrigin }) => sameOrigin && url.pathname === "/search-index.json",
+      handler: searchIndex,
     },
     // Plan item 1.1: every other picture under /assets (the realistic renders
     // in /assets/img, exercises, articles) — cached the first time it is
@@ -356,7 +351,7 @@ async function currentWeekForWarm(): Promise<number | null> {
   return birthDate === null ? week : null;
 }
 
-async function warmWeekPictures(event: FetchEvent): Promise<void> {
+async function warmWeekPictures(event: ExtendableEvent): Promise<void> {
   const week = await currentWeekForWarm();
   if (week === null) return;
   const now = Date.now();
@@ -388,6 +383,19 @@ self.addEventListener("fetch", (event: FetchEvent) => {
   lastWarmAttempt = now;
   warming = warmWeekPictures(event).catch(() => undefined).finally(() => { warming = null; });
   event.waitUntil(warming);
+});
+
+// And once when this worker activates. On a first install the page may have
+// finished all its requests before the worker took control, and then no
+// request would reach it until the next tap or app open. Activation waits for
+// this at most ACTIVATE_WARM_MAX_MS; whatever is left is retried on the next
+// request.
+const ACTIVATE_WARM_MAX_MS = 5_000;
+self.addEventListener("activate", (event: ExtendableEvent) => {
+  if (warming) return;
+  lastWarmAttempt = Date.now();
+  warming = warmWeekPictures(event).catch(() => undefined).finally(() => { warming = null; });
+  event.waitUntil(Promise.race([warming, new Promise((resolve) => setTimeout(resolve, ACTIVATE_WARM_MAX_MS))]));
 });
 
 // After the warm-up listener, on purpose: in Chromium a `fetch` listener added

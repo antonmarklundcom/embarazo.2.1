@@ -12,7 +12,7 @@ import {
   saveSubscription,
   scheduleReminders,
 } from "@/lib/server/push";
-import { drizzlePushBackend } from "@/lib/server/pushBackend";
+import { drizzlePushBackend, UnknownPushSubscription } from "@/lib/server/pushBackend";
 import { AccountWriteDenied, withAccountWrite } from "@/lib/server/accountWrite";
 import { PUSH_CATEGORIES } from "@/lib/push/categories";
 import { isAllowedPushEndpoint } from "@/lib/push/endpoints";
@@ -142,6 +142,11 @@ async function handlePOST(req: NextRequest) {
   }
 
   const { endpoint, keys, categories, reminders, consejos } = parsed.data;
+  // Installed clients predate this header and retain their original upsert.
+  const mode = req.headers.get("X-Push-Mode");
+  if (mode !== null && mode !== "opt-in" && mode !== "refresh") {
+    return NextResponse.json({ error: "modo inválido" }, { status: 400, headers: HEADERS });
+  }
 
   // A session links the subscription to an account when there is one, so A5's
   // deletion removes it. Its absence is not an error.
@@ -162,6 +167,7 @@ async function handlePOST(req: NextRequest) {
   await withAccountWrite(database, owners, async (transaction) => {
   const backend = drizzlePushBackend(transaction, owners);
   await saveSubscription(backend, {
+    refreshOnly: mode === "refresh",
     endpoint,
     p256dh: keys.p256dh,
     auth: keys.auth,
@@ -184,6 +190,7 @@ async function handlePOST(req: NextRequest) {
   }
   });
   } catch (error) {
+    if (error instanceof UnknownPushSubscription) return unavailable();
     if (error instanceof AccountWriteDenied) return NextResponse.json({ error: "cuenta no disponible" }, { status: 401, headers: HEADERS });
     throw error;
   }

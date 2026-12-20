@@ -8,11 +8,43 @@ import { openHomeSection } from "./helpers/homeSections";
 
 const localInput = (daysAgo: number) => localDateInput(-daysAgo);
 
-test("before week 37 Hoy does not ask", async ({ page }) => {
+test("before week 37 Hoy does not ask, it only shows a quiet link", async ({ page }) => {
   // 245 days: 35+0, week 36.
   await completeOnboarding(page, { daysAgo: 245 });
   await expect(page.getByText("Tip de hoy")).toBeVisible();
   await expect(page.getByRole("region", { name: "¿Ya nació tu bebé?" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "¿Ya nació tu bebé?" })).toBeVisible();
+});
+
+test("before 22+0 there is no link, because no birth date could be accepted", async ({ page }) => {
+  // 150 days: 21+3, week 22.
+  await completeOnboarding(page, { daysAgo: 150 });
+  await expect(page.getByText("Tip de hoy")).toBeVisible();
+  await expect(page.getByRole("button", { name: "¿Ya nació tu bebé?" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "¿Ya nació tu bebé?" })).toHaveCount(0);
+});
+
+test("from 22+0 the quiet link on Hoy opens the form and records an early birth", async ({ page }) => {
+  // 210 days: 30+0, week 31.
+  await completeOnboarding(page, { daysAgo: 210 });
+  const link = page.getByRole("button", { name: "¿Ya nació tu bebé?" });
+  await link.click();
+  const card = page.getByRole("region", { name: "¿Ya nació tu bebé?" });
+  await expect(card).toBeVisible();
+  // "Todavía no" goes back to the quiet link, nothing saved.
+  await card.getByRole("button", { name: "Todavía no" }).click();
+  await expect(card).toHaveCount(0);
+  await link.click();
+  await card.getByLabel("¿Qué día nació?").fill(localInput(1));
+  await card.getByRole("button", { name: "Guardar la fecha" }).click();
+  await expect(page.getByRole("heading", { name: "Tu bebé tiene 1 día" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "¿Ya nació tu bebé?" })).toHaveCount(0);
+});
+
+test("from week 37 the card shows and the quiet link does not", async ({ page }) => {
+  await completeOnboarding(page, { daysAgo: 262 });
+  await expect(page.getByRole("region", { name: "¿Ya nació tu bebé?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "¿Ya nació tu bebé?" })).toHaveCount(0);
 });
 
 test("from week 37 she records the birth date, and can undo it from Ajustes", async ({ page }) => {

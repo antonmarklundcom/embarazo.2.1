@@ -71,7 +71,7 @@ export function CodigoStep({
 
   return (
     <div className="rounded-card bg-white p-5 shadow-soft">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Tu invitación
       </p>
       <h2 className="mt-1 text-lg font-black text-ink">Poné tu código</h2>

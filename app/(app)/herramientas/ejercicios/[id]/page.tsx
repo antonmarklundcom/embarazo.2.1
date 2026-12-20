@@ -52,7 +52,7 @@ export default async function EjercicioDetailPage({
       </header>
 
       <section className="rounded-card border border-line bg-white p-4">
-        <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+        <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
           Para qué sirve
         </h2>
         <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-ink/90">
@@ -104,7 +104,7 @@ export default async function EjercicioDetailPage({
       </section>
 
       <section className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4">
-        <h2 className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-terracotta">
+        <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-terracotta">
           Cuándo evitarlo
         </h2>
         <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-ink">
@@ -112,7 +112,7 @@ export default async function EjercicioDetailPage({
             <li key={reason}>{reason}</li>
           ))}
         </ul>
-        <h2 className="mt-3 text-[11px] font-extrabold uppercase tracking-[1.6px] text-terracotta">
+        <h2 className="mt-3 text-xs font-extrabold uppercase tracking-[1.6px] text-terracotta">
           Parar y consultar si aparece
         </h2>
         <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-ink">
@@ -122,7 +122,7 @@ export default async function EjercicioDetailPage({
         </ul>
       </section>
 
-      <p className="text-[11px] leading-relaxed text-muted">Fuente: {exercise.source}</p>
+      <p className="text-xs leading-relaxed text-muted">Fuente: {exercise.source}</p>
       <MedicalReviewByline />
     </article>
   );

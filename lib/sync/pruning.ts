@@ -68,8 +68,10 @@ export async function pruneRecoveryData(confirmedNow?: number, expectedAccountId
       }
     }
 
+    let localRows = pending.length;
     for (const store of SYNCED_STORES) {
       await instance.table<LocalRow, number>(store).toCollection().modify((row, context) => {
+        localRows += 1;
         const minimal = pruneRow(store, row, now);
         if (!minimal) return false;
         context.value = minimal;
@@ -77,6 +79,10 @@ export async function pruneRecoveryData(confirmedNow?: number, expectedAccountId
     }
     await instance.conflicts.where("resolved").equals(1)
       .filter((row) => expiredConflict(row, now)).modify({ localPayload: null });
+    // An empty phone (just wiped, or never used) gets no syncState row from a
+    // sweep: there is nothing to schedule, and a row written here after a
+    // device wipe would leave the wiped phone holding state again.
+    if (!current && localRows === 0) return;
     await state.put({ key: "default", lastPulledAt: 0, ...current, lastRecoveryPruneAt: wall });
   });
 }

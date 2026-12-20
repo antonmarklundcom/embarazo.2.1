@@ -1,4 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { drizzle } from "drizzle-orm/mysql2";
+import type { Connection } from "mysql2/promise";
+import { schema } from "./schema";
+import { dbOrNull } from "./db";
+import { revalidatePath } from "next/cache";
+import * as actions from "@/app/admin/actions";
+
+vi.mock("./db", () => ({
+  dbOrNull: vi.fn(),
+  db: () => dbOrNull(),
+  isDatabaseConfigured: () => true,
+}));
+vi.mock("./auth", () => ({
+  getSession: async () => ({ user: { id: "actor" } }),
+  isAuthAvailable: () => true,
+}));
+vi.mock("./account", () => ({}));
+vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("404"); } }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -114,5 +133,85 @@ describe("the admin panel cannot reach health content", () => {
       if (SERVER_MODULES.includes(path)) continue;
       expect(code(path), path).toContain("requireAdmin");
     }
+  });
+});
+
+// Exercise the actions, role read, storage adapters and audit validator over a
+// synthetic MySQL driver. The disposable-DB suite checks durable row contents.
+const repairs = [
+  ["revokeInvite", "invite_revoked"],
+  ["extendInvite", "invite_extended"],
+  ["answerQuestion", "question_approved"],
+  ["declineQuestion", "question_rejected"],
+  ["supportRevokeMembership", "member_revoked"],
+  ["supportRemoveDevice", "device_removed"],
+  ["supportRevokeSessions", "sessions_revoked"],
+  ["supportForceResync", "resync_forced"],
+  ["supportRestoreRecord", "record_restored"],
+] as const;
+
+function actionFixture(fail?: "change" | "audit" | "authorization") {
+  const events: string[] = [];
+  const entries: unknown[][] = [];
+  const form = new FormData();
+  const answer = "Una respuesta de prueba con suficiente texto para la validación.";
+  for (const [key, value] of Object.entries({
+    code: "invite", userId: "target", id: "membership", questionId: "question", answer,
+    subscriptionId: "device", store: "weightEntries", recordId: "record",
+  })) form.set(key, value);
+
+  const client = {
+    async query({ sql }: { sql: string }, params: unknown[] = []) {
+      if (sql.startsWith("select")) {
+        if (sql.includes("from `users`")) {
+          events.push("authorize");
+          return [[["actor", "actor@example.test", fail === "authorization" ? "user" : "admin"]], []];
+        }
+        if (sql.includes("from `pregnancyMembers`")) return [[["membership", "pregnancy", "target"]], []];
+        return [[["id"]], []];
+      }
+      const step = sql.startsWith("insert into `adminAudit`") ? "audit"
+        : /^(update|delete)/.test(sql) ? "change" : sql;
+      events.push(step);
+      if (step === fail) throw new Error("synthetic database failure");
+      if (step === "audit") entries.push(params);
+      return [{ affectedRows: 1 }, []];
+    },
+  };
+  const database = drizzle(client as unknown as Connection, { schema, mode: "default" });
+  vi.mocked(dbOrNull).mockReturnValue(database);
+  vi.mocked(revalidatePath).mockImplementation(() => { events.push("revalidate"); });
+  return { events, entries, form, answer };
+}
+
+describe.each(repairs)("%s", (name, action) => {
+  it("commits one change and one metadata-only audit before revalidation", async () => {
+    const { events, entries, form, answer } = actionFixture();
+    expect((await actions[name]({}, form)).ok).toBeTruthy();
+    expect(events).toEqual(["authorize", "begin", "change", "audit", "commit", "revalidate"]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toEqual(expect.arrayContaining(["actor", action]));
+    expect(JSON.stringify(entries)).not.toContain(answer);
+  });
+
+  it.each(["change", "audit"] as const)("rolls back a failing %s and returns a safe error", async (failure) => {
+    const { events, entries, form } = actionFixture(failure);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const result = await actions[name]({}, form);
+      expect(result.error).toBeTruthy();
+      expect(result.error).not.toContain("synthetic");
+      expect(log.mock.calls).toEqual([[JSON.stringify({ action, errorClass: "DrizzleQueryError" })]]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(events).toEqual(["authorize", "begin", "change", ...(failure === "audit" ? ["audit"] : []), "rollback"]);
+    expect(entries).toEqual([]);
+  });
+
+  it("propagates a non-admin 404 before starting the transaction", async () => {
+    const { events, form } = actionFixture("authorization");
+    await expect(actions[name]({}, form)).rejects.toThrow("404");
+    expect(events).toEqual(["authorize"]);
   });
 });

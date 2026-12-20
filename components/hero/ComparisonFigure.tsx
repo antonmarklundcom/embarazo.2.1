@@ -33,7 +33,7 @@ export function ComparisonFigure({ week, lengthCm, ink, boxPx = 96, illustrated 
         />
       )}
     </span>
-    <figcaption className="w-full text-center text-[11px] font-semibold leading-relaxed" style={{color:text}}>
+    <figcaption className="w-full text-center text-xs font-semibold leading-relaxed" style={{color:text}}>
       {ILLUSTRATION_CAPTION}
     </figcaption>
   </figure>;

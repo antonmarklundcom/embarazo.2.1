@@ -78,7 +78,7 @@ export function InviteStep({
 
   return (
     <div className="rounded-card bg-white p-5 shadow-soft">
-      <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+      <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
         Tu familia
       </p>
       <h2 className="mt-1 text-lg font-black text-ink">
@@ -116,7 +116,7 @@ export function InviteStep({
           <p className="mt-1 text-2xl font-black tracking-[3px] text-ink">
             {code}
           </p>
-          <p className="mt-1 text-[11px] text-muted">
+          <p className="mt-1 text-xs text-muted">
             Sirve una sola vez y vence en 14 días.
           </p>
 

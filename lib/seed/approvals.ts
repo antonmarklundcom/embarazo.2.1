@@ -1,13 +1,11 @@
-import {
-  ApprovalSchema,
-  ReviewerSchema,
-  validateContentArray,
-} from "../content/schemas";
 import { reviewFor, type ApprovalRegistry, type ShownReview } from "../content/approvals";
 import rawApprovals from "./approvals.json";
 import rawReviewers from "./reviewers.json";
 
-// F22 — the shipped review registry, validated once at import like every seed.
+// F22 — the shipped review registry. Validated at BUILD time only (plan 1.9):
+// `npm run validate:content`, which `prebuild` runs, and
+// lib/seed/seedContent.test.ts; Hoy loads this file, so validating it at
+// import shipped the content schemas to every phone.
 //
 // `reviewers.json` says who may be named; `approvals.json` says which exact
 // texts each of them signed and when (shapes in `lib/content/schemas.ts`, the
@@ -20,25 +18,9 @@ import rawReviewers from "./reviewers.json";
 // approved (`npm run validate:content` prints the hash it expects for any
 // item that has an approval with a different one).
 
-const reviewers = validateContentArray(
-  "lib/seed/reviewers.json",
-  rawReviewers as unknown[],
-  ReviewerSchema,
-);
-const approvals = validateContentArray(
-  "lib/seed/approvals.json",
-  rawApprovals as unknown[],
-  ApprovalSchema,
-  (entry) => entry.contentId,
-);
-const errors = [...reviewers.errors, ...approvals.errors];
-if (errors.length > 0) {
-  throw new Error(`Registro de revisiones inválido:\n${errors.join("\n")}`);
-}
-
 export const REVIEW_REGISTRY: ApprovalRegistry = {
-  reviewers: reviewers.valid,
-  approvals: approvals.valid,
+  reviewers: rawReviewers as unknown as ApprovalRegistry["reviewers"],
+  approvals: rawApprovals as unknown as ApprovalRegistry["approvals"],
 };
 
 /** The review to show for this exact text, or `null` when it has none that is current. */

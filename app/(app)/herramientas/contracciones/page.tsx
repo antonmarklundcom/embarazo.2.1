@@ -50,11 +50,22 @@ function fmtSec(sec: number): string {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
+/** "1 minuto y 5 segundos": the live region is heard, not read. */
+function spokenDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  const secs = s === 1 ? "1 segundo" : `${s} segundos`;
+  if (m === 0) return secs;
+  const mins = m === 1 ? "1 minuto" : `${m} minutos`;
+  return s === 0 ? mins : `${mins} y ${secs}`;
+}
+
 export default function ContraccionesPage() {
   const profile = useProfile();
   const [, setTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [announcement, setAnnouncement] = useState("");
 
   const entries = useLiveQuery(
     () => db().contractionEntries.orderBy("startedAt").reverse()
@@ -80,11 +91,13 @@ export default function ContraccionesPage() {
     setError("");
     try {
       const instance = db();
+      let started = false as boolean;
       await instance.transaction("rw", instance.contractionEntries, async () => {
         // A transaction also prevents a double tap/two tabs creating two timers.
         const existing = await instance.contractionEntries
           .filter((entry) => !entry.deletedAt && entry.inProgress === true).first();
         if (existing) return;
+        started = true;
         const startedAt = Date.now();
         const last = await instance.contractionEntries.orderBy("startedAt").reverse()
           .filter((entry) => !entry.deletedAt && !entry.inProgress).first();
@@ -95,6 +108,7 @@ export default function ContraccionesPage() {
           inProgress: true,
         });
       });
+      if (started) setAnnouncement("Cronómetro en marcha.");
     } catch {
       setError("No pudimos guardar el cronómetro. Probá de nuevo.");
     } finally {
@@ -108,14 +122,19 @@ export default function ContraccionesPage() {
     setError("");
     try {
       const instance = db();
+      // `as`: assigned inside the transaction callback, so not narrowed to null here.
+      let saved = null as number | null;
       await instance.transaction("rw", instance.contractionEntries, async () => {
         const row = await instance.contractionEntries.get(active.id!);
         if (!row || row.deletedAt || !row.inProgress) return;
+        const durationSec = Math.max(0, Math.round((Date.now() - row.startedAt) / 1000));
         await instance.contractionEntries.update(row.id!, {
-          durationSec: Math.max(0, Math.round((Date.now() - row.startedAt) / 1000)),
+          durationSec,
           inProgress: false,
         });
+        saved = durationSec;
       });
+      if (saved !== null) setAnnouncement(`Contracción guardada: duró ${spokenDuration(saved)}.`);
     } catch {
       setError("No pudimos guardar la duración. El cronómetro sigue disponible; probá de nuevo.");
     } finally {
@@ -164,16 +183,34 @@ export default function ContraccionesPage() {
             Empezar
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={stop}
-            disabled={busy}
-            className="flex h-40 w-40 flex-col items-center justify-center rounded-full bg-petrol text-white transition active:scale-[0.97] disabled:opacity-60"
-          >
-            <span className="text-3xl font-black">{fmtSec(elapsed)}</span>
-            <span className="mt-1 text-sm text-white/80">Parar</span>
-          </button>
+          // Plan 2.8: a stable name. The ticking seconds were part of the
+          // button's name, so a screen reader re-read a new label every second.
+          // The seconds sit on top of the button, not in it, so its visible
+          // text ("Parar") stays inside its name (WCAG 2.5.3).
+          <div className="relative h-40 w-40">
+            <button
+              type="button"
+              onClick={stop}
+              disabled={busy}
+              aria-label="Parar el cronómetro"
+              className="flex h-40 w-40 flex-col items-center justify-center rounded-full bg-petrol pt-12 text-white transition active:scale-[0.97] disabled:opacity-60"
+            >
+              <span className="text-sm text-white/80">Parar</span>
+            </button>
+            <span
+              aria-hidden="true"
+              data-testid="contraction-elapsed"
+              className="pointer-events-none absolute inset-x-0 top-[3.25rem] text-center text-3xl font-black text-white"
+            >
+              {fmtSec(elapsed)}
+            </span>
+          </div>
         )}
+        {/* Quiet: it speaks when the timer starts and when it stops, never
+            on the seconds in between. */}
+        <p role="status" aria-live="polite" className="sr-only">
+          {announcement}
+        </p>
         <p className="text-center text-xs text-muted">
           El cronómetro se guarda. Podés salir de esta pantalla y volver para pararlo.
         </p>
@@ -262,7 +299,7 @@ export default function ContraccionesPage() {
         </section>
       )}
 
-      <p className="text-[11px] leading-relaxed text-muted">
+      <p className="text-xs leading-relaxed text-muted">
         Esta herramienta es informativa. Si las contracciones son regulares y
         cada vez más seguidas, o ante cualquier duda, contactá a tu hospital o
         sanatorio.

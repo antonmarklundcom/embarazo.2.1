@@ -278,10 +278,17 @@ function affected(result: unknown): number {
 
 export function drizzleAccountExecutor(
   database: Database,
+  maintenance?: { deadline: number; failed: boolean },
 ): AccountDeleteExecutor {
+  // Gate every statement, including the two-query cleanup methods. If a
+  // driver call overruns, roll back instead of starting the next statement.
+  function connection() {
+    if (maintenance && performance.now() >= maintenance.deadline) throw new Error("deadline");
+    return database;
+  }
   return {
     async markDeleting(userId) {
-      await database
+      await connection()
         .update(users)
         .set({
           deletedAt: sql`coalesce(${users.deletedAt}, now(3))`,
@@ -291,7 +298,7 @@ export function drizzleAccountExecutor(
     },
 
     async ownedPregnancyIds(userId) {
-      const rows = await database
+      const rows = await connection()
         .select({ id: pregnancies.id })
         .from(pregnancies)
         .where(eq(pregnancies.ownerUserId, userId));
@@ -299,7 +306,7 @@ export function drizzleAccountExecutor(
     },
 
     async emailOf(userId) {
-      const rows = await database
+      const rows = await connection()
         .select({ email: users.email })
         .from(users)
         .where(eq(users.id, userId))
@@ -309,26 +316,26 @@ export function drizzleAccountExecutor(
 
     async deleteSyncRecords(userId) {
       return affected(
-        await database.delete(syncRecords).where(eq(syncRecords.userId, userId)),
+        await connection().delete(syncRecords).where(eq(syncRecords.userId, userId)),
       );
     },
 
     async deleteAccounts(userId) {
       return affected(
-        await database.delete(accounts).where(eq(accounts.userId, userId)),
+        await connection().delete(accounts).where(eq(accounts.userId, userId)),
       );
     },
 
     async deleteSessions(userId) {
       return affected(
-        await database.delete(sessions).where(eq(sessions.userId, userId)),
+        await connection().delete(sessions).where(eq(sessions.userId, userId)),
       );
     },
 
     async deleteVerificationTokens(email) {
       if (!email) return 0;
       return affected(
-        await database
+        await connection()
           .delete(verificationTokens)
           .where(
             inArray(verificationTokens.identifier, [
@@ -340,7 +347,7 @@ export function drizzleAccountExecutor(
     },
 
     async pushEndpointsOf(userId) {
-      const rows = await database
+      const rows = await connection()
         .select({ endpoint: pushSubscriptions.endpoint })
         .from(pushSubscriptions)
         .where(eq(pushSubscriptions.userId, userId));
@@ -350,7 +357,7 @@ export function drizzleAccountExecutor(
     async deletePushReminders(endpoints) {
       if (endpoints.length === 0) return 0;
       return affected(
-        await database
+        await connection()
           .delete(pushReminders)
           .where(inArray(pushReminders.endpoint, endpoints)),
       );
@@ -358,7 +365,7 @@ export function drizzleAccountExecutor(
 
     async deletePushSubscriptions(userId) {
       return affected(
-        await database
+        await connection()
           .delete(pushSubscriptions)
           .where(eq(pushSubscriptions.userId, userId)),
       );
@@ -366,7 +373,7 @@ export function drizzleAccountExecutor(
 
     async anonymiseAiGenerations(userId) {
       return affected(
-        await database
+        await connection()
           .update(aiGenerations)
           .set({ userId: ERASED_AI_USER })
           .where(eq(aiGenerations.userId, userId)),
@@ -381,7 +388,7 @@ export function drizzleAccountExecutor(
               inArray(pregnancyMembers.pregnancyId, pregnancyIds),
             )
           : eq(pregnancyMembers.userId, userId);
-      return affected(await database.delete(pregnancyMembers).where(clause));
+      return affected(await connection().delete(pregnancyMembers).where(clause));
     },
 
     async deleteInvites(userId, pregnancyIds) {
@@ -392,20 +399,20 @@ export function drizzleAccountExecutor(
       if (pregnancyIds.length > 0) {
         clauses.push(inArray(invites.pregnancyId, pregnancyIds));
       }
-      return affected(await database.delete(invites).where(or(...clauses)));
+      return affected(await connection().delete(invites).where(or(...clauses)));
     },
 
     async deleteCompanionSnapshots(pregnancyIds) {
       if (pregnancyIds.length === 0) return 0;
       return affected(
-        await database
+        await connection()
           .delete(companionSnapshots)
           .where(inArray(companionSnapshots.pregnancyId, pregnancyIds)),
       );
     },
 
     async deletePhotoBlobs(userId) {
-      const rows = await database
+      const rows = await connection()
         .select({
           store: photoBlobs.store,
           recordId: photoBlobs.recordId,
@@ -426,12 +433,27 @@ export function drizzleAccountExecutor(
       // provider confirms.
       let deleted = 0;
       for (const row of rows) {
-        if (!(await deleteObject(userId, row.objectKey))) continue;
+        // The orphan and upload queues retain every unconfirmed key. Leave
+        // room for the provider's ten-second timeout on a scheduled run.
+        if (maintenance && performance.now() + 10_000 >= maintenance.deadline) {
+          maintenance.failed = true;
+          break;
+        }
+        try {
+          if (!(await deleteObject(userId, row.objectKey))) {
+            if (maintenance) maintenance.failed = true;
+            continue;
+          }
+        } catch (error) {
+          if (!maintenance) throw error;
+          maintenance.failed = true;
+          continue;
+        }
         // DELETE is not revocation of an already issued PUT capability. Keep
         // its payload-free retry key even after expiry and a successful DELETE.
         if (isUploadIntentStore(row.store)) continue;
         deleted += affected(
-          await database
+          await connection()
             .delete(photoBlobs)
             .where(
               and(
@@ -447,7 +469,7 @@ export function drizzleAccountExecutor(
 
     async deleteCommunityQuestions(userId) {
       return affected(
-        await database
+        await connection()
           .delete(communityQuestions)
           .where(eq(communityQuestions.askedByUserId, userId)),
       );
@@ -456,7 +478,7 @@ export function drizzleAccountExecutor(
     async deleteCompanionTasks(pregnancyIds) {
       if (pregnancyIds.length === 0) return 0;
       return affected(
-        await database
+        await connection()
           .delete(companionTasks)
           .where(inArray(companionTasks.pregnancyId, pregnancyIds)),
       );
@@ -466,13 +488,13 @@ export function drizzleAccountExecutor(
       // `or` with an empty `inArray` is a SQL error, so the two halves are
       // issued separately when there is no pregnancy to match.
       const sent = affected(
-        await database
+        await connection()
           .delete(companionCheers)
           .where(eq(companionCheers.fromUserId, userId)),
       );
       if (pregnancyIds.length === 0) return sent;
       const received = affected(
-        await database
+        await connection()
           .delete(companionCheers)
           .where(inArray(companionCheers.pregnancyId, pregnancyIds)),
       );
@@ -482,13 +504,13 @@ export function drizzleAccountExecutor(
     async deletePregnancies(pregnancyIds) {
       if (pregnancyIds.length === 0) return 0;
       return affected(
-        await database.delete(pregnancies).where(inArray(pregnancies.id, pregnancyIds)),
+        await connection().delete(pregnancies).where(inArray(pregnancies.id, pregnancyIds)),
       );
     },
 
     async deleteUser(userId) {
       return affected(
-        await database.delete(users).where(and(eq(users.id, userId))),
+        await connection().delete(users).where(and(eq(users.id, userId))),
       );
     },
   };
@@ -500,11 +522,9 @@ export function drizzleAccountExecutor(
 
 /**
  * Finish deletions that were started and not completed (a crash, a timeout, a
- * provider error mid-plan). Called by the scheduled dispatcher and before a
- * sign-in or sign-up for an address whose account is still marked.
- *
- * Bounded per call so a scheduler tick stays short; anything left waits for
- * the next one. Returns how many accounts were completed.
+ * provider error mid-plan). Sign-in and registration use this bounded,
+ * numeric path for an address whose account is still marked. Scheduled
+ * cleanup uses finishMaintenanceDeletions below.
  */
 export async function finishPendingDeletions(
   database: Database,
@@ -525,4 +545,45 @@ export async function finishPendingDeletions(
     await deleteAccountData(drizzleAccountExecutor(database), row.id);
   }
   return pending.length;
+}
+
+/** Separate from the numeric, email-scoped sign-in/registration contract. */
+export async function finishMaintenanceDeletions(database: Database, cutoff: Date, deadline: number): Promise<number> {
+  // Fairness is probabilistic: shuffle on each tick, including after rollback,
+  // so a broken batch has no fixed priority. Preserve the original erasure date.
+  const pending = await database.select({ id: users.id }).from(users)
+    .where(lt(users.deletedAt, cutoff)).orderBy(sql`rand()`).limit(5);
+  const progress = { deadline, failed: false };
+  let count = 0;
+  for (const row of pending) {
+    if (performance.now() >= deadline) throw new Error("deadline");
+    try {
+      const removed = await database.transaction(async tx => {
+        if (performance.now() >= deadline) throw new Error("deadline");
+        // Overlapping cron jobs must recheck membership after acquiring the
+        // lock. Count only the transaction that actually removed this user.
+        const [current] = await tx.select({ id: users.id }).from(users)
+          .where(and(eq(users.id, row.id), lt(users.deletedAt, cutoff))).for("update");
+        if (!current) return 0;
+        if (performance.now() >= deadline) throw new Error("deadline");
+        // Commit the database-only plan first. The photo rows themselves
+        // are durable retry obligations, even if we crash before cleanup.
+        // Neither the normal pass nor the defensive sweep may contact
+        // storage while holding the user lock.
+        const executor = drizzleAccountExecutor(tx as unknown as Database, progress);
+        const counts = await deleteAccountData({ ...executor, deletePhotoBlobs: async () => 0 }, row.id);
+        if (performance.now() >= deadline) throw new Error("deadline");
+        return counts.users ?? 0;
+      });
+      if (!removed) continue;
+      count += removed;
+      // Only the winning transaction runs this pass. The independent orphan
+      // sweep may also issue a harmless idempotent object DELETE.
+      await drizzleAccountExecutor(database, progress).deletePhotoBlobs(row.id);
+    } catch {
+      progress.failed = true;
+    }
+  }
+  if (progress.failed) throw new Error("deletions");
+  return count;
 }

@@ -89,34 +89,92 @@ export async function waitForPrecache(
 ): Promise<void> {
   await page.evaluate(() => navigator.serviceWorker.ready);
 
-  await page.waitForFunction(
+  // Polled from the test side. `page.waitForFunction` with an `async`
+  // predicate resolves at once — the predicate's return value is a Promise,
+  // and a Promise is truthy — so until plan item 1.1 this helper never
+  // waited for anything (checked: `waitForFunction(async () => false)`
+  // resolved in 40 ms). It looked fine while every picture was in the
+  // install precache; once pictures moved to the runtime cache the race
+  // showed.
+  //
+  // Once the wait was real, a rare state showed (about 1 run in 30): the
+  // worker active, the page never controlled. `clientsClaim` raced the
+  // page's own navigation. A person reopening the app gets a controlled page,
+  // so after 5 s in that state the helper reloads once, the same way.
+  let uncontrolledSince = 0;
+  let reloaded = false;
+  await expect.poll(async () => {
+    const state = await pollState();
+    if (state === "no controller" && !reloaded) {
+      uncontrolledSince ||= Date.now();
+      if (Date.now() - uncontrolledSince > 5_000) {
+        reloaded = true;
+        await page.reload();
+      }
+    }
+    return state;
+  }, {
+    message: `service worker installed, controlling, and holding ${urls.join(", ")}`,
+    // Generous on purpose. This is the one wait in the suite that is allowed to
+    // be slow: precaching ~55 routes on a shared CI runner with two workers
+    // competing for it is genuinely not fast, and a ceiling that trips under
+    // load is indistinguishable from the bug it is here to prevent.
+    timeout: 60_000,
+  }).toBe("ready");
+
+  function pollState(): Promise<string> {
+    return page.evaluate(
     async (wanted: string[]) => {
       // The worker has to be the one answering this page's fetches. Without a
       // controller the offline navigation never reaches the cache.
-      if (!navigator.serviceWorker.controller) return false;
+      if (!navigator.serviceWorker.controller) return "no controller";
 
       // And it has to be FINISHED. `installing` is non-null for as long as
       // Serwist is still writing the manifest, and `waiting` for a worker that
       // has installed but not taken over. Either one means the next navigation
       // is racing a worker that is still busy — which is the whole failure.
       const registration = await navigator.serviceWorker.ready;
-      if (registration.installing || registration.waiting) return false;
+      if (registration.installing) return "a worker is still installing";
+      if (registration.waiting) return "a worker is waiting";
 
       for (const url of wanted) {
         // `ignoreSearch`: precache keys carry a `__WB_REVISION__` parameter,
         // so an exact-URL match would never hit.
         const hit = await caches.match(new Request(url), { ignoreSearch: true });
-        if (!hit) return false;
+        if (!hit) return `not cached: ${url}`;
       }
-      return true;
+      return "ready";
     },
     urls,
-    // Generous on purpose. This is the one wait in the suite that is allowed to
-    // be slow: precaching ~55 routes on a shared CI runner with two workers
-    // competing for it is genuinely not fast, and a ceiling that trips under
-    // load is indistinguishable from the bug it is here to prevent.
-    { timeout: 60_000 },
-  );
+    );
+  }
+}
+
+// Opt in only from fresh contexts. A runtime HTML or RSC prefetch can satisfy
+// caches.match(ignoreSearch). This deletes runtime cache entries for the
+// requested paths and requires revisioned install documents before navigation.
+export async function keepOnlyInstallPages(page: Page, paths: string[]): Promise<void> {
+  const missing = await page.evaluate(async (wanted) => {
+    const found = new Set<string>();
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const key of await cache.keys()) {
+        const url = new URL(key.url);
+        if (url.origin !== location.origin || !wanted.includes(url.pathname)) continue;
+        if (!name.includes("precache")) {
+          await cache.delete(key);
+          continue;
+        }
+        const response = await cache.match(key);
+        const revised = [...url.searchParams.keys()].some(key => /revision/i.test(key));
+        if (revised && response?.ok && response.headers.get("content-type")?.includes("text/html")) {
+          found.add(url.pathname);
+        }
+      }
+    }
+    return wanted.filter(path => !found.has(path));
+  }, paths);
+  expect(missing, "Missing revisioned HTML in the install precache").toEqual([]);
 }
 
 /**

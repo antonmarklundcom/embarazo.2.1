@@ -48,7 +48,7 @@ function ErrorNote({ id, children }: { id: string; children: React.ReactNode }) 
 
 function Overline({ children }: { children: React.ReactNode }) {
   return (
-    <p className="text-[11px] font-extrabold uppercase tracking-[1.6px] text-petrol">
+    <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
       {children}
     </p>
   );

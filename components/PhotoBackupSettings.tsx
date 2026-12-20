@@ -158,7 +158,7 @@ export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
     return (
       <section className="space-y-2">
         {groupTitle && (
-          <h2 className="px-1 text-[11px] font-extrabold uppercase tracking-[1.6px] text-muted">
+          <h2 className="px-1 text-xs font-extrabold uppercase tracking-[1.6px] text-muted">
             {groupTitle}
           </h2>
         )}
@@ -178,7 +178,7 @@ export function PhotoBackupSettings({ groupTitle }: { groupTitle?: string }) {
   return (
     <section className="space-y-2">
       {groupTitle && (
-        <h2 className="px-1 text-[11px] font-extrabold uppercase tracking-[1.6px] text-muted">
+        <h2 className="px-1 text-xs font-extrabold uppercase tracking-[1.6px] text-muted">
           {groupTitle}
         </h2>
       )}

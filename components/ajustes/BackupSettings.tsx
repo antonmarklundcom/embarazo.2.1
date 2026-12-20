@@ -20,7 +20,7 @@ const labels: Record<RestoreTable, string> = {
   contractionEntries: "Contracciones",
   weightEntries: "Registros de peso",
   checklistState: "Tareas de tus listas",
-  photoEntries: "Fotos de la panza",
+  photoEntries: "Fotos",
   cycles: "Ciclos",
   cycleSettings: "Ajustes del ciclo",
   carnePhotos: "Fotos del carné",

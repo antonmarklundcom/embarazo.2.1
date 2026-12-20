@@ -240,7 +240,7 @@ export default function CalendarioPage() {
         </section>
       )}
 
-      <p className="text-[11px] leading-relaxed text-muted">
+      <p className="text-xs leading-relaxed text-muted">
         Las predicciones son una estimación basada en tus datos y no sirven como
         método anticonceptivo.
       </p>

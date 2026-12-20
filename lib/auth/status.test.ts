@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
+  ACCOUNT_RECHECK_INTERVAL_MS,
+  AUTH_STATUS_OBSERVED_EVENT,
   AUTH_STATUS_REUSE_MS,
+  observedStatusRevokes,
   LOCAL_ONLY,
+  accountRecheckDue,
+  grantCarriesTo,
+  routeDropsAccountGrant,
+  type HeldAccountGrant,
   clearAuthStatusCache,
   fetchAuthStatus,
   fetchAuthStatusOrNull,
@@ -132,5 +139,73 @@ describe("fetchAuthStatus sharing", () => {
     clearAuthStatusCache();
     await fetchAuthStatus();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("AccountEntryGate recheck policy (plan 1.3)", () => {
+  const T = 1_800_000_000_000;
+  const verified: HeldAccountGrant = { mode: "allowed", accountId: "owner", setupReady: true };
+
+  it("a focus within 5 minutes of the last verification asks nothing", () => {
+    expect(ACCOUNT_RECHECK_INTERVAL_MS).toBe(300_000);
+    expect(accountRecheckDue(T, T)).toBe(false);
+    expect(accountRecheckDue(T, T + 60_000)).toBe(false);
+    expect(accountRecheckDue(T, T + 299_999)).toBe(false);
+  });
+  it("asks again after 5 minutes, before any verification, and when the clock is unreadable or went back", () => {
+    expect(accountRecheckDue(T, T + 300_000)).toBe(true);
+    expect(accountRecheckDue(0, T)).toBe(true);
+    expect(accountRecheckDue(Number.NaN, T)).toBe(true);
+    expect(accountRecheckDue(T, Number.NaN)).toBe(true);
+    expect(accountRecheckDue(T, T - 1)).toBe(true);
+  });
+  it("carries a verified grant of the phone's owner to another private route", () => {
+    expect(grantCarriesTo(verified, "owner", "/herramientas/diario")).toBe(true);
+    expect(grantCarriesTo({ ...verified, mode: "offline" }, "owner", "/ajustes")).toBe(true);
+    expect(grantCarriesTo({ ...verified, setupReady: false }, "owner", "/")).toBe(true);
+  });
+  it("never carries to a different or unknown owner, nor from an unverified state", () => {
+    expect(grantCarriesTo(verified, "other", "/herramientas/diario")).toBe(false);
+    expect(grantCarriesTo(verified, null, "/")).toBe(false);
+    expect(grantCarriesTo(verified, undefined, "/")).toBe(false);
+    for (const mode of ["checking", "rechecking", "mismatch", "unavailable"]) {
+      expect(grantCarriesTo({ ...verified, mode }, "owner", "/")).toBe(false);
+    }
+    // Offline access always names an account; a null one is the test preview only.
+    expect(grantCarriesTo({ ...verified, mode: "offline", accountId: null }, "owner", "/")).toBe(false);
+    expect(grantCarriesTo({ ...verified, accountId: null }, null, "/ajustes")).toBe(true);
+  });
+  it("another screen hearing signed out or another account revokes; the same account or the preview does not", () => {
+    expect(observedStatusRevokes({ ...LOCAL_ONLY }, "owner")).toBe(true);
+    expect(observedStatusRevokes({ signedIn: true, accountId: "other", accountRequired: true }, "owner")).toBe(true);
+    expect(observedStatusRevokes({ signedIn: true, accountId: null, accountRequired: true }, "owner")).toBe(true);
+    expect(observedStatusRevokes({ signedIn: true, accountId: "owner", accountRequired: true }, "owner")).toBe(false);
+    expect(observedStatusRevokes({ signedIn: false, accountRequired: false }, "owner")).toBe(false);
+    expect(observedStatusRevokes({ ...LOCAL_ONLY }, null)).toBe(false);
+    expect(observedStatusRevokes(null, "owner")).toBe(false);
+  });
+  it("announces each answer a screen receives, never a failed request", async () => {
+    const seen: unknown[] = [];
+    const target = new EventTarget();
+    target.addEventListener(AUTH_STATUS_OBSERVED_EVENT, (event) => seen.push((event as CustomEvent).detail));
+    vi.stubGlobal("window", target);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ signedIn: true, accountId: "owner" }), { status: 200 })));
+    await fetchAuthStatusOrNull({ fresh: true });
+    expect(seen).toEqual([expect.objectContaining({ signedIn: true, accountId: "owner" })]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
+    await fetchAuthStatusOrNull({ fresh: true });
+    expect(seen).toHaveLength(1);
+    vi.unstubAllGlobals();
+    clearAuthStatusCache();
+  });
+  it("sends unfinished setup through the full check, and account pages drop the grant", () => {
+    expect(grantCarriesTo({ ...verified, setupReady: false }, "owner", "/herramientas/diario")).toBe(false);
+    for (const path of ["/cuenta", "/cuenta/verificar", "/borrar-cuenta"]) {
+      expect(routeDropsAccountGrant(path)).toBe(true);
+      expect(grantCarriesTo(verified, "owner", path)).toBe(false);
+    }
+    for (const path of ["/", "/guias", "/emergencia", "/cuentas-claras", "/borrar-cuenta-x"]) {
+      expect(routeDropsAccountGrant(path)).toBe(false);
+    }
   });
 });

@@ -77,7 +77,7 @@ function toStored(row: typeof communityQuestions.$inferSelect): StoredQuestion {
 }
 
 /** The real thing. Constructed once per request. */
-export function drizzleQuestionsBackend(database: Database): QuestionsBackend {
+export function drizzleQuestionsBackend(database: Pick<Database, "select" | "insert" | "update">): QuestionsBackend {
   return {
     async insert(row) {
       await database.insert(communityQuestions).values(row);

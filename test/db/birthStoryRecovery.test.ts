@@ -123,7 +123,8 @@ describe("a story edited on two phones", () => {
     // "Recuperar la mía" brings her text back as the story, on every phone.
     await restoreConflict(onStoryPage[0]!.id!);
     expect(await only()).toMatchObject({ kind: BIRTH_STORY_KIND, note: "Llegaste de madrugada, con lluvia.", deletedAt: null, dirty: 1 });
-    expect((await syncNow()).outcome).toBe("ok");
+    // restoreConflict schedules its own sync (a 0 ms timer); join it, or start one.
+    expect((await syncNow({ waitForRunning: true })).outcome).toBe("ok");
     expect(serverStory(mine.uid!)?.payload).toMatchObject({ kind: BIRTH_STORY_KIND, note: "Llegaste de madrugada, con lluvia." });
     expect(await unresolvedConflictsFor(true)).toEqual([]);
   });
@@ -165,7 +166,7 @@ describe("a story deleted on one phone and edited on the other", () => {
     expect(currentStory(await readStories())).toMatchObject({
       kind: BIRTH_STORY_KIND, note: "Llegaste de madrugada. Papá lloró.", deletedAt: null,
     });
-    expect((await syncNow()).outcome).toBe("ok");
+    expect((await syncNow({ waitForRunning: true })).outcome).toBe("ok");
     expect(serverStory(mine.uid!)).toMatchObject({ deletedAt: null, payload: { kind: BIRTH_STORY_KIND, note: "Llegaste de madrugada. Papá lloró." } });
   });
 

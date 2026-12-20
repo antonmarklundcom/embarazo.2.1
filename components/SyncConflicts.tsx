@@ -2,8 +2,8 @@
 
 import { useLiveQuery } from "dexie-react-hooks";
 
-import { canRestoreConflict, discardConflict, restoreConflict, unresolvedConflicts } from "@/lib/sync/client";
-import { isBirthStory } from "@/lib/journal/birthStory";
+import { canRestoreConflict, discardConflict, restoreConflict } from "@/lib/sync/client";
+import { unresolvedConflictsFor } from "@/lib/journal/birthStory";
 
 // BUILD-PLAN A3. "Journal-note conflicts are kept as a `conflicts` row and
 // surfaced, never silently dropped" — this is the surfacing half. Without a
@@ -25,11 +25,7 @@ export function SyncConflicts({ birthStory = false }: { birthStory?: boolean } =
   // Plan 4.3: a kept copy of her birth story shows on its own page only,
   // never under the diary or the symptom log. PR 184: `unresolvedConflicts`
   // also hides a kept copy that a later deletion has superseded.
-  const conflicts = useLiveQuery(
-    async () => (await unresolvedConflicts())
-      .filter((conflict) => isBirthStory(conflict.localPayload) === birthStory),
-    [birthStory],
-  );
+  const conflicts = useLiveQuery(() => unresolvedConflictsFor(birthStory), [birthStory]);
 
   if (!conflicts || conflicts.length === 0) return null;
 

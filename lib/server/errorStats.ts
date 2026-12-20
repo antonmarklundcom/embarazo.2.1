@@ -102,6 +102,8 @@ export async function recordHeartbeat(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // Bounded: the cron's response must not wait on a stuck lock for this.
+    // A timed-out statement may still finish (or wait out the server's lock
+    // timeout) on its pool connection; one tiny upsert per run, accepted.
     await Promise.race([
       database
         .insert(jobHeartbeats)

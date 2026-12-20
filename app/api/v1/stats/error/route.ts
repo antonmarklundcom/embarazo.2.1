@@ -4,7 +4,8 @@ import { dbOrNull } from "@/lib/server/db";
 import { recordError } from "@/lib/server/errorStats";
 import { getRevision } from "@/lib/server/revision";
 import { clientKeyFromHeaders, isRateLimited } from "@/lib/rateLimit";
-import { ERROR_REPORT_MAX_BYTES, ErrorReportSchema } from "@/lib/stats/errorReport";
+import { ERROR_REPORT_MAX_BYTES } from "@/lib/stats/errorReport";
+import { ErrorReportSchema } from "@/lib/stats/errorReportSchema";
 
 // Plan item 1.8 — POST one bare increment: "an error screen was shown".
 //
@@ -25,9 +26,41 @@ export const dynamic = "force-dynamic";
 
 const REFUSED = { error: "cuerpo inválido" } as const;
 
+/** The body as text, or null past `max` bytes; a chunked body is cut off early. */
+async function readCapped(req: NextRequest, max: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
 export async function POST(req: NextRequest) {
   if (isRateLimited(`errors:${clientKeyFromHeaders(req.headers)}`)) {
     return new NextResponse(null, { status: 429 });
+  }
+
+  // Only this app's own pages, and only JSON. A cross-site page cannot send
+  // `application/json` without a CORS preflight (which fails), and a browser
+  // that names the request's site must name this one; so another website
+  // cannot spend its visitors' requests inflating these counts.
+  const site = req.headers.get("sec-fetch-site");
+  const type = req.headers.get("content-type") ?? "";
+  if ((site !== null && site !== "same-origin") || !/^application\/json\s*(;|$)/i.test(type)) {
+    return NextResponse.json(REFUSED, { status: 400 });
   }
 
   const declared = Number(req.headers.get("content-length") ?? "0");
@@ -37,10 +70,8 @@ export async function POST(req: NextRequest) {
 
   let body: unknown;
   try {
-    const text = await req.text();
-    if (text.length > ERROR_REPORT_MAX_BYTES) {
-      return NextResponse.json(REFUSED, { status: 400 });
-    }
+    const text = await readCapped(req, ERROR_REPORT_MAX_BYTES);
+    if (text === null) return NextResponse.json(REFUSED, { status: 400 });
     body = JSON.parse(text);
   } catch {
     return NextResponse.json(REFUSED, { status: 400 });

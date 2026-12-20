@@ -3,12 +3,21 @@ import { describe, expect, it } from "vitest";
 import {
   ERROR_KINDS,
   ERROR_ROUTE_GROUPS,
-  ErrorReportSchema,
   OTHER_VERSION,
   errorKindFor,
   routeGroupFor,
   storedVersion,
 } from "./errorReport";
+import { ErrorReportSchema } from "./errorReportSchema";
+
+describe("the vocabulary the error screens import", () => {
+  it("does not load zod (no eval probe under the CSP, small last-resort screen)", async () => {
+    const { readFileSync } = await import("node:fs");
+    for (const file of ["./errorReport.ts", "./errorReport.client.ts"]) {
+      expect(readFileSync(new URL(file, import.meta.url), "utf8")).not.toMatch(/from "zod"/);
+    }
+  });
+});
 
 describe("routeGroupFor: a fixed name, never the path", () => {
   it.each([

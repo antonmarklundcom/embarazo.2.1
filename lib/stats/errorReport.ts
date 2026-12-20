@@ -1,5 +1,7 @@
-import { z } from "zod";
-
+// No zod here, on purpose: the error screens import this file, and the
+// last-resort screen must stay small and must not run zod's eval probe under
+// the CSP. The schema lives in ./errorReportSchema.ts, imported by the route.
+//
 // Plan item 1.8, "Know when it breaks" (owner decision 2, 20 December 2026).
 //
 // The fourth anonymous counter: `(day, route group, error kind, app version)`
@@ -43,14 +45,12 @@ export const ERROR_VERSION_RE = /^(?:[0-9a-f]{7}|unknown)$/;
  */
 export const OTHER_VERSION = "other";
 
-export const ErrorReportSchema = z
-  .object({
-    group: z.enum(ERROR_ROUTE_GROUPS),
-    kind: z.enum(ERROR_KINDS),
-    version: z.string().regex(ERROR_VERSION_RE),
-  })
-  .strict();
-export type ErrorReport = z.infer<typeof ErrorReportSchema>;
+/** The whole POST body. Validated by `ErrorReportSchema` (./errorReportSchema.ts). */
+export interface ErrorReport {
+  group: ErrorRouteGroup;
+  kind: ErrorKind;
+  version: string;
+}
 
 /** Largest body the route reads; a valid one is well under 80 bytes. */
 export const ERROR_REPORT_MAX_BYTES = 256;

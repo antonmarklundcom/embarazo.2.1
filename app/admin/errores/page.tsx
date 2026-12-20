@@ -26,7 +26,9 @@ const KIND_LABEL: Record<string, string> = {
 
 const JOB_LABEL: Record<HeartbeatJob, string> = {
   "push-dispatch": "Envío de avisos (cron) corrió por última vez",
-  maintenance: "Mantenimiento corrió por última vez",
+  // Stamped on every authenticated call, even when a step failed; the cron's
+  // own JSON says which step. This line answers "is the cron calling at all?".
+  maintenance: "El cron de mantenimiento llamó por última vez",
 };
 
 function formatWhen(epochMs: number | null, never: string): string {

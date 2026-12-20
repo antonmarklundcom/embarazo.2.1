@@ -71,6 +71,32 @@ describe("POST /api/v1/stats/error", () => {
     expect(state.record).not.toHaveBeenCalled();
   });
 
+  it("refuses a cross-site sender and a non-JSON content type (no simple CORS POST)", async () => {
+    expect((await post(VALID, { "sec-fetch-site": "cross-site" })).status).toBe(400);
+    expect((await post(VALID, { "sec-fetch-site": "same-site" })).status).toBe(400);
+    expect((await post(VALID, { "content-type": "text/plain" })).status).toBe(400);
+    expect(state.record).not.toHaveBeenCalled();
+    // Opposite failure: the app's own request (same-origin, JSON) still counts,
+    // and so does a client that sends no Sec-Fetch-Site at all.
+    expect((await post(VALID, { "sec-fetch-site": "same-origin" })).status).toBe(204);
+    expect((await post(VALID, { "content-type": "application/json; charset=utf-8" })).status).toBe(204);
+    expect(state.record).toHaveBeenCalledTimes(2);
+  });
+
+  it("cuts off a body with no length header once it passes the cap", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) { controller.enqueue(new TextEncoder().encode("x".repeat(200))); },
+    });
+    const response = await POST(new NextRequest("https://example.test/api/v1/stats/error", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as ConstructorParameters<typeof NextRequest>[1]));
+    expect(response.status).toBe(400);
+    expect(state.record).not.toHaveBeenCalled();
+  });
+
   it("answers a calm 204 before the migration (missing table) and with no database", async () => {
     state.record.mockRejectedValueOnce(Object.assign(new Error("Table 'errorStats' doesn't exist"), { code: "ER_NO_SUCH_TABLE", errno: 1146 }));
     const missing = await post(VALID);

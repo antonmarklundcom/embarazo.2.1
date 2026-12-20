@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isEmailConfigured, sendPasswordResetEmail, sendVerificationEmail } from "./email";
+import { isEmailConfigured, sendInactiveAccountWarningEmail, sendPasswordResetEmail, sendVerificationEmail } from "./email";
 
 const recipient = "test@example.com";
 const account = "a".repeat(32);
@@ -110,5 +110,26 @@ describe("Cloudflare REST delivery", () => {
     await expect(sendVerificationEmail(recipient,credentialUrl)).rejects.toThrow("Email provider returned an invalid delivery response.");
     fetchMock.mockRejectedValueOnce(new Error("private:"+credentialUrl+recipient));
     await expect(sendVerificationEmail(recipient,credentialUrl)).rejects.toThrow("Email transport unavailable.");
+  });
+});
+
+describe("4.5 inactive-account warning", () => {
+  it("THROWS with no transport, so a silent no-op is never recorded as a warning", async () => {
+    await expect(sendInactiveAccountWarningEmail(recipient, "30 de diciembre de 2028", "https://app.example.com"))
+      .rejects.toThrow("Email transport unavailable.");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("sends the date and the app address, with no token, and fails on a bounce", async () => {
+    cloudflare();
+    fetchMock.mockResolvedValueOnce(accepted());
+    await sendInactiveAccountWarningEmail(recipient, "30 de diciembre de 2028", "https://app.example.com");
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)) as { text: string; html: string; subject: string };
+    expect(body.subject).toContain("se va a borrar");
+    expect(body.text).toContain("30 de diciembre de 2028");
+    expect(body.text).toContain("https://app.example.com");
+    expect(body.text).toContain("único aviso");
+    expect(body.text + body.html).not.toMatch(/token=/);
+    fetchMock.mockResolvedValueOnce(response({ delivered: [], queued: [], permanent_bounces: [recipient] }));
+    await expect(sendInactiveAccountWarningEmail(recipient, "x", "https://app.example.com")).rejects.toThrow();
   });
 });

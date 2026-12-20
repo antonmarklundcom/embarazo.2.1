@@ -155,6 +155,7 @@ describe("/api/v1/flags takes no parameters and publishes client flags only", ()
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       guarani: false,
+      inactive_account_retention: false,
       nombres_link: false,
       pregunta_del_dia: false,
       recomendados: false,

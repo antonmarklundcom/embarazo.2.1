@@ -814,6 +814,37 @@ export const jobHeartbeats = mysqlTable("jobHeartbeats", {
 });
 
 // ---------------------------------------------------------------------------
+// Inactive-account retention (plan item 4.5, owner decision 6)
+// ---------------------------------------------------------------------------
+
+/**
+ * When an account was last used, and where its one retention warning stands.
+ *
+ * A table of its own, not columns on `users`: password sign-in selects every
+ * `users` column (lib/server/auth.ts), so a new column there would break login
+ * for code deployed before the migration (the rule 0.6 wrote down).
+ *
+ * `lastActiveAt` is stamped by an authenticated sync request or app open
+ * (`/api/v1/sync`, `/api/v1/auth-status`). The migration backfills every
+ * existing account with the migration time, so nobody starts out "old"; an
+ * account with no row is never a retention candidate at all.
+ *
+ * The warning: `warnClaimAt` is taken by one maintenance run before it sends
+ * (so two overlapping runs send one e-mail), `warnedAt` is written only after
+ * the provider accepted the message, and `warnedActiveAt` is the
+ * `lastActiveAt` the warning was decided on. Deletion requires `lastActiveAt`
+ * to still equal it, so any activity after the decision cancels the deletion;
+ * a stamp also clears all three.
+ */
+export const accountActivity = mysqlTable("accountActivity", {
+  userId: varchar("userId", { length: 255 }).primaryKey(),
+  lastActiveAt: bigint("lastActiveAt", { mode: "number" }).notNull(),
+  warnClaimAt: bigint("warnClaimAt", { mode: "number" }),
+  warnedAt: bigint("warnedAt", { mode: "number" }),
+  warnedActiveAt: bigint("warnedActiveAt", { mode: "number" }),
+});
+
+// ---------------------------------------------------------------------------
 // Curated Q&A (K20)
 // ---------------------------------------------------------------------------
 
@@ -935,6 +966,7 @@ export const schema = {
   funnelStats,
   errorStats,
   jobHeartbeats,
+  accountActivity,
   communityQuestions,
   adminAudit,
   appFlags,

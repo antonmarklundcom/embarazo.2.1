@@ -21,10 +21,17 @@ describe("the flag vocabulary", () => {
     expect([...FLAG_KEYS]).toEqual([
       "ai_baby_paused",
       "guarani",
+      // Plan 4.5 / owner decision 6: off until a lawyer confirms the period.
+      "inactive_account_retention",
       "nombres_link",
       "pregunta_del_dia",
       "recomendados",
     ]);
+  });
+
+  it("keeps `inactive_account_retention` off by default (it deletes accounts)", () => {
+    expect(FLAG_DEFINITIONS.inactive_account_retention.default).toBe(false);
+    expect(defaultFlags().inactive_account_retention).toBe(false);
   });
 
   it("declares a scope, a default and a description for each", () => {
@@ -52,9 +59,10 @@ describe("the flag vocabulary", () => {
   });
 
   it("publishes only client-scope keys", () => {
-    expect(CLIENT_FLAG_KEYS).toEqual(["guarani", "nombres_link", "pregunta_del_dia", "recomendados"]);
+    expect(CLIENT_FLAG_KEYS).toEqual(["guarani", "inactive_account_retention", "nombres_link", "pregunta_del_dia", "recomendados"]);
     expect(clientScope(defaultFlags())).toEqual({
       guarani: false,
+      inactive_account_retention: false,
       nombres_link: false,
       pregunta_del_dia: false,
       recomendados: false,
@@ -90,6 +98,7 @@ describe("folding stored rows onto the defaults", () => {
     expect(mergeFlagRows([{ key: "recomendados", value: true }])).toEqual({
       ai_baby_paused: false,
       guarani: false,
+      inactive_account_retention: false,
       nombres_link: false,
       pregunta_del_dia: false,
       recomendados: true,
@@ -115,6 +124,7 @@ describe("folding stored rows onto the defaults", () => {
     expect(values).toEqual({
       ai_baby_paused: false,
       guarani: false,
+      inactive_account_retention: false,
       nombres_link: false,
       pregunta_del_dia: false,
       recomendados: true,

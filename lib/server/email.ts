@@ -185,3 +185,57 @@ export async function sendVerificationEmail(
     ].join(""),
   });
 }
+
+/**
+ * Plan item 4.5 / owner decision 6 — the ONE warning before an inactive
+ * account is deleted (lib/server/accountActivity.ts). No link carries a token:
+ * opening the app signed in is what keeps the account, and the app's address
+ * comes from operator env only, never from a request.
+ *
+ * @throws when no valid transport is configured (unlike the two mails above,
+ *   a silent no-op here would be recorded as "warned" and later delete an
+ *   account that was never told), or when the provider did not accept it.
+ */
+export async function sendInactiveAccountWarningEmail(
+  to: string,
+  deletionDate: string,
+  appUrl: string,
+): Promise<void> {
+  if (!isEmailConfigured()) throw new Error("Email transport unavailable.");
+  const safeUrl = escapeHtml(appUrl);
+  const safeDate = escapeHtml(deletionDate);
+  await send({
+    to,
+    subject: `Tu cuenta de ${APP_NAME} se va a borrar por falta de uso`,
+    text: [
+      `Hola,`,
+      ``,
+      `Hace casi dos años que no usás tu cuenta de ${APP_NAME} con este correo. Para no guardar datos que ya no usás, borramos las cuentas que pasan 24 meses sin uso.`,
+      ``,
+      `Si no entrás antes del ${deletionDate}, vamos a borrar tu cuenta y los registros guardados en ella. Este es el único aviso que te mandamos.`,
+      ``,
+      `Si querés conservarla, solo abrí la app e iniciá sesión con este correo:`,
+      ``,
+      appUrl,
+      ``,
+      `Si preferís guardar una copia antes, en Ajustes > Copia de seguridad podés descargar tus datos.`,
+      ``,
+      `Si no la necesitás, no hace falta que hagas nada.`,
+      ``,
+      `— ${APP_NAME}`,
+    ].join("\n"),
+    html: [
+      `<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.6;color:#22303c">`,
+      `<p>Hola,</p>`,
+      `<p>Hace casi dos años que no usás tu cuenta de ${escapeHtml(APP_NAME)} con este correo. Para no guardar datos que ya no usás, borramos las cuentas que pasan 24 meses sin uso.</p>`,
+      `<p><strong>Si no entrás antes del ${safeDate}, vamos a borrar tu cuenta</strong> y los registros guardados en ella. Este es el único aviso que te mandamos.</p>`,
+      `<p>Si querés conservarla, solo abrí la app e iniciá sesión con este correo:</p>`,
+      `<p><a href="${safeUrl}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#1f6f78;color:#ffffff;font-weight:700;text-decoration:none">Abrir ${escapeHtml(APP_NAME)}</a></p>`,
+      `<p style="font-size:14px;color:#6b7b8a">O copiá esta dirección: ${safeUrl}</p>`,
+      `<p>Si preferís guardar una copia antes, en Ajustes &gt; Copia de seguridad podés descargar tus datos.</p>`,
+      `<p>Si no la necesitás, no hace falta que hagas nada.</p>`,
+      `<p>— ${escapeHtml(APP_NAME)}</p>`,
+      `</div>`,
+    ].join(""),
+  });
+}

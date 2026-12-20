@@ -90,6 +90,20 @@ export const FLAG_DEFINITIONS = {
       "Muestra la Pregunta del día en Hoy y cómo respondieron otras mamás. " +
       "Apagada hasta revisar las preguntas (lib/seed/py/dailyQuestions.json).",
   },
+  // Plan item 4.5 / owner decision 6 — the ONE switch for deleting inactive
+  // accounts (24 months, one e-mail 30 days before). Off: nothing is e-mailed
+  // and nothing is deleted; /admin/retencion still shows the dry-run numbers.
+  // Client-visible only so the privacy page can state the period exactly when
+  // it is enforced; the value says nothing about anybody. A lawyer has to
+  // confirm the period before this is turned on.
+  inactive_account_retention: {
+    scope: "client",
+    default: false,
+    description:
+      "Borra las cuentas sin uso durante 24 meses, después de un único correo de " +
+      "aviso 30 días antes. Apagado hasta que un abogado confirme el plazo; mirá " +
+      "/admin/retencion antes de encenderlo.",
+  },
 } as const satisfies Record<string, FlagDefinition>;
 
 export type FlagKey = keyof typeof FLAG_DEFINITIONS;

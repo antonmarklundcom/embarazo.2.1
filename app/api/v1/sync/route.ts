@@ -4,6 +4,7 @@ import { refuseCrossSite, refuseOtherAccount } from "@/lib/server/requestGuard";
 import { getSession, isAuthAvailable } from "@/lib/server/auth";
 import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { dbOrNull } from "@/lib/server/db";
+import { touchAccountActivity } from "@/lib/server/accountActivity";
 import { AccountWriteDenied, withAccountWrite } from "@/lib/server/accountWrite";
 import { drizzleBackend, pullRecords, pushRecords } from "@/lib/server/sync";
 import { userSyncState } from "@/lib/server/support";
@@ -61,6 +62,9 @@ async function context(req: NextRequest) {
 
   const database = dbOrNull();
   if (!database) return { error: notConfigured() } as const;
+
+  // 4.5: "she used her account". Throttled, bounded, never fails the sync.
+  await touchAccountActivity(database, userId);
 
   return { userId, database } as const;
 }

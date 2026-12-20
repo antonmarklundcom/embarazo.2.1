@@ -9,6 +9,7 @@ import { ERASED_AI_USER } from "./aiBaby";
 import { isUploadIntentStore } from "./photoUploadIntents";
 import { isMissingTableError } from "./photos";
 import {
+  accountActivity,
   accounts,
   aiGenerations,
   companionSnapshots,
@@ -91,6 +92,9 @@ export const TABLE_DISPOSITION = {
   // Wave 0 item 0.6: whether photo backup is on and its generation. Two
   // numbers and a flag about her account, so they go with it.
   photoBackupConsent: "deleted",
+  // Plan item 4.5: when she last used the account and where its retention
+  // warning stands. About her account, so it goes with it.
+  accountActivity: "deleted",
 
   // Devices and paid-for work.
   pushSubscriptions: "deleted",
@@ -219,6 +223,8 @@ export interface AccountDeleteExecutor {
   deletePhotoBlobs(userId: string): Promise<number>;
   /** 0.6: the photo-backup consent row. 0 when the table does not exist yet. */
   deletePhotoBackupConsent(userId: string): Promise<number>;
+  /** 4.5: the activity/retention row. 0 when the table does not exist yet. */
+  deleteAccountActivity(userId: string): Promise<number>;
   deletePregnancies(pregnancyIds: string[]): Promise<number>;
   /** K20: questions she asked, in whatever state — pending, approved or not. */
   deleteCommunityQuestions(userId: string): Promise<number>;
@@ -259,6 +265,7 @@ export async function deleteAccountData(
     companionCheers: await executor.deleteCompanionCheers(userId, pregnancyIds),
     photoBlobs: await executor.deletePhotoBlobs(userId),
     photoBackupConsent: await executor.deletePhotoBackupConsent(userId),
+    accountActivity: await executor.deleteAccountActivity(userId),
     communityQuestions: await executor.deleteCommunityQuestions(userId),
     pregnancies: await executor.deletePregnancies(pregnancyIds),
     accounts: await executor.deleteAccounts(userId),
@@ -488,6 +495,16 @@ export function drizzleAccountExecutor(
       } catch (error) {
         // Code deployed before migration 0018: no table, so no row of hers.
         // Account deletion must never fail on that.
+        if (isMissingTableError(error)) return 0;
+        throw error;
+      }
+    },
+
+    async deleteAccountActivity(userId) {
+      try {
+        return affected(await connection().delete(accountActivity).where(eq(accountActivity.userId, userId)));
+      } catch (error) {
+        // Code deployed before migration 0022: no table, so no row of hers.
         if (isMissingTableError(error)) return 0;
         throw error;
       }

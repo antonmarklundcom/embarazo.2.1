@@ -5,6 +5,9 @@ import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { Database } from "./db";
 import { finishMaintenanceDeletions } from "./account";
 import { pruneErrorStats } from "./errorStats";
+import { drizzleRetentionStore, runRetention, type RetentionDeps } from "./accountActivity";
+import { isEmailConfigured, sendInactiveAccountWarningEmail } from "./email";
+import { getFlag, invalidateFlagCache } from "./flags";
 import { deleteObject } from "./photoStorage";
 import { photoBlobs, users, verificationTokens } from "./schema";
 import { expireDeletionMarkers, retryRetiredGenerations, retryUploadIntents } from "./photoUploadIntents";
@@ -25,7 +28,25 @@ const PENDING_DELETION_GRACE_MS = 10 * 60 * 1000;
 
 // - 1.8: error counts older than 30 days (`errorStats`, days only, no rows
 //   about anyone) are forgotten. 0 while the table does not exist yet.
-type Step = "deletionsCompleted" | "expiredTokens" | "errorStatsPruned" | "uploadIntents" | "orphanPhotosDeleted" | "retiredGenerations";
+// - 4.5: inactive-account retention (lib/server/accountActivity.ts). Does
+//   nothing at all unless the `inactive_account_retention` flag is on.
+type Step = "deletionsCompleted" | "expiredTokens" | "errorStatsPruned" | "inactiveAccounts" | "uploadIntents" | "orphanPhotosDeleted" | "retiredGenerations";
+
+/** The real mail path and flag store; tests pass their own. */
+export const RETENTION_DEPS: RetentionDeps = {
+  enabled: async () => {
+    // Read fresh, not from the 60-second cache: switching it off must stop the
+    // very next run. Any read failure falls back to the default, false.
+    invalidateFlagCache();
+    return (await getFlag("inactive_account_retention")) === true;
+  },
+  sendWarning: sendInactiveAccountWarningEmail,
+  canSend: isEmailConfigured,
+  appUrl: () => {
+    const configured = (process.env.NEXT_PUBLIC_APP_URL ?? process.env.AUTH_URL ?? "").trim();
+    return /^https?:\/\//.test(configured) ? configured.replace(/\/+$/, "") : null;
+  },
+};
 type StepResult = { ok: true; count: number } | { ok: false; step: Step };
 export type MaintenanceResult = Record<Step, StepResult>;
 
@@ -60,8 +81,10 @@ export async function runMaintenance(
   database: Database,
   now: number = Date.now(),
   deadline = performance.now() + 25_000,
+  retention: RetentionDeps = RETENTION_DEPS,
 ): Promise<MaintenanceResult> {
   const jobs: Record<Step, () => Promise<number>> = {
+    inactiveAccounts: () => runRetention(drizzleRetentionStore(database, deadline), now, deadline, retention),
     expiredTokens: async () => affected(await database
       .delete(verificationTokens).where(lt(verificationTokens.expires, new Date(now)))),
     errorStatsPruned: () => pruneErrorStats(database, now),
@@ -91,7 +114,9 @@ export async function runMaintenance(
   // storage queue goes first on each quarter-hour maintenance tick.
   const queues: Step[] = ["deletionsCompleted", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"];
   const first = Math.floor(now / (15 * 60_000)) % queues.length;
-  const order: Step[] = ["expiredTokens", "errorStatsPruned", ...queues.slice(first), ...queues.slice(0, first)];
+  // 4.5 retention runs last: its e-mails are the slowest work, and it must not
+  // starve the erasure and storage queues of the shared deadline.
+  const order: Step[] = ["expiredTokens", "errorStatsPruned", ...queues.slice(first), ...queues.slice(0, first), "inactiveAccounts"];
   const result = {} as MaintenanceResult;
   for (const step of order) result[step] = await report(step, deadline, jobs[step]);
   return result;

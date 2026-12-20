@@ -100,6 +100,13 @@ export default async function AdminLayout({
             >
               Errores
             </Link>
+            {/* 4.5 — inactive-account retention: the dry run and its switch. */}
+            <Link
+              href="/admin/retencion"
+              className="text-[13px] font-extrabold text-petrol"
+            >
+              Retención
+            </Link>
           </div>
           <p className="truncate text-xs text-muted">{actor.email}</p>
         </div>

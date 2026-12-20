@@ -18,6 +18,15 @@ const storage = vi.hoisted(() => ({
 vi.mock("./account", () => ({ finishMaintenanceDeletions: storage.accounts }));
 // 1.8: the error-count prune is tested in errorStats.test.ts.
 vi.mock("./errorStats", () => ({ pruneErrorStats: storage.errorStats }));
+// 4.5: retention rules are tested in accountActivity.test.ts; here only that
+// the step runs isolated, last, with the deadline and the deps it was given.
+const retention = vi.hoisted(() => ({ run: vi.fn(async () => 0) }));
+vi.mock("./accountActivity", () => ({
+  runRetention: retention.run,
+  drizzleRetentionStore: () => ({ store: true }),
+}));
+vi.mock("./email", () => ({ isEmailConfigured: () => false, sendInactiveAccountWarningEmail: vi.fn() }));
+vi.mock("./flags", () => ({ getFlag: vi.fn(async () => false), invalidateFlagCache: vi.fn() }));
 // Keep the other independent queue still; its retained rows must never consume
 // the ordinary orphan batch, even if it has more work than one tick can finish.
 vi.mock("./photoUploadIntents", () => ({
@@ -121,11 +130,12 @@ describe("ordinary orphan-photo maintenance", () => {
 });
 
 describe("independent, redacted maintenance results", () => {
-  for (const step of ["deletionsCompleted", "expiredTokens", "errorStatsPruned", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"] as const) {
+  for (const step of ["deletionsCompleted", "expiredTokens", "errorStatsPruned", "inactiveAccounts", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"] as const) {
     it("isolates a failure of " + step, async () => {
       const { database } = fixture(2);
       const error = new Error("private details");
       if (step === "errorStatsPruned") storage.errorStats.mockRejectedValueOnce(error);
+      if (step === "inactiveAccounts") retention.run.mockRejectedValueOnce(error);
       if (step === "deletionsCompleted") storage.accounts.mockRejectedValueOnce(error);
       if (step === "uploadIntents") storage.intents.mockRejectedValueOnce(error);
       if (step === "retiredGenerations") storage.retired.mockRejectedValueOnce(error);
@@ -136,6 +146,7 @@ describe("independent, redacted maintenance results", () => {
         deletionsCompleted: { ok: true, count: 0 },
         expiredTokens: { ok: true, count: 0 },
         errorStatsPruned: { ok: true, count: 0 },
+        inactiveAccounts: { ok: true, count: 0 },
         uploadIntents: { ok: true, count: 0 },
         orphanPhotosDeleted: { ok: true, count: 2 },
         retiredGenerations: { ok: true, count: 0 },
@@ -180,6 +191,30 @@ describe("independent, redacted maintenance results", () => {
     expect(results.map(r => r.orphanPhotosDeleted)).toEqual(expect.arrayContaining([
       { ok: true, count: 1 }, { ok: true, count: 0 },
     ]));
+  });
+});
+
+describe("4.5 inactive-account retention step", () => {
+  it("runs last, with the shared deadline and the deps it was given", async () => {
+    retention.run.mockClear();
+    const order: string[] = [];
+    storage.accounts.mockImplementationOnce(async () => { order.push("deletions"); return 0; });
+    retention.run.mockImplementationOnce(async () => { order.push("retention"); return 3; });
+    const deps = { enabled: async () => false, sendWarning: async () => {}, canSend: () => false, appUrl: () => null };
+    const deadline = performance.now() + 25_000;
+    const result = await runMaintenance(fixture(0).database, NOW, deadline, deps);
+    expect(result.inactiveAccounts).toEqual({ ok: true, count: 3 });
+    expect(order).toEqual(["deletions", "retention"]);
+    expect(retention.run).toHaveBeenCalledWith({ store: true }, NOW, deadline, deps);
+  });
+
+  it("by default reads the real flag fresh, which is off: the step reports zero", async () => {
+    retention.run.mockClear();
+    const { RETENTION_DEPS } = await import("./maintenance");
+    expect(await RETENTION_DEPS.enabled()).toBe(false);
+    const flags = await import("./flags");
+    expect(flags.invalidateFlagCache).toHaveBeenCalled();
+    expect(flags.getFlag).toHaveBeenCalledWith("inactive_account_retention");
   });
 });
 

@@ -4,6 +4,7 @@ import { PUSH_CATEGORIES as APP_PUSH_CATEGORIES } from "@/lib/push/categories";
 import { getTableColumns } from "drizzle-orm";
 import {
   MEMBER_ROLES,
+  accountActivity,
   PUSH_CATEGORIES,
   SYNCED_STORES,
   aiGenerations,
@@ -94,6 +95,16 @@ describe("placementClicks carries no identity either (K15)", () => {
 
   it("jobHeartbeats holds a job name and a time, nothing else", () => {
     expect(columnNames(jobHeartbeats).sort()).toEqual(["job", "lastRunAt"]);
+  });
+
+  it("accountActivity (plan 4.5) holds times only, every one but the last activity nullable", () => {
+    const columns = getTableColumns(accountActivity);
+    expect(Object.values(columns).map((c) => c.name).sort()).toEqual(
+      ["lastActiveAt", "userId", "warnClaimAt", "warnedActiveAt", "warnedAt"],
+    );
+    for (const name of ["warnClaimAt", "warnedAt", "warnedActiveAt"] as const) {
+      expect(columns[name].notNull, name).toBe(false);
+    }
   });
 });
 
@@ -271,6 +282,8 @@ describe("schema export", () => {
         // Plan item 1.8 — the fourth aggregate counter, and when cron jobs last ran.
         "errorStats",
         "jobHeartbeats",
+        // Plan item 4.5 — last activity and the one retention warning, per account.
+        "accountActivity",
         "photoBlobs",
         // Wave 0 item 0.6 — photo backup on/off and its generation, per account.
         "photoBackupConsent",

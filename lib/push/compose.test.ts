@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { composeAllowedNotification } from "./compose";
 import { PUSH_CATEGORIES, type PushCategory } from "./categories";
@@ -22,6 +24,22 @@ describe("notification composition respects device category consent", () => {
       if (!categories.includes("mimos")) expect(cheer).not.toHaveBeenCalled();
     });
   }
+
+  it("says nothing about a pregnancy while planning, whatever was queued", async () => {
+    const companion = vi.fn(async () => local.nextAppointment);
+    const cheer = vi.fn(async () => "abrazo");
+    for (const state of [local, { ...local, birthDate: NOW - 7 * 86_400_000 }]) {
+      const notice = await composeAllowedNotification({ ...state, planning: true }, PUSH_CATEGORIES, NOW, companion, cheer);
+      expect(notice).toEqual({ title: "Mi Bebé", body: "Tocá para abrir la app." });
+    }
+    expect(companion).not.toHaveBeenCalled();
+    expect(cheer).not.toHaveBeenCalled();
+  });
+
+  it("the service worker reads the mode from the phone, so it holds offline", () => {
+    const worker = readFileSync(join(process.cwd(), "app", "sw.ts"), "utf8");
+    expect(worker).toContain('planning: live?.mode === "planeando"');
+  });
 
   it("weekly-only never fetches a fresh cheer or companion health data", async () => {
     const companion = vi.fn(async () => local.nextAppointment);

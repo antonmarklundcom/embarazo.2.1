@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { db, type AppMode } from "@/lib/db";
+import { applyModeChange } from "@/lib/push/client";
 
 // W4: "Modo de uso" (build spec §3), moved verbatim out of AjustesClient with
 // the one piece of state and the one writer that only this card uses.
@@ -26,6 +27,8 @@ export function ModeSettings({
     const first = rows[0];
     if (!first?.id) return;
     await db().profile.update(first.id, { mode: next });
+    // Not awaited: offline it retries later, and the switch must not wait.
+    void applyModeChange().catch(() => undefined);
     setModeMsg(
       next === "planeando"
         ? "Estás en modo Planeando. Tus datos se conservan."
@@ -70,6 +73,11 @@ export function ModeSettings({
       {mode === "embarazada" && !hasPregnancy && (
         <p className="mt-2 text-sm text-terracotta">
           Para seguir tu embarazo, cargá tu fecha más abajo.
+        </p>
+      )}
+      {mode === "planeando" && (
+        <p className="mt-2 text-sm text-muted">
+          En este modo no te mandamos avisos del embarazo.
         </p>
       )}
       {modeMsg && <p className="mt-2 text-sm text-sage">{modeMsg}</p>}

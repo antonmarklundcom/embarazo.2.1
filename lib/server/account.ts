@@ -7,11 +7,13 @@ import { deleteObject } from "./photoStorage";
 import { verificationIdentifier } from "./emailVerification";
 import { ERASED_AI_USER } from "./aiBaby";
 import { isUploadIntentStore } from "./photoUploadIntents";
+import { isMissingTableError } from "./photos";
 import {
   accounts,
   aiGenerations,
   companionSnapshots,
   companionTasks,
+  photoBackupConsent,
   photoBlobs,
   communityQuestions,
   companionCheers,
@@ -86,6 +88,9 @@ export const TABLE_DISPOSITION = {
   // are the explicit exception: their opaque user/key and null payload stay
   // solely for repeated DELETE of late PUTs until safe compaction is known.
   photoBlobs: "deleted (photo metadata and object bytes; payload-free upload cleanup keys retained)",
+  // Wave 0 item 0.6: whether photo backup is on and its generation. Two
+  // numbers and a flag about her account, so they go with it.
+  photoBackupConsent: "deleted",
 
   // Devices and paid-for work.
   pushSubscriptions: "deleted",
@@ -206,6 +211,8 @@ export interface AccountDeleteExecutor {
    * orphaned object nobody holds a pointer to is not.
    */
   deletePhotoBlobs(userId: string): Promise<number>;
+  /** 0.6: the photo-backup consent row. 0 when the table does not exist yet. */
+  deletePhotoBackupConsent(userId: string): Promise<number>;
   deletePregnancies(pregnancyIds: string[]): Promise<number>;
   /** K20: questions she asked, in whatever state — pending, approved or not. */
   deleteCommunityQuestions(userId: string): Promise<number>;
@@ -245,6 +252,7 @@ export async function deleteAccountData(
     companionTasks: await executor.deleteCompanionTasks(pregnancyIds),
     companionCheers: await executor.deleteCompanionCheers(userId, pregnancyIds),
     photoBlobs: await executor.deletePhotoBlobs(userId),
+    photoBackupConsent: await executor.deletePhotoBackupConsent(userId),
     communityQuestions: await executor.deleteCommunityQuestions(userId),
     pregnancies: await executor.deletePregnancies(pregnancyIds),
     accounts: await executor.deleteAccounts(userId),
@@ -465,6 +473,18 @@ export function drizzleAccountExecutor(
         );
       }
       return deleted;
+    },
+
+    async deletePhotoBackupConsent(userId) {
+      try {
+        // connection(): gated by PR 191's maintenance deadline like the rest.
+        return affected(await connection().delete(photoBackupConsent).where(eq(photoBackupConsent.userId, userId)));
+      } catch (error) {
+        // Code deployed before migration 0018: no table, so no row of hers.
+        // Account deletion must never fail on that.
+        if (isMissingTableError(error)) return 0;
+        throw error;
+      }
     },
 
     async deleteCommunityQuestions(userId) {

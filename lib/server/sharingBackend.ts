@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
 import {
@@ -53,9 +53,15 @@ export interface StoredMembership {
   createdAt: Date;
 }
 
-/** An invite as stored, with every field the acceptance rules look at. */
+/**
+ * An invite as stored, with every field the acceptance rules look at.
+ *
+ * 0.7: no code. `codeDigest` is how it was found; `publicId` is how support
+ * and the owner name it.
+ */
 export interface StoredInvite {
-  code: string;
+  codeDigest: string;
+  publicId: string;
   pregnancyId: string;
   role: MemberRole;
   expiresAt: Date;
@@ -134,7 +140,78 @@ export function isMysqlDuplicateEntry(error: unknown): boolean {
   return false;
 }
 
+/**
+ * 0.7 — the database is behind the code: migration 0019 has not run, so a
+ * column (or table) this code names does not exist yet (ER_BAD_FIELD_ERROR
+ * 1054, ER_NO_SUCH_TABLE 1146). Sharing and the support console answer a calm
+ * "no disponible" instead of a 500 loop; login and the rest of admin never
+ * touch these columns.
+ */
+export function isSchemaBehindError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    const fields = current as { code?: unknown; errno?: unknown; cause?: unknown };
+    if (fields.code === "ER_BAD_FIELD_ERROR" || fields.errno === 1054) return true;
+    if (fields.code === "ER_NO_SUCH_TABLE" || fields.errno === 1146) return true;
+    current = fields.cause;
+  }
+  return false;
+}
+
+/** 0.7 — the pareja's sharing levels as the server holds them. */
+export interface StoredSharingAuthority {
+  revision: number;
+  sharePeso: boolean;
+  sharePataditas: boolean;
+  shareFotos: boolean;
+}
+
+/** 0.13 — the pause as the server holds it. */
+export interface StoredPause {
+  pausedAt: number | null;
+  revision: number;
+  lastPauseId: string | null;
+}
+
 export interface SharingBackend {
+  // -- 0.13: the pause, on the pregnancy ------------------------------------
+  /** Null when the pregnancy does not exist. */
+  findPause(pregnancyId: string): Promise<StoredPause | null>;
+  /**
+   * Write the pause state, ONLY if the stored revision is still
+   * `expectedRevision` (in the UPDATE itself). True when it applied.
+   */
+  writePause(
+    pregnancyId: string,
+    expectedRevision: number,
+    next: { pausedAt: number; lastPauseId: string },
+  ): Promise<boolean>;
+  /** Resume: clears `pausedAt` and bumps the revision; never touches `lastPauseId`. */
+  writeResume(pregnancyId: string, expectedRevision: number): Promise<boolean>;
+
+  // -- 0.7: the sharing-level authority, on the pregnancy -------------------
+  /** Null when the pregnancy does not exist. */
+  findSharingAuthority(pregnancyId: string): Promise<StoredSharingAuthority | null>;
+  /**
+   * Replace the levels and bump the revision, ONLY if the stored revision is
+   * still `expectedRevision` (the condition is in the UPDATE itself). True
+   * when it applied.
+   */
+  writeSharingAuthority(
+    pregnancyId: string,
+    expectedRevision: number,
+    levels: { sharePeso: boolean; sharePataditas: boolean; shareFotos: boolean },
+  ): Promise<boolean>;
+  /**
+   * Project the levels onto the snapshot row, if there is one: the flags, and
+   * for every level that is OFF its stored values AND their timestamps nulled,
+   * in the same statement. OFF then ON never shows an old value.
+   */
+  projectSnapshotLevels(
+    pregnancyId: string,
+    levels: { sharePeso: boolean; sharePataditas: boolean; shareFotos: boolean },
+  ): Promise<void>;
+
   // -- pregnancies ----------------------------------------------------------
   /** The owner's pregnancy id, or null. */
   findPregnancyByOwner(ownerUserId: string): Promise<string | null>;
@@ -195,14 +272,25 @@ export interface SharingBackend {
   ): Promise<void>;
 
   // -- invites --------------------------------------------------------------
+  // 0.7: every lookup by code goes through its digest. `code` on insert is the
+  // non-redeemable surrogate the primary key still needs, never the code.
   insertInvite(row: {
     code: string;
+    codeDigest: string;
+    publicId: string;
     pregnancyId: string;
     role: MemberRole;
     createdByUserId: string;
     expiresAt: Date;
   }): Promise<void>;
-  findInvite(code: string): Promise<StoredInvite | null>;
+  findInvite(codeDigest: string): Promise<StoredInvite | null>;
+  /**
+   * 0.7 mixed versions: a row the pre-0.7 code inserted after the migration's
+   * backfill has the plain code and no digest. Fill its digest and public id,
+   * once, conditionally (`codeDigest is null` in the UPDATE). Rows that already
+   * have a digest are never matched by their plain column.
+   */
+  adoptLegacyInvite(code: string, codeDigest: string, publicId: string, pregnancyId?: string): Promise<boolean>;
   /**
    * Claim the invite for this user, atomically. True when the claim holds —
    * the code was unused, or already this user's — and false when somebody
@@ -212,14 +300,15 @@ export interface SharingBackend {
    * two people tapping one forwarded link at the same moment both *read* an
    * unused code, and only a conditional write can tell them apart.
    */
-  markInviteAccepted(code: string, userId: string, at: Date): Promise<boolean>;
+  markInviteAccepted(codeDigest: string, userId: string, at: Date): Promise<boolean>;
   /**
    * Undo a claim that this user made and whose membership write then failed,
    * so the code is not left spent on a membership that does not exist.
    * Scoped to this user's claim; anybody else's is left alone.
    */
-  releaseInviteClaim(code: string, userId: string): Promise<void>;
-  revokeInvite(pregnancyId: string, code: string, at: Date): Promise<void>;
+  releaseInviteClaim(codeDigest: string, userId: string): Promise<void>;
+  /** Scoped to the pregnancy, by digest (the owner's code) or by public id. */
+  revokeInvite(pregnancyId: string, key: { codeDigest: string } | { publicId: string }, at: Date): Promise<void>;
 
   // -- the snapshot ---------------------------------------------------------
   upsertSnapshot(row: StoredSnapshot): Promise<void>;
@@ -299,6 +388,67 @@ function affectedRows(result: unknown): number {
 /** The real thing. Constructed once per request in `app/api/v1/sharing/route.ts`. */
 export function drizzleSharingBackend(database: Database): SharingBackend {
   return {
+    async findPause(pregnancyId) {
+      const rows = await database
+        .select({ pausedAt: pregnancies.pausedAt, revision: pregnancies.pauseRevision, lastPauseId: pregnancies.lastPauseId })
+        .from(pregnancies)
+        .where(eq(pregnancies.id, pregnancyId))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async writePause(pregnancyId, expectedRevision, next) {
+      const result = await database
+        .update(pregnancies)
+        .set({ pausedAt: next.pausedAt, lastPauseId: next.lastPauseId, pauseRevision: sql`${pregnancies.pauseRevision} + 1` })
+        .where(and(eq(pregnancies.id, pregnancyId), eq(pregnancies.pauseRevision, expectedRevision)));
+      return affectedRows(result) > 0;
+    },
+
+    async writeResume(pregnancyId, expectedRevision) {
+      const result = await database
+        .update(pregnancies)
+        .set({ pausedAt: null, pauseRevision: sql`${pregnancies.pauseRevision} + 1` })
+        .where(and(eq(pregnancies.id, pregnancyId), eq(pregnancies.pauseRevision, expectedRevision)));
+      return affectedRows(result) > 0;
+    },
+
+    async findSharingAuthority(pregnancyId) {
+      const rows = await database
+        .select({
+          revision: pregnancies.sharingRevision,
+          sharePeso: pregnancies.sharePeso,
+          sharePataditas: pregnancies.sharePataditas,
+          shareFotos: pregnancies.shareFotos,
+        })
+        .from(pregnancies)
+        .where(eq(pregnancies.id, pregnancyId))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+
+    async writeSharingAuthority(pregnancyId, expectedRevision, levels) {
+      const result = await database
+        .update(pregnancies)
+        .set({ ...levels, sharingRevision: sql`${pregnancies.sharingRevision} + 1` })
+        .where(and(eq(pregnancies.id, pregnancyId), eq(pregnancies.sharingRevision, expectedRevision)));
+      return affectedRows(result) > 0;
+    },
+
+    async projectSnapshotLevels(pregnancyId, levels) {
+      await database
+        .update(companionSnapshots)
+        .set({
+          sharePeso: levels.sharePeso,
+          sharePataditas: levels.sharePataditas,
+          shareFotos: levels.shareFotos,
+          // OFF clears the value AND its timestamp in this same statement.
+          ...(levels.sharePeso ? {} : { weightGrams: null, weightAt: null }),
+          ...(levels.sharePataditas ? {} : { kickCount: null, kickAt: null }),
+        })
+        .where(eq(companionSnapshots.pregnancyId, pregnancyId));
+    },
+
     async findPregnancyByOwner(ownerUserId) {
       const rows = await database
         .select({ id: pregnancies.id })
@@ -430,16 +580,27 @@ export function drizzleSharingBackend(database: Database): SharingBackend {
       await database.insert(invites).values(row);
     },
 
-    async findInvite(code) {
+    async findInvite(codeDigest) {
+      // 0.7: by digest only. The plain `code` column is not selected.
       const rows = await database
-        .select()
+        .select({
+          codeDigest: invites.codeDigest,
+          publicId: invites.publicId,
+          pregnancyId: invites.pregnancyId,
+          role: invites.role,
+          expiresAt: invites.expiresAt,
+          acceptedAt: invites.acceptedAt,
+          acceptedByUserId: invites.acceptedByUserId,
+          revokedAt: invites.revokedAt,
+        })
         .from(invites)
-        .where(eq(invites.code, code))
+        .where(eq(invites.codeDigest, codeDigest))
         .limit(1);
       const row = rows[0];
-      if (!row) return null;
+      if (!row || !row.codeDigest || !row.publicId) return null;
       return {
-        code: row.code,
+        codeDigest: row.codeDigest,
+        publicId: row.publicId,
         pregnancyId: row.pregnancyId,
         role: row.role,
         expiresAt: row.expiresAt,
@@ -449,7 +610,22 @@ export function drizzleSharingBackend(database: Database): SharingBackend {
       };
     },
 
-    async markInviteAccepted(code, userId, at) {
+    async adoptLegacyInvite(code, codeDigest, publicId, pregnancyId) {
+      // The ONLY read of the plain column, and only for a row with no digest
+      // yet (written by the pre-0.7 code during the rollout). Fix round 1
+      // (finding 9): an owner's revoke adopts only a row of her pregnancy.
+      const result = await database
+        .update(invites)
+        .set({ codeDigest, publicId })
+        .where(and(
+          eq(invites.code, code),
+          isNull(invites.codeDigest),
+          pregnancyId === undefined ? undefined : eq(invites.pregnancyId, pregnancyId),
+        ));
+      return affectedRows(result) > 0;
+    },
+
+    async markInviteAccepted(codeDigest, userId, at) {
       // Single-use, enforced by the row itself: InnoDB re-evaluates this WHERE
       // against the committed row once the lock is released, so of two racing
       // acceptances by different people exactly one matches. `affectedRows` is
@@ -465,7 +641,7 @@ export function drizzleSharingBackend(database: Database): SharingBackend {
         .set({ acceptedAt: at, acceptedByUserId: userId })
         .where(
           and(
-            eq(invites.code, code),
+            eq(invites.codeDigest, codeDigest),
             or(isNull(invites.acceptedAt), eq(invites.acceptedByUserId, userId)),
             isNull(invites.revokedAt),
             gt(invites.expiresAt, at),
@@ -474,19 +650,22 @@ export function drizzleSharingBackend(database: Database): SharingBackend {
       return affectedRows(result) > 0;
     },
 
-    async releaseInviteClaim(code, userId) {
+    async releaseInviteClaim(codeDigest, userId) {
       await database
         .update(invites)
         .set({ acceptedAt: null, acceptedByUserId: null })
-        .where(and(eq(invites.code, code), eq(invites.acceptedByUserId, userId)));
+        .where(and(eq(invites.codeDigest, codeDigest), eq(invites.acceptedByUserId, userId)));
     },
 
-    async revokeInvite(pregnancyId, code, at) {
+    async revokeInvite(pregnancyId, key, at) {
       await database
         .update(invites)
         .set({ revokedAt: at })
         .where(
-          and(eq(invites.code, code), eq(invites.pregnancyId, pregnancyId)),
+          and(
+            "codeDigest" in key ? eq(invites.codeDigest, key.codeDigest) : eq(invites.publicId, key.publicId),
+            eq(invites.pregnancyId, pregnancyId),
+          ),
         );
     },
 

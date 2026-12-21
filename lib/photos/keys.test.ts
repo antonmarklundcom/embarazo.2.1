@@ -11,10 +11,40 @@ import {
   isAllowedSize,
   isPhotoStore,
   isValidRecordId,
+  generationOfKey,
+  isBackupGeneration,
   keyBelongsTo,
   objectKeyFor,
   userPrefix,
 } from "./keys";
+
+describe("0.6 — a key belongs to one backup generation", () => {
+  it("keeps the pre-0.6 key for generation 0, so existing photos keep their objects", () => {
+    expect(objectKeyFor("u1", "photoEntries", "r1")).toBe("fotos/u1/photoEntries/r1");
+    expect(objectKeyFor("u1", "photoEntries", "r1", 0)).toBe("fotos/u1/photoEntries/r1");
+  });
+
+  it("gives every later generation a different key for the same record", () => {
+    expect(objectKeyFor("u1", "photoEntries", "r1", 1)).toBe("fotos/u1/photoEntries/r1.g1");
+    expect(objectKeyFor("u1", "carnePhotos", "r1", 12)).toBe("fotos/u1/carnePhotos/r1.g12");
+    expect(keyBelongsTo(objectKeyFor("u1", "photoEntries", "r1", 3)!, "u1")).toBe(true);
+  });
+
+  it("reads the generation back, and a record id can never fake one", () => {
+    expect(generationOfKey("fotos/u1/photoEntries/r1")).toBe(0);
+    expect(generationOfKey("fotos/u1/photoEntries/r1.g7")).toBe(7);
+    // A record id is [A-Za-z0-9_-] only: no dot, so `.g` only comes from here.
+    expect(isValidRecordId("r1.g7")).toBe(false);
+    expect(generationOfKey("fotos/u1/photoEntries/r1-g7")).toBe(0);
+  });
+
+  it("refuses a generation that is not a non-negative safe integer", () => {
+    for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(isBackupGeneration(bad)).toBe(false);
+      expect(objectKeyFor("u1", "photoEntries", "r1", bad)).toBeNull();
+    }
+  });
+});
 
 // BUILD-PLAN K4. An object key becomes a **capability** the moment it is
 // signed, so everything that can appear in one is checked here.

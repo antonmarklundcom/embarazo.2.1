@@ -140,12 +140,16 @@ describe("confirmed mismatched phone reset", () => {
 
   it("clears local data and private access, with no account write", async () => {
     localStorage.setItem("mibebe.auth.offline.v1", "fixture");
+    localStorage.setItem("mibebe.sharing.pending", '{"accountId":"original"}');
+    localStorage.setItem("mibebe.pause.state", '{"accountId":"original","paused":true,"revision":1}');
     const request = vi.fn(async () => Response.json({ signedIn: true, accountId: "other" }));
     vi.stubGlobal("fetch", request);
     await wipeMismatchedDevice("original");
     expect(await db().profile.count()).toBe(0);
     expect(await db().syncState.count()).toBe(0);
     expect(localStorage.getItem("mibebe.auth.offline.v1")).toBeNull();
+    expect(localStorage.getItem("mibebe.sharing.pending")).toBeNull(); // 0.7 merge review
+    expect(localStorage.getItem("mibebe.pause.state")).toBeNull(); // 0.13
     expect(localStorage.getItem("mibebe.push.categories")).toBe("[]");
     expect(request).toHaveBeenCalledExactlyOnceWith("/api/v1/auth-status", { cache: "no-store" });
   });

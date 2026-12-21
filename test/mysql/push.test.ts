@@ -18,6 +18,73 @@ describe.skipIf(!mysqlEnabled)("push schedules on a disposable MySQL database", 
   const real = () => backend.drizzlePushBackend(db.db());
   const endpoint = "https://fcm.googleapis.com/disposable-test-push";
 
+  // Wave 0 item 0.13 — written, NOT RUN by the worker (needs the owner's yes).
+  it("0.13: pausedAmong holds a paused owner and a companion whose only pregnancy is hers, not one with her own", async () => {
+    const sharing = await import("@/lib/server/sharing");
+    const backendModule = await import("@/lib/server/sharingBackend");
+    const shared = backendModule.drizzleSharingBackend(db.db());
+    const now = Date.now();
+    const preg = await sharing.ensurePregnancyForOwner(shared, "pause-owner", now);
+    for (const companion of ["pause-companion", "pause-companion-pregnant"]) {
+      const invite = await sharing.createInvite(shared, preg, "pause-owner", "partner", now);
+      expect((await sharing.acceptInvite(shared, invite.code, companion, now)).ok).toBe(true);
+    }
+    // A companion who opened Familia owns an empty pregnancy: still held.
+    await sharing.ensurePregnancyForOwner(shared, "pause-companion", now);
+    // One who tracks her own pregnancy keeps her own notifications.
+    const own = await sharing.ensurePregnancyForOwner(shared, "pause-companion-pregnant", now);
+    await sharing.publishSnapshot(shared, own, { week: 12, dueDate: null, nextAppointmentAt: null, babyName: null, updatedAt: 1 }, 0);
+
+    // Review: one who tracks her own pregnancy on this phone (synced) but
+    // never published a snapshot is not held either.
+    const invite = await sharing.createInvite(shared, preg, "pause-owner", "family", now);
+    expect((await sharing.acceptInvite(shared, invite.code, "pause-companion-synced", now)).ok).toBe(true);
+    const connection = await sql();
+    try {
+      await connection.query(
+        "INSERT INTO syncRecords (userId, store, recordId, updatedAt, serverUpdatedAt, payload) VALUES ('pause-companion-synced', 'pregnancy', 'p1', 1, 1, '{}')",
+      );
+    } finally { await connection.end(); }
+
+    const ids = ["pause-owner", "pause-companion", "pause-companion-pregnant", "pause-companion-synced", "nobody"];
+    expect([...(await backend.pausedAmong(db.db(), ids))]).toEqual([]);
+    await sharing.pauseTracking(shared, preg, "66666666-6666-4666-8666-666666666666", 0, now);
+    expect([...(await backend.pausedAmong(db.db(), ids))].sort()).toEqual(["pause-companion", "pause-owner"]);
+  });
+
+  it("0.13 + PR 188: claim reads the pause under the subscription lock; avisos are never held", async () => {
+    const sharing = await import("@/lib/server/sharing");
+    const shared = (await import("@/lib/server/sharingBackend")).drizzleSharingBackend(db.db());
+    const at = 1_760_000_000_000;
+    const preg = await sharing.ensurePregnancyForOwner(shared, "pause-claim-owner", at);
+    const store = real();
+    await push.saveSubscription(store, { endpoint, p256dh: "synthetic", auth: "synthetic", categories: ["consejos", "avisos"], userId: "pause-claim-owner" });
+    await push.scheduleReminders(store, endpoint, "consejos", [at - 2]);
+    await push.scheduleReminders(store, endpoint, "avisos", [at - 1]);
+    const [tip, notice] = await store.dueReminders(at, 2);
+    // Paused after the due read, before the claim: the claim still sees it.
+    await sharing.pauseTracking(shared, preg, "77777777-7777-4777-8777-777777777777", 0, at);
+    expect(await store.claim(tip!, at)).toMatchObject({ paused: true });
+    expect(await store.claim(notice!, at)).toMatchObject({ paused: false });
+  });
+
+  it("fix round 1, finding 12 (documents a limit): a companion of one paused and one active pregnancy is not held", async () => {
+    const sharing = await import("@/lib/server/sharing");
+    const shared = (await import("@/lib/server/sharingBackend")).drizzleSharingBackend(db.db());
+    const at = Date.now();
+    const paused = await sharing.ensurePregnancyForOwner(shared, "mixed-owner-a", at);
+    const active = await sharing.ensurePregnancyForOwner(shared, "mixed-owner-b", at);
+    for (const preg of [paused, active]) {
+      const owner = preg === paused ? "mixed-owner-a" : "mixed-owner-b";
+      const invite = await sharing.createInvite(shared, preg, owner, "family", at);
+      expect((await sharing.acceptInvite(shared, invite.code, "mixed-companion", at)).ok).toBe(true);
+    }
+    await sharing.pauseTracking(shared, paused, "88888888-8888-4888-8888-888888888888", 0, at);
+    // Reminders carry no pregnancy id, so the server cannot hold only the paused
+    // one's; her phone stops scheduling it on its next sync (accompaniedView).
+    expect([...(await backend.pausedAmong(db.db(), ["mixed-companion"]))]).toEqual([]);
+  });
+
   const now = 1_760_000_000_000;
   const input = { endpoint, p256dh: "synthetic", auth: "synthetic", categories: ["consejos"], userId: null };
 

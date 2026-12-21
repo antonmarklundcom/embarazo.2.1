@@ -1,6 +1,8 @@
 import "server-only";
 
-import { DuplicatePregnancyError, type SharingBackend } from "./sharingBackend";
+import { createHash, randomBytes } from "node:crypto";
+
+import { DuplicatePregnancyError, type SharingBackend, type StoredInvite } from "./sharingBackend";
 import {
   INVITE_TTL_DAYS,
   canSeeSharedTasks,
@@ -165,8 +167,26 @@ export async function revokeMembership(
 
   const remaining = await backend.liveNonOwnerCount(pregnancyId);
   if (snapshotShouldBeDropped(remaining)) {
+    // Fix round 1 (finding 5): at revision 0 a switch-off the pre-0.7 code
+    // made after the backfill lives only in the snapshot. Keep it first.
+    await foldRolloutLevels(backend, pregnancyId);
     await backend.deleteSnapshot(pregnancyId);
   }
+}
+
+/**
+ * Before the snapshot row is deleted: at revision 0 the levels are the
+ * pregnancy's migration copy AND the snapshot (`readSharingAuthority`), so a
+ * switch-off the pre-0.7 code wrote to the snapshot during the rollout would
+ * be lost with the row. Write the combined levels to the pregnancy (an
+ * explicit change, revision 1) when they differ from its copy.
+ */
+export async function foldRolloutLevels(backend: SharingBackend, pregnancyId: string): Promise<void> {
+  const row = await backend.findSharingAuthority(pregnancyId);
+  if (!row || row.revision !== 0) return;
+  const { levels } = await readSharingAuthority(backend, pregnancyId);
+  if (levels.peso === row.sharePeso && levels.pataditas === row.sharePataditas && levels.fotos === row.shareFotos) return;
+  await changeSharingLevels(backend, pregnancyId, 0, levels);
 }
 
 // ---------------------------------------------------------------------------
@@ -175,8 +195,43 @@ export async function revokeMembership(
 
 export interface CreatedInvite {
   code: string;
+  /** 0.7 — the public id support and the owner can name it by. */
+  id: string;
   role: MemberRole;
   expiresAt: Date;
+}
+
+// 0.7 (A19) — codes are stored as digests.
+//
+// SHA-256 of the normalised (upper-case) code, unkeyed. No secret is needed:
+// the code's 10 random characters from a 31-letter alphabet (`generateInviteCode`,
+// ~49 bits, crypto.getRandomValues) are the entropy, the codes live 14 days, and
+// `accept` is rate limited, so a leaked digest cannot be turned back into a
+// usable code by guessing faster than the route allows. The digest exists so
+// that the database, a backup of it and the support console never hold a code
+// someone could redeem.
+
+/** The normalised form the digest is taken over: upper case, as typed codes are. */
+export function normaliseInviteCode(code: string): string {
+  return code.trim().toUpperCase();
+}
+
+export function inviteCodeDigest(code: string): string {
+  return createHash("sha256").update(normaliseInviteCode(code), "utf8").digest("hex");
+}
+
+/** A public id: random, not derived from the code. 24 hex characters. */
+export function newInvitePublicId(): string {
+  return randomBytes(12).toString("hex");
+}
+
+/**
+ * The primary key still needs a unique value. It is `#` + the public id: no
+ * valid code contains `#` (`isValidInviteCode`), so the pre-0.7 code, which
+ * looks codes up in this column, can never redeem it.
+ */
+export function inviteSurrogateKey(publicId: string): string {
+  return `#${publicId}`;
 }
 
 export async function createInvite(
@@ -187,17 +242,44 @@ export async function createInvite(
   now: number,
 ): Promise<CreatedInvite> {
   const code = generateInviteCode();
+  const id = newInvitePublicId();
   const expiresAt = new Date(now + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000);
 
   await backend.insertInvite({
-    code,
+    code: inviteSurrogateKey(id),
+    codeDigest: inviteCodeDigest(code),
+    publicId: id,
     pregnancyId,
     role,
     createdByUserId,
     expiresAt,
   });
 
-  return { code, role, expiresAt };
+  // The plain code exists only here: in the answer to the mother who created it.
+  return { code, id, role, expiresAt };
+}
+
+/**
+ * Find an invitation by the code someone typed or tapped. By digest; and, for
+ * a row the pre-0.7 code inserted during the rollout (no digest yet), the row
+ * is adopted (digest and id filled) the first time it is met, then read by
+ * digest like every other.
+ */
+export async function findInviteByCode(
+  backend: SharingBackend,
+  code: string,
+  /** Fix round 1 (finding 9): an owner's revoke adopts only a row of her pregnancy. */
+  pregnancyId?: string,
+): Promise<StoredInvite | null> {
+  const digest = inviteCodeDigest(code);
+  const found = await backend.findInvite(digest);
+  if (found) return found;
+  await backend.adoptLegacyInvite(normaliseInviteCode(code), digest, newInvitePublicId(), pregnancyId);
+  // Fix round 1 (finding 9): re-read whether or not THIS adoption changed a
+  // row. A concurrent request may have adopted it between the read above and
+  // the adoption; without the re-read that showed as "not found" (a false
+  // failure, or a revocation that silently did nothing).
+  return backend.findInvite(digest);
 }
 
 export type AcceptOutcome =
@@ -218,7 +300,9 @@ export async function acceptInvite(
   userId: string,
   now: number,
 ): Promise<AcceptOutcome> {
-  const invite = await backend.findInvite(code);
+  // 0.7: by digest (adopting a legacy row once); the claim below uses the
+  // digest too, so the plain code is never written or compared again.
+  const invite = await findInviteByCode(backend, code);
   if (!invite) return { ok: false, reason: "not-found" };
   if (invite.revokedAt) return { ok: false, reason: "revoked" };
   if (invite.acceptedAt && invite.acceptedByUserId !== userId) {
@@ -253,10 +337,10 @@ export async function acceptInvite(
   // both got in. The claim is a conditional write (see `markInviteAccepted`),
   // so exactly one of them holds it, and the other is told the link is used —
   // which, by the time she hears it, is true.
-  const claimed = await backend.markInviteAccepted(code, userId, new Date(now));
+  const claimed = await backend.markInviteAccepted(invite.codeDigest, userId, new Date(now));
   if (!claimed) {
     // F06: the claim also refuses a revoked or expired invite, so say which.
-    const after = await backend.findInvite(code);
+    const after = await backend.findInvite(invite.codeDigest);
     if (after?.revokedAt) return { ok: false, reason: "revoked" };
     if (after && after.expiresAt.getTime() < now) return { ok: false, reason: "expired" };
     return { ok: false, reason: "used" };
@@ -278,7 +362,7 @@ export async function acceptInvite(
     // Only a fresh one — a re-tap's claim stamps an acceptance that already
     // has a live membership behind it, and must stay.
     if (!invite.acceptedAt) {
-      await backend.releaseInviteClaim(code, userId).catch(() => undefined);
+      await backend.releaseInviteClaim(invite.codeDigest, userId).catch(() => undefined);
     }
     throw error;
   }
@@ -286,12 +370,181 @@ export async function acceptInvite(
   return { ok: true, pregnancyId: invite.pregnancyId, role: invite.role };
 }
 
+/** The owner's revoke, scoped to her pregnancy: by the code in her link (via its digest) or by public id. */
 export async function revokeInviteCode(
   backend: SharingBackend,
   pregnancyId: string,
   code: string,
 ): Promise<void> {
-  await backend.revokeInvite(pregnancyId, code, new Date());
+  // Through `findInviteByCode`, so a row the pre-0.7 code inserted during the
+  // rollout is adopted first and can be revoked too.
+  const invite = await findInviteByCode(backend, code, pregnancyId);
+  if (!invite) return;
+  await backend.revokeInvite(pregnancyId, { codeDigest: invite.codeDigest }, new Date());
+}
+
+export async function revokeInviteById(
+  backend: SharingBackend,
+  pregnancyId: string,
+  publicId: string,
+): Promise<void> {
+  await backend.revokeInvite(pregnancyId, { publicId }, new Date());
+}
+
+// ---------------------------------------------------------------------------
+// 0.7 (A07) — the sharing levels: the server is the authority
+// ---------------------------------------------------------------------------
+
+export interface SharingAuthority {
+  revision: number;
+  levels: SharingPreferences;
+}
+
+const OFF: SharingPreferences = { peso: false, pataditas: false, fotos: false };
+
+/** The pregnancy's levels and revision. A pregnancy that does not exist shares nothing. */
+export async function readSharingAuthority(backend: SharingBackend, pregnancyId: string): Promise<SharingAuthority> {
+  const row = await backend.findSharingAuthority(pregnancyId);
+  if (!row) return { revision: 0, levels: { ...OFF } };
+  const levels = { peso: row.sharePeso, pataditas: row.sharePataditas, fotos: row.shareFotos };
+  // Review finding: at revision 0 the levels are only the migration's copy of
+  // the snapshot. The pre-0.7 code may have switched one off on the snapshot
+  // after that copy, so until the first explicit change a level counts as on
+  // only where BOTH still say so. A switch-off made during the rollout is
+  // never undone by the new code.
+  if (row.revision === 0) {
+    const snapshot = await backend.findSnapshot(pregnancyId);
+    if (snapshot) {
+      levels.peso &&= snapshot.sharePeso;
+      levels.pataditas &&= snapshot.sharePataditas;
+      levels.fotos &&= snapshot.shareFotos;
+    }
+  }
+  return { revision: row.revision, levels };
+}
+
+export type LevelChange =
+  | { ok: true; sharing: SharingAuthority }
+  | { ok: false; reason: "revision-conflict"; sharing: SharingAuthority };
+
+/**
+ * Change the levels, only from the revision the phone last saw. Call inside
+ * the owner's `withAccountWrite` transaction: the revision check and the write
+ * are serialized there, and the write itself is conditional on the revision.
+ * A level switched OFF has its stored value and timestamp cleared in the same
+ * transaction (`projectSnapshotLevels`), so OFF then ON never shows an old
+ * value without a fresh publish.
+ */
+export async function changeSharingLevels(
+  backend: SharingBackend,
+  pregnancyId: string,
+  expectedRevision: number,
+  levels: SharingPreferences,
+): Promise<LevelChange> {
+  const current = await readSharingAuthority(backend, pregnancyId);
+  if (current.revision !== expectedRevision) return { ok: false, reason: "revision-conflict", sharing: current };
+  const stored = { sharePeso: levels.peso, sharePataditas: levels.pataditas, shareFotos: levels.fotos };
+  if (!(await backend.writeSharingAuthority(pregnancyId, expectedRevision, stored))) {
+    return { ok: false, reason: "revision-conflict", sharing: await readSharingAuthority(backend, pregnancyId) };
+  }
+  await backend.projectSnapshotLevels(pregnancyId, stored);
+  return { ok: true, sharing: { revision: expectedRevision + 1, levels: { ...levels } } };
+}
+
+export type PublishOutcome =
+  | { ok: true; sharing: SharingAuthority; paused?: true }
+  | { ok: false; reason: "revision-conflict"; sharing: SharingAuthority };
+
+// ---------------------------------------------------------------------------
+// 0.13 — "Pausar el seguimiento": the server is the authority
+// ---------------------------------------------------------------------------
+
+export interface PauseState {
+  paused: boolean;
+  /** The server's clock when the pause was applied; null when not paused. */
+  pausedAt: number | null;
+  revision: number;
+}
+
+export async function readPause(backend: SharingBackend, pregnancyId: string): Promise<PauseState> {
+  const row = await backend.findPause(pregnancyId);
+  if (!row) return { paused: false, pausedAt: null, revision: 0 };
+  return { paused: row.pausedAt !== null, pausedAt: row.pausedAt, revision: row.revision };
+}
+
+export async function isPregnancyPaused(backend: SharingBackend, pregnancyId: string): Promise<boolean> {
+  return (await readPause(backend, pregnancyId)).paused;
+}
+
+export type PauseOutcome =
+  | { ok: true; pause: PauseState }
+  | { ok: false; reason: "pause-conflict"; pause: PauseState };
+
+/**
+ * Pause. Call inside the owner's `withAccountWrite`.
+ *
+ * - already paused, or `pauseId` is the last pause applied (an exact replay):
+ *   a no-op that reports the current state;
+ * - not paused and `revision` (what the phone saw when she tapped) is older
+ *   than the current one: a resume happened after the phone's view, so this
+ *   is a late pause. Refused with the state, never applied: a delayed pause
+ *   never re-pauses her after she resumed (PR 186 blocker 4, critique 3);
+ * - otherwise: paused now, by the server's clock. The companion snapshot is
+ *   deleted in the same transaction (after folding a rollout switch-off into
+ *   the levels), so nothing is left to serve, even to an older build.
+ */
+export async function pauseTracking(
+  backend: SharingBackend,
+  pregnancyId: string,
+  pauseId: string,
+  /** Fix round 1 (finding 10): always the revision the phone saw; never unknown. */
+  revision: number,
+  now: number,
+): Promise<PauseOutcome> {
+  // Review: a lost conditional write (unreachable under the owner lock) is
+  // re-read and decided again, never answered as a confirmed "not paused".
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await backend.findPause(pregnancyId);
+    if (!row) return { ok: true, pause: { paused: false, pausedAt: null, revision: 0 } };
+    if (row.pausedAt !== null || row.lastPauseId === pauseId) return { ok: true, pause: await readPause(backend, pregnancyId) };
+    if (revision < row.revision) return { ok: false, reason: "pause-conflict", pause: await readPause(backend, pregnancyId) };
+    if (await applyPause(backend, pregnancyId, row.revision, pauseId, now)) break;
+  }
+  return { ok: true, pause: await readPause(backend, pregnancyId) };
+}
+
+async function applyPause(backend: SharingBackend, pregnancyId: string, expected: number, pauseId: string, now: number): Promise<boolean> {
+  if (await backend.writePause(pregnancyId, expected, { pausedAt: now, lastPauseId: pauseId })) {
+    // Critique 5: at sharing revision 0 the levels are only on when the
+    // snapshot also says so. Keep that before the snapshot goes (the same rule
+    // as the last companion leaving, fix round 1 finding 5).
+    await foldRolloutLevels(backend, pregnancyId);
+    await backend.deleteSnapshot(pregnancyId);
+    return true;
+  }
+  return false;
+}
+
+export type ResumeOutcome =
+  | { ok: true; pause: PauseState }
+  | { ok: false; reason: "pause-conflict"; pause: PauseState };
+
+/**
+ * Resume, only from the pause the phone saw (`revision`). A resume that names
+ * an older revision (she paused again on another phone since) is refused with
+ * the current state — never a silent success.
+ */
+export async function resumeTracking(
+  backend: SharingBackend,
+  pregnancyId: string,
+  revision: number,
+): Promise<ResumeOutcome> {
+  const row = await backend.findPause(pregnancyId);
+  if (!row || row.pausedAt === null) return { ok: true, pause: await readPause(backend, pregnancyId) };
+  if (row.revision !== revision || !(await backend.writeResume(pregnancyId, revision))) {
+    return { ok: false, reason: "pause-conflict", pause: await readPause(backend, pregnancyId) };
+  }
+  return { ok: true, pause: await readPause(backend, pregnancyId) };
 }
 
 // ---------------------------------------------------------------------------
@@ -312,10 +565,39 @@ export async function publishSnapshot(
   backend: SharingBackend,
   pregnancyId: string,
   snapshot: CompanionSnapshot,
-  preferences: SharingPreferences,
+  /**
+   * 0.7: the levels revision this phone holds, or undefined for a client that
+   * predates it. A publish never carries authority over the levels: the flags
+   * written are the SERVER's, and the extras are filtered by them.
+   */
+  revision: number | undefined,
   extras: SharedExtras = emptyExtras(),
-): Promise<void> {
-  const shared = applyLevels(preferences, extras);
+  /**
+   * Fix round 1 (finding 6): the `sharing` block a client that predates 0.7
+   * still sends. Used ONLY with no revision, and only toward OFF: a level it
+   * says off goes off (an explicit change, so its stored value is cleared),
+   * a level it says on is never switched on by it.
+   */
+  legacyLevels?: SharingPreferences,
+): Promise<PublishOutcome> {
+  let authority = await readSharingAuthority(backend, pregnancyId);
+  // Merge of fix round 1 (finding 6) with 0.13: an old phone's switch-off is
+  // honoured first, even during a pause (a switch-off always works, as
+  // `set-levels` does while paused); then a paused publish stores nothing.
+  if (revision === undefined && legacyLevels) {
+    authority = await legacyTowardOff(backend, pregnancyId, authority, legacyLevels);
+  }
+  // 0.13: while paused the snapshot does not update, from any client, old or
+  // new. Answered as success so an old build neither retries nor un-pauses.
+  if (await isPregnancyPaused(backend, pregnancyId)) return { ok: true, sharing: authority, paused: true };
+  if (revision !== undefined && revision !== authority.revision) {
+    return { ok: false, reason: "revision-conflict", sharing: authority };
+  }
+  // A client with no revision: its snapshot fields are accepted, its extras
+  // ignored. What is already stored stays, still filtered by the server's
+  // levels, so it can neither switch anything on nor add a value.
+  const source = revision === undefined ? await storedExtras(backend, pregnancyId) : extras;
+  const shared = applyLevels(authority.levels, source);
 
   await backend.upsertSnapshot({
     pregnancyId,
@@ -324,11 +606,46 @@ export async function publishSnapshot(
     nextAppointmentAt: snapshot.nextAppointmentAt,
     babyName: snapshot.babyName,
     updatedAt: snapshot.updatedAt,
-    sharePeso: preferences.peso,
-    sharePataditas: preferences.pataditas,
-    shareFotos: preferences.fotos,
+    sharePeso: authority.levels.peso,
+    sharePataditas: authority.levels.pataditas,
+    shareFotos: authority.levels.fotos,
     ...shared,
   });
+  return { ok: true, sharing: authority };
+}
+
+/** Fix round 1 (finding 6): a pre-0.7 publish's `sharing` block, toward OFF only. */
+async function legacyTowardOff(
+  backend: SharingBackend,
+  pregnancyId: string,
+  authority: SharingAuthority,
+  legacyLevels: SharingPreferences,
+): Promise<SharingAuthority> {
+  const towardOff: SharingPreferences = {
+    peso: authority.levels.peso && legacyLevels.peso,
+    pataditas: authority.levels.pataditas && legacyLevels.pataditas,
+    fotos: authority.levels.fotos && legacyLevels.fotos,
+  };
+  const changed = towardOff.peso !== authority.levels.peso || towardOff.pataditas !== authority.levels.pataditas
+    || towardOff.fotos !== authority.levels.fotos;
+  if (!changed) return authority;
+  const change = await changeSharingLevels(backend, pregnancyId, authority.revision, towardOff);
+  return change.ok ? change.sharing : readSharingAuthority(backend, pregnancyId);
+}
+
+async function bothOn(backend: SharingBackend, pregnancyId: string, projected: SharingPreferences): Promise<SharingPreferences> {
+  const { levels } = await readSharingAuthority(backend, pregnancyId);
+  return {
+    peso: levels.peso && projected.peso,
+    pataditas: levels.pataditas && projected.pataditas,
+    fotos: levels.fotos && projected.fotos,
+  };
+}
+
+async function storedExtras(backend: SharingBackend, pregnancyId: string): Promise<SharedExtras> {
+  const row = await backend.findSnapshot(pregnancyId);
+  if (!row) return emptyExtras();
+  return { weightGrams: row.weightGrams, weightAt: row.weightAt, kickCount: row.kickCount, kickAt: row.kickAt };
 }
 
 /**
@@ -345,9 +662,15 @@ export async function readSnapshotFor(
   role: MemberRole;
   snapshot: CompanionSnapshot | null;
   extras: SharedExtras | null;
+  /** 0.13: the owner paused tracking. The snapshot and extras are null. */
+  paused?: true;
 } | null> {
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership) return null;
+  // 0.13 (decision 10): a neutral answer and nothing else, whatever is stored.
+  if (await isPregnancyPaused(backend, pregnancyId)) {
+    return { role: membership.role, snapshot: null, extras: null, paused: true };
+  }
 
   const row = await backend.findSnapshot(pregnancyId);
   if (!row) return { role: membership.role, snapshot: null, extras: null };
@@ -366,13 +689,17 @@ export async function readSnapshotFor(
     // is the owner's choice. Reading the stored flags rather than trusting the
     // stored values is what makes switching a level off take effect even if the
     // owner's device never publishes again.
+    // 0.7: a level is on only when BOTH the server's authority (on the
+    // pregnancy) and the snapshot's projection say so. A row an older build
+    // wrote during the rollout cannot switch anything on, and a stale
+    // projection cannot either.
     extras: canSeeSharingLevels(membership.role)
       ? applyLevels(
-          {
+          await bothOn(backend, pregnancyId, {
             peso: row.sharePeso,
             pataditas: row.sharePataditas,
             fotos: row.shareFotos,
-          },
+          }),
           {
             weightGrams: row.weightGrams,
             weightAt: row.weightAt,
@@ -404,6 +731,8 @@ export async function setAccompanying(
 ): Promise<boolean> {
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership || membership.role === "owner") return false;
+  // 0.13: nothing a companion does reaches her during a pause.
+  if (await isPregnancyPaused(backend, pregnancyId)) return false;
 
   await backend.setAccompanyingIfLive(userId, pregnancyId, appointmentAt);
   return true;
@@ -505,6 +834,8 @@ export async function readTasksFor(
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership) return null;
   if (!canSeeSharedTasks(membership.role)) return null;
+  // 0.13: a companion gets nothing live during a pause; she keeps her list.
+  if (membership.role !== "owner" && await isPregnancyPaused(backend, pregnancyId)) return null;
 
   const rows = await backend.tasksOf(pregnancyId);
   return rows.map((row) => ({
@@ -541,6 +872,8 @@ export async function sendCheer(
 ): Promise<string | null> {
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership || membership.role === "owner") return null;
+  // 0.13: no cheer is stored or poked during a pause.
+  if (await isPregnancyPaused(backend, pregnancyId)) return null;
 
   const ownerUserId = await backend.findPregnancyOwner(pregnancyId);
   if (!ownerUserId) return null;

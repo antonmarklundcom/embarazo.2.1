@@ -31,7 +31,8 @@ function Feedback({ state }: { state: AdminActionState }) {
   return null;
 }
 
-function InviteActions({ code }: { code: string }) {
+// 0.7 (A19): the forms carry the invitation's public id, never its code.
+function InviteActions({ inviteId }: { inviteId: string }) {
   const [revokeState, revokeAction, revoking] = useActionState<
     AdminActionState,
     FormData
@@ -45,7 +46,7 @@ function InviteActions({ code }: { code: string }) {
     <div className="mt-2">
       <div className="flex gap-2">
         <form action={extendAction}>
-          <input type="hidden" name="code" value={code} />
+          <input type="hidden" name="inviteId" value={inviteId} />
           <button
             type="submit"
             disabled={extending}
@@ -55,7 +56,7 @@ function InviteActions({ code }: { code: string }) {
           </button>
         </form>
         <form action={revokeAction}>
-          <input type="hidden" name="code" value={code} />
+          <input type="hidden" name="inviteId" value={inviteId} />
           <button
             type="submit"
             disabled={revoking}
@@ -180,7 +181,7 @@ function SupportButton({
 
 export function AdminUserActions(
   props:
-    | { kind: "invite"; code: string }
+    | { kind: "invite"; inviteId: string }
     | { kind: "delete"; userId: string; email: string; recordCount: number }
     | { kind: "membership"; membershipId: string }
     | { kind: "device"; userId: string; subscriptionId: string }
@@ -188,7 +189,7 @@ export function AdminUserActions(
     | { kind: "resync"; userId: string }
     | { kind: "restore"; userId: string; store: string; recordId: string },
 ) {
-  if (props.kind === "invite") return <InviteActions code={props.code} />;
+  if (props.kind === "invite") return <InviteActions inviteId={props.inviteId} />;
 
   if (props.kind === "membership") {
     return (

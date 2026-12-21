@@ -1,6 +1,9 @@
 import { useState } from "react";
 
 import { db, type AppMode } from "@/lib/db";
+import { canOfferPause } from "@/lib/pausa/state";
+
+import { PauseSettings } from "./PauseSettings";
 
 // W4: "Modo de uso" (build spec §3), moved verbatim out of AjustesClient with
 // the one piece of state and the one writer that only this card uses.
@@ -14,9 +17,12 @@ import { db, type AppMode } from "@/lib/db";
 export function ModeSettings({
   mode,
   hasPregnancy,
+  birthDate,
 }: {
   mode: AppMode;
   hasPregnancy: boolean;
+  /** Piece 0.13 — "Pausar el seguimiento" lives here, beside the mode. */
+  birthDate?: number;
 }) {
   const [modeMsg, setModeMsg] = useState("");
 
@@ -73,6 +79,7 @@ export function ModeSettings({
         </p>
       )}
       {modeMsg && <p className="mt-2 text-sm text-sage">{modeMsg}</p>}
+      <PauseSettings canPause={canOfferPause({ mode, hasPregnancy, birthDate })} />
     </section>
   );
 }

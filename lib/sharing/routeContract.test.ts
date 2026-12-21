@@ -37,6 +37,15 @@ const BACKEND = readFileSync(
  * starting with `}`, so the "body" ends before the code does and every
  * assertion about it silently passes.
  */
+/** 0.7: one method of the object a backend factory returns. */
+function methodBody(source: string, name: string): string {
+  const start = source.indexOf(`    async ${name}(`);
+  expect(start, `${name} not found`).toBeGreaterThan(-1);
+  const rest = source.slice(start);
+  const next = rest.indexOf("\n    async ", 1);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
 function fnBody(source: string, name: string): string {
   const start = source.indexOf(`export async function ${name}`);
   expect(start, `${name} not found`).toBeGreaterThan(-1);
@@ -121,13 +130,34 @@ describe("K3 — the levels are applied by the server, not only by the device", 
     // hand-rolled request — must store a null, not a value nobody agreed to
     // share. The device applying the levels first is a courtesy; this is the
     // rule.
+    // 0.7 — CHANGED ON PURPOSE: the levels applied are the SERVER's
+    // authority, never what the publish carries.
     const body = fnBody(SERVER, "publishSnapshot");
-    expect(body).toContain("applyLevels(preferences, extras)");
+    expect(body).toContain("applyLevels(authority.levels, source)");
+    expect(body).toContain("sharePeso: authority.levels.peso");
   });
 
-  it("defaults an absent `sharing` block to everything off", () => {
-    expect(ROUTE).toContain("data.sharing ?? SHARING_DEFAULTS");
+  it("0.7: a publish carries a revision, never the levels; `sharing` is ignored", () => {
+    // CHANGED ON PURPOSE: this was "defaults an absent `sharing` block to
+    // everything off". Under 0.7 the block is not read at all.
+    expect(ROUTE).not.toContain("data.sharing");
+    expect(ROUTE).toContain("data.revision");
     expect(ROUTE).toContain("data.extras ?? emptyExtras()");
+  });
+
+  it("0.7: a level change is checked against the revision in the UPDATE itself", () => {
+    const backend = readFileSync(join(process.cwd(), "lib", "server", "sharingBackend.ts"), "utf8");
+    const body = methodBody(backend, "writeSharingAuthority");
+    expect(body).toContain("eq(pregnancies.sharingRevision, expectedRevision)");
+    expect(body).toContain("affectedRows(result) > 0");
+  });
+
+  it("0.7: invitations are looked up by digest; the plain code column is read only to adopt a legacy row", () => {
+    const backend = readFileSync(join(process.cwd(), "lib", "server", "sharingBackend.ts"), "utf8");
+    const reads = backend.match(/eq\(invites\.code,/g) ?? [];
+    expect(reads).toHaveLength(1);
+    expect(methodBody(backend, "adoptLegacyInvite")).toContain("isNull(invites.codeDigest)");
+    expect(methodBody(backend, "findInvite")).toContain("eq(invites.codeDigest, codeDigest)");
   });
 
   it("bounds the values rather than storing whatever arrives", () => {
@@ -207,5 +237,44 @@ describe("family is excluded by the server, not by the UI", () => {
     const body = fnBody(SERVER, "readCheersFor");
     expect(body).toContain("liveMembership");
     expect(body).toMatch(/membership\.role !== "owner"/);
+  });
+});
+
+describe("0.13 — the pause is held by the server", () => {
+  it("pause carries the phone's own id and the revision it saw; resume names a revision; both strict", () => {
+    const union = ROUTE.slice(ROUTE.indexOf("z.discriminatedUnion"));
+    const pause = union.slice(union.indexOf('action: z.literal("pause")'));
+    expect(pause.slice(0, pause.indexOf(".strict()"))).toContain("pauseId: z.string().uuid()");
+    const resume = union.slice(union.indexOf('action: z.literal("resume")'));
+    expect(resume.slice(0, resume.indexOf(".strict()"))).toContain("revision:");
+    // No reason is asked or stored (decision 10).
+    expect(pause.slice(0, pause.indexOf(".strict()"))).not.toMatch(/reason|motivo/);
+  });
+
+  it("answers a refused pause or resume with 409, never 200", () => {
+    for (const action of ["pause", "resume"]) {
+      const at = ROUTE.indexOf(`if (data.action === "${action}")`);
+      expect(at).toBeGreaterThan(-1);
+      const block = ROUTE.slice(at, ROUTE.indexOf("\n  }\n", at));
+      expect(block).toContain("status: outcome.ok ? 200 : 409");
+    }
+  });
+
+  it("both writes are conditional on the pause revision in the UPDATE itself", () => {
+    for (const method of ["writePause", "writeResume"]) {
+      const body = methodBody(BACKEND, method);
+      expect(body).toContain("eq(pregnancies.pauseRevision, expectedRevision)");
+      expect(body).toContain("affectedRows(result) > 0");
+    }
+  });
+
+  it("a resume never touches lastPauseId, so a replayed pause stays a no-op", () => {
+    expect(methodBody(BACKEND, "writeResume")).not.toContain("lastPauseId");
+  });
+
+  it("a companion read during a pause gets no snapshot and no extras", () => {
+    const read = fnBody(SERVER, "readSnapshotFor");
+    expect(read).toContain("paused: true");
+    expect(read).toContain("snapshot: null");
   });
 });

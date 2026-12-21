@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { availableProviders, getSession, isAuthAvailable } from "@/lib/server/auth";
 import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
+import { touchAccountActivity } from "@/lib/server/accountActivity";
+import { dbOrNull } from "@/lib/server/db";
 import { requiresAccount } from "@/lib/auth/access";
 import {
   CHEAP_READ_LIMIT,
@@ -65,6 +67,11 @@ async function handleGET(req: NextRequest) {
   // `getSession()` returns null without touching cookies when auth is
   // unconfigured, so this stays cheap and safe in local-only mode.
   const session = await getSession();
+
+  // 4.5: opening the app signed in is using the account, even with nothing to
+  // sync. Throttled per process, bounded to 1.5 s, never fails this answer.
+  const database = session?.user?.id ? dbOrNull() : null;
+  if (database && session?.user?.id) await touchAccountActivity(database, session.user.id);
 
   return NextResponse.json(
     {

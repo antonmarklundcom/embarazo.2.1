@@ -50,6 +50,8 @@ function fakePhotoServer() {
     failDeleteAll: false,
     /** F01: which account the session is (the identity probe's answer). */
     account: { current: "u1" },
+    /** 0.6: the server's switch and generation, as the real route keeps them. */
+    backup: { enabled: false, generation: 0 },
   };
 }
 
@@ -100,6 +102,7 @@ async function serve(
               ? null
               : `${BUCKET}/mibebe/fotos/u1/${photo.store}/${photo.recordId}`,
           })),
+          backup: server.backup,
           serverTime: Date.now(),
         }),
       });
@@ -107,6 +110,28 @@ async function serve(
 
     const body = request.postDataJSON() as Record<string, unknown>;
     server.posts.push(body);
+
+    // 0.6: this phone switches on; the answer names the generation.
+    if (body.action === "enable") {
+      server.backup = { enabled: true, generation: server.backup.generation };
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, backup: server.backup }),
+      });
+    }
+
+    // 0.6: signing and confirming only while on, at the current generation.
+    if (
+      (body.action === "upload-url" || body.action === "confirm") &&
+      (!server.backup.enabled || body.generation !== server.backup.generation)
+    ) {
+      return route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "copia apagada", reason: "backup-off", backup: server.backup }),
+      });
+    }
 
     if (body.action === "upload-url") {
       return route.fulfill({
@@ -160,6 +185,9 @@ async function serve(
     }
     server.deletedAll += 1;
     server.photos = [];
+    if (body.generation === undefined || body.generation === server.backup.generation) {
+      server.backup = { enabled: false, generation: server.backup.generation + 1 };
+    }
     return route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -436,6 +464,43 @@ test("F01: on a phone whose data belongs to another account, photos go nowhere",
   await page.waitForTimeout(1500);
   expect(server.puts).toHaveLength(0);
   expect(server.posts.filter((p) => p.action === "upload-url")).toHaveLength(0);
+
+  await context.close();
+});
+
+test("0.6: switched off on another phone, this phone stops uploading and says so", async ({
+  browser,
+}) => {
+  const server = fakePhotoServer();
+  const context = await browser.newContext();
+  await serve(context, server);
+  const page = await context.newPage();
+
+  await completeOnboarding(page);
+  await page.goto("/ajustes");
+  await page.getByRole("switch", { name: "Guardar mis fotos en mi cuenta" }).click();
+  await expect(photoBackupStatus(page)).toBeVisible();
+  // Switching on asked the server; this phone now uploads into generation 0.
+  expect(server.posts.some((p) => p.action === "enable")).toBe(true);
+  expect(server.backup).toEqual({ enabled: true, generation: 0 });
+
+  // Her other phone switches backup off: the server moves to generation 1.
+  server.backup = { enabled: false, generation: 1 };
+
+  await addBumpPhoto(page);
+  await page.waitForTimeout(1500);
+  expect(server.puts).toHaveLength(0);
+  // Whatever this phone asked to sign named the old generation and was refused.
+  for (const post of server.posts.filter((p) => p.action === "upload-url")) {
+    expect(post.generation).toBe(0);
+  }
+
+  await page.goto("/ajustes");
+  await expect(page.getByText("La copia se apagó desde otro teléfono")).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Guardar mis fotos en mi cuenta" })).toHaveAttribute("aria-checked", "false");
+  // The photo is still on the phone.
+  await page.goto("/herramientas/fotos");
+  await expect(page.locator("img").first()).toBeVisible();
 
   await context.close();
 });

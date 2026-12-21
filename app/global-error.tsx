@@ -1,17 +1,27 @@
 "use client";
 
+import { useEffect } from "react";
+
 import { APP_NAME } from "@/lib/brand";
+import { reportClientError } from "@/lib/stats/errorReport.client";
 
 // Last-resort boundary for errors in the root layout itself (fonts,
 // Providers). Must render its own <html>/<body> per Next.js convention since
 // it replaces the root layout when it fires. Intentionally plain — no
 // Tailwind theme dependency in case the failure is upstream of styling.
 export default function GlobalError({
+  error,
   reset,
 }: {
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  // Plan item 1.8: one anonymous count. The root layout is gone here, so the
+  // path comes from `location`; only its fixed route group is sent.
+  useEffect(() => {
+    reportClientError(error, "root", typeof location === "undefined" ? null : location.pathname);
+  }, [error]);
+
   return (
     <html lang="es-PY">
       <body

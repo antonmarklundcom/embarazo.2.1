@@ -2,6 +2,9 @@
 
 import { useEffect } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+import { reportClientError } from "@/lib/stats/errorReport.client";
 
 // Catches runtime errors within the app shell (build spec §4/§6). The
 // AppHeader/BottomNav from app/(app)/layout.tsx stay mounted around this, so
@@ -13,9 +16,13 @@ export default function AppError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const pathname = usePathname();
   useEffect(() => {
     console.error(error);
-  }, [error]);
+    // Plan item 1.8: one anonymous count (route group, kind, version). The
+    // message and stack never leave the phone; see lib/stats/errorReport.ts.
+    reportClientError(error, "render", pathname);
+  }, [error, pathname]);
 
   return (
     <div className="flex min-h-[60dvh] flex-col items-center justify-center gap-4 text-center">

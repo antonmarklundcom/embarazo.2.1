@@ -163,6 +163,8 @@ export interface DispatchResult {
   /** Endpoints the push service reported as gone; they were deleted. */
   expired: number;
   failed: number;
+  /** 0.13: pregnancy notifications not sent because her tracking is paused. */
+  held?: number;
 }
 
 /**
@@ -195,6 +197,7 @@ export async function dispatchDueReminders(
   let sent = 0;
   let expired = 0;
   let failed = 0;
+  let held = 0;
 
   async function worker(signingKeys: VapidKeys) {
     while (cursor < due.length) {
@@ -220,6 +223,15 @@ export async function dispatchDueReminders(
         // Exactly 24 h is still eligible. Even 1 ms later is too late.
         if (now - row.fireAt > GIVE_UP_AFTER_MS || !acceptsCategory(claim.categories ?? [], row.category)) {
           await backend.markSent(row.id, lease, now);
+          continue;
+        }
+        // 0.13: while her pregnancy is paused, no pregnancy notification goes
+        // to her phones or to companions who only accompany paused
+        // pregnancies, whatever any phone scheduled. Read at claim time with
+        // the opt-ins; finished like an opt-out, so it is never sent later.
+        if (claim.paused) {
+          await backend.markSent(row.id, lease, now);
+          held += 1;
           continue;
         }
 
@@ -248,8 +260,10 @@ export async function dispatchDueReminders(
   }
 
   await Promise.all(Array.from({ length: Math.min(DISPATCH_CONCURRENCY, due.length) }, () => worker(keys)));
-  return { due: total, sent, expired, failed, left: total - cursor + deferred };
+  return { due: total, sent, expired, failed, left: total - cursor + deferred, ...(held > 0 ? { held } : {}) };
 }
+
+export { PAUSE_HELD_CATEGORIES } from "./pushBackend";
 
 export type SendOutcome = "sent" | "gone" | "failed";
 export type PushSender = (

@@ -9,6 +9,14 @@ import {
   writePhotoDeleteQueue as writeDeleteQueue,
   readPhotoDeleteAllOwners,
   writePhotoDeleteAllOwners,
+  readPhotoDeleteAllGeneration,
+  writePhotoDeleteAllGeneration,
+  readPhotoUploadAgreement,
+  writePhotoUploadAgreement,
+  readPhotoAgreementEndedElsewhere,
+  writePhotoAgreementEndedElsewhere,
+  readPhotoOffSuperseded,
+  writePhotoOffSuperseded,
 } from "@/lib/sync/photoDeletions";
 import {
   isAllowedContentType,
@@ -76,8 +84,14 @@ export interface PhotoBackupSummary {
   outcome: PhotoBackupOutcome;
   uploaded: number;
   restored: number;
+  /** A24: not downloaded because not needed (already here, deleted, or queued for deletion). */
+  skipped?: number;
+  /** A24: a download or size check failed; tried again on the next run. */
+  failed?: number;
   /** Photos still waiting to upload after this run. */
   pending?: number;
+  /** 0.6: backup was switched off for this account on another phone during or before this run. */
+  stoppedElsewhere?: boolean;
 }
 
 const NOTHING: PhotoBackupSummary = {
@@ -85,6 +99,72 @@ const NOTHING: PhotoBackupSummary = {
   uploaded: 0,
   restored: 0,
 };
+
+// ---------------------------------------------------------------------------
+// 0.6 — this phone's agreement, and what the server says
+// ---------------------------------------------------------------------------
+
+/** The server's switch, as `/api/v1/photos` reports it (null: not recorded on this deployment). */
+export interface ServerBackupState {
+  enabled: boolean;
+  generation: number;
+}
+
+/**
+ * Does THIS phone upload into this account? Only with its own agreement.
+ *
+ * The synced `profile.photoBackup` flag is not consent: it means "this
+ * account wants its photos backed up", and on a phone without an agreement it
+ * only lets the photos come back (restore). Uploading needs the switch to
+ * have been turned on here.
+ */
+export function photoUploadAgreementFor(accountId: string | undefined): number | null {
+  const agreement = readPhotoUploadAgreement();
+  return accountId && agreement?.accountId === accountId ? agreement.generation : null;
+}
+
+/** Whether this phone agreed to upload into any account (Ajustes, offline). */
+export function hasPhotoUploadAgreement(): boolean {
+  return readPhotoUploadAgreement() !== null;
+}
+
+/** Ajustes: was this phone's switch-off superseded by a newer switch-on elsewhere? */
+export function photoOffSupersededFor(accountId: string | undefined): boolean {
+  return Boolean(accountId) && readPhotoOffSuperseded() === accountId;
+}
+
+/** Ajustes: was this phone's uploading ended by a switch-off on another phone? */
+export function photoUploadEndedElsewhere(accountId: string | undefined): boolean {
+  return Boolean(accountId) && readPhotoAgreementEndedElsewhere() === accountId;
+}
+
+/** The server says uploading ended for this generation: forget the agreement. */
+function dropAgreement(accountId: string, generation: number): void {
+  const agreement = readPhotoUploadAgreement();
+  if (agreement?.accountId === accountId && agreement.generation <= generation) {
+    writePhotoUploadAgreement(null);
+    writePhotoAgreementEndedElsewhere(accountId);
+  }
+}
+
+function serverBackupState(value: unknown): ServerBackupState | null {
+  if (!value || typeof value !== "object") return null;
+  const { enabled, generation } = value as Record<string, unknown>;
+  return typeof enabled === "boolean" && typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 0
+    ? { enabled, generation }
+    : null;
+}
+
+/** A 409 that means "backup is off here", not "another account" (0.6). */
+async function backupOffState(res: Response): Promise<ServerBackupState | null> {
+  if (res.status !== 409) return null;
+  try {
+    const body = (await res.clone().json()) as { reason?: unknown; backup?: unknown };
+    return body.reason === "backup-off" ? serverBackupState(body.backup) ?? { enabled: false, generation: Number.MAX_SAFE_INTEGER } : null;
+  } catch {
+    return null;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // The preference
@@ -117,6 +197,10 @@ export type PhotoBackupChange =
   | "pending"
   /** This phone's photos belong to another account: nothing was sent. */
   | "account-mismatch"
+  /** 0.6: off here, but another phone switched the account on again after the setting this phone ended. */
+  | "superseded"
+  /** 0.6: switching ON needs the server's answer (the generation); no connection now. */
+  | "needs-connection"
   /** The preference itself could not be stored. */
   | "failed";
 
@@ -136,10 +220,19 @@ export async function setPhotoBackup(enabled: boolean): Promise<PhotoBackupChang
   const operation = lifecycle.begin();
   if (!operation) return "failed";
   try {
-    if (!(await writePreference(enabled))) return "failed";
-    if (enabled) return "done";
+    if (enabled) return await switchOnHere(operation.signal);
+    if (!(await writePreference(false))) return "failed";
 
     const originalAccount = (await db().syncState.get("default"))?.accountId;
+    // 0.6: this phone stops uploading NOW, before any network request, and the
+    // queued switch-off remembers which generation it ends, so a delayed retry
+    // can never end a newer one.
+    const agreement = readPhotoUploadAgreement();
+    if (agreement) {
+      writePhotoDeleteAllGeneration(agreement.accountId, agreement.generation);
+      writePhotoUploadAgreement(null);
+    }
+    writePhotoAgreementEndedElsewhere(null);
     // Durably record an already-linked account's obligation before any network
     // request. Closing the app during the probe must not lose the opt-out.
     if (originalAccount) writePhotoDeleteAllOwners([...readPhotoDeleteAllOwners(), originalAccount]);
@@ -153,12 +246,47 @@ export async function setPhotoBackup(enabled: boolean): Promise<PhotoBackupChang
     // Signed in as B while holding A's data: retain A's obligation, send nothing.
     if (link.status === "mismatch") return "account-mismatch";
     if (link.status !== "linked") return "pending";
-    return (await flushDeleteAll(link.accountId, operation.signal)) ? "done" : "pending";
+    if (!(await flushDeleteAll(link.accountId, operation.signal))) return "pending";
+    return readPhotoOffSuperseded() === link.accountId ? "superseded" : "done";
   } catch {
     return "failed";
   } finally {
     operation.finish();
   }
+}
+
+/**
+ * 0.6 — switch uploading on, on THIS phone. The server answers with the
+ * generation this phone must name from now on; only then is the agreement
+ * stored and the synced flag written. Offline, nothing changes: an agreement
+ * without the server's generation would be a promise the server never saw.
+ */
+async function switchOnHere(signal: AbortSignal): Promise<PhotoBackupChange> {
+  const link = await ensureAccountLink();
+  signal.throwIfAborted();
+  if (link.status === "mismatch") return "account-mismatch";
+  if (link.status !== "linked") return "needs-connection";
+  let res: Response;
+  try {
+    res = await fetch(URL_PATH, {
+      method: "POST",
+      headers: accountHeaders(link.accountId),
+      signal,
+      body: JSON.stringify({ action: "enable" }),
+    });
+  } catch {
+    signal.throwIfAborted();
+    return "needs-connection";
+  }
+  if (res.status === 409) return "account-mismatch";
+  if (!res.ok) return "failed";
+  const backup = serverBackupState(((await res.json()) as { backup?: unknown }).backup);
+  signal.throwIfAborted();
+  if (!backup?.enabled) return "failed";
+  writePhotoUploadAgreement({ accountId: link.accountId, generation: backup.generation });
+  writePhotoAgreementEndedElsewhere(null);
+  writePhotoOffSuperseded(null);
+  return (await writePreference(true)) ? "done" : "failed";
 }
 
 async function clearUploadMarks(accountId: string): Promise<void> {
@@ -187,19 +315,32 @@ export function pendingPhotoDeletions(): number {
 
 async function flushDeleteAll(accountId: string, signal: AbortSignal): Promise<boolean> {
   if (!readPhotoDeleteAllOwners().includes(accountId)) return false;
+  // 0.6: the generation being switched off, when this phone knows it. Without
+  // it (a switch-off queued before 0.6) the server ends the current one.
+  const generation = readPhotoDeleteAllGeneration(accountId);
   try {
     const res = await fetch(URL_PATH, {
       method: "POST",
       headers: accountHeaders(accountId),
       signal,
-      body: JSON.stringify({ action: "delete-all" }),
+      body: JSON.stringify(generation === undefined ? { action: "delete-all" } : { action: "delete-all", generation }),
     });
     if (!res.ok) return false;
+    // Review finding (0.6): a switch-off of an older generation changes
+    // nothing when another phone switched backup on again since. The server
+    // cannot tell that apart from a delayed retry, so the phone says it.
+    try {
+      const backup = serverBackupState(((await res.clone().json()) as { backup?: unknown }).backup);
+      writePhotoOffSuperseded(backup?.enabled ? accountId : null);
+    } catch {
+      // An answer without a body (an older server) proves nothing either way.
+    }
   } catch {
     return false;
   }
   signal.throwIfAborted();
   writePhotoDeleteAllOwners(readPhotoDeleteAllOwners().filter((owner) => owner !== accountId));
+  writePhotoDeleteAllGeneration(accountId, undefined);
   // Every local photo is now un-uploaded again, so re-enabling backup uploads
   // them rather than believing a server copy that no longer exists.
   if ((await db().syncState.get("default"))?.accountId === accountId) await clearUploadMarks(accountId);
@@ -255,8 +396,12 @@ export async function deleteRemotePhoto(
   if (!operation) return;
   try {
     if (!recordId) return;
-    if (!(await isPhotoBackupOn())) return;
+    // 0.6: no longer skipped when backup is off HERE. Another phone may have
+    // uploaded this photo, so a phone linked to an account always asks the
+    // server to delete it (this never turns backup on). A phone never linked
+    // to an account never uploaded anything and sends nothing.
     const originalAccount = (await db().syncState.get("default"))?.accountId;
+    if (!originalAccount) return;
     const enqueue = (accountId: string) => {
       const queue = readDeleteQueue();
       if (!queue.some((item) => item.accountId === accountId && item.store === store && item.recordId === recordId)) {
@@ -325,15 +470,30 @@ async function markRemoteDeleted(store: PhotoStore, row: LocalPhoto, accountId: 
   });
 }
 
+/** "refused": the server says backup is off here. "stopped": switched off on this phone mid-upload. */
+type UploadResult = "uploaded" | "pending" | "refused" | "stopped";
+
 async function uploadOne(
   store: PhotoStore,
   row: LocalPhoto,
   accountId: string,
+  generation: number,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<UploadResult> {
   const contentType = row.blob.type || "image/jpeg";
-  if (!isAllowedContentType(contentType)) return false;
-  if (!isAllowedSize(row.blob.size)) return false;
+  if (!isAllowedContentType(contentType)) return "pending";
+  if (!isAllowedSize(row.blob.size)) return "pending";
+  // A05: consent is re-checked before every step, not once per run. A
+  // switch-off on this phone while a photo is on its way stops it before the
+  // PUT and before the confirm; the server refuses whatever slips through.
+  const stillAgreed = () => photoUploadAgreementFor(accountId) === generation;
+  /** 0.6: 409 "backup-off" is not a deletion: forget the agreement, keep the photo pending. */
+  const refused = async (res: Response) => {
+    const state = await backupOffState(res);
+    if (!state) return false;
+    dropAgreement(accountId, generation);
+    return true;
+  };
 
   const signed = await fetch(URL_PATH, {
     method: "POST",
@@ -345,14 +505,17 @@ async function uploadOne(
       recordId: row.uid,
       contentType,
       bytes: row.blob.size,
+      generation,
     }),
   });
   if (signed.status === 410) {
     await markRemoteDeleted(store, row, accountId);
-    return false;
+    return "pending";
   }
-  if (!signed.ok) return false;
+  if (await refused(signed)) return "refused";
+  if (!signed.ok) return "pending";
   const { url } = (await signed.json()) as { url: string };
+  if (!stillAgreed()) return "stopped";
 
   // The URL signs Content-Length as the `bytes` declared above. There is no
   // header to add for it: `fetch` derives Content-Length from the Blob body and
@@ -363,7 +526,10 @@ async function uploadOne(
     body: row.blob,
     signal,
   });
-  if (!put.ok) return false;
+  if (!put.ok) return "pending";
+  // Switched off during the PUT: no confirm. The server's cleanup pointer for
+  // this signed upload removes the object.
+  if (!stillAgreed()) return "stopped";
 
   const confirmed = await fetch(URL_PATH, {
     method: "POST",
@@ -375,24 +541,26 @@ async function uploadOne(
       recordId: row.uid,
       contentType,
       bytes: row.blob.size,
+      generation,
       updatedAt: row.createdAt,
       payload: payloadFor(store, row),
     }),
   });
   if (confirmed.status === 410) {
     await markRemoteDeleted(store, row, accountId);
-    return false;
+    return "pending";
   }
-  if (!confirmed.ok) return false;
+  if (await refused(confirmed)) return "refused";
+  if (!confirmed.ok) return "pending";
 
   signal.throwIfAborted();
   const instance = db();
   return instance.transaction("rw", [store, "syncState"], async () => {
     await assertLocalAccountOwner(instance, accountId);
     const current = await instance.table(store).get(row.id);
-    if (current?.uid !== row.uid) return false;
+    if (current?.uid !== row.uid) return "pending" as const;
     await instance.table(store).update(row.id, { uploadedAt: Date.now() });
-    return true;
+    return "uploaded" as const;
   });
 }
 
@@ -410,32 +578,45 @@ interface RemotePhoto {
   downloadUrl: string | null;
 }
 
-async function restoreOne(remote: RemotePhoto, queued: Set<string>, signal: AbortSignal, accountId: string): Promise<boolean> {
-  if (remote.deletedAt !== null || !remote.downloadUrl) return false;
-  if (!isAllowedSize(remote.bytes)) return false;
+/** A24: one restore attempt's outcome, counted separately in the summary. */
+type RestoreResult = "restored" | "skipped" | "failed";
+
+async function restoreOne(remote: RemotePhoto, queued: Set<string>, signal: AbortSignal, accountId: string): Promise<RestoreResult> {
+  // Deleted on the server: nothing to bring back.
+  if (remote.deletedAt !== null) return "skipped";
+  if (!remote.downloadUrl || !isAllowedSize(remote.bytes)) return "failed";
   // F03: deleted here and not yet confirmed — never bring it back.
-  if (queued.has(`${remote.store} ${remote.recordId}`)) return false;
+  if (queued.has(`${remote.store} ${remote.recordId}`)) return "skipped";
 
   const table = db().table(remote.store);
   const existing = await table.where("uid").equals(remote.recordId).first();
-  if (existing) return false;
+  if (existing) return "skipped";
 
-  const res = await fetch(remote.downloadUrl, { signal });
-  if (!res.ok) return false;
-  const blob = await res.blob();
+  // A24: a download error is this photo's failure, not the run's. Only an
+  // abort (a device wipe pausing the run) still ends the whole run.
+  let blob: Blob;
+  try {
+    const res = await fetch(remote.downloadUrl, { signal });
+    if (!res.ok) return "failed";
+    blob = await res.blob();
+  } catch (error) {
+    signal.throwIfAborted();
+    void error;
+    return "failed";
+  }
   signal.throwIfAborted();
   // The bucket is ours, but the size cap is a rule about what this app stores,
   // not a guess about what the bucket returned.
-  if (blob.size > MAX_PHOTO_BYTES) return false;
+  if (blob.size > MAX_PHOTO_BYTES) return "failed";
 
   const instance = db();
-  return instance.transaction("rw", [remote.store, "syncState"], async () => {
+  return instance.transaction("rw", [remote.store, "syncState"], async (): Promise<RestoreResult> => {
     await assertLocalAccountOwner(instance, accountId);
     // A local delete/opt-out may have happened while the blob was downloading.
     if (readPhotoDeleteAllOwners().includes(accountId) || readDeleteQueue().some(item =>
-      (!item.accountId || item.accountId === accountId) && item.store === remote.store && item.recordId === remote.recordId)) return false;
+      (!item.accountId || item.accountId === accountId) && item.store === remote.store && item.recordId === remote.recordId)) return "skipped";
     const existingNow = await instance.table(remote.store).where("uid").equals(remote.recordId).first();
-    if (existingNow) return false;
+    if (existingNow) return "skipped";
     const createdAt = remote.payload?.createdAt ?? Date.now();
     if (remote.store === "photoEntries") {
       await instance.photoEntries.add({ uid:remote.recordId, week:remote.payload?.week ?? 0,
@@ -443,7 +624,7 @@ async function restoreOne(remote: RemotePhoto, queued: Set<string>, signal: Abor
     } else {
       await instance.carnePhotos.add({uid:remote.recordId, blob, createdAt, uploadedAt:Date.now()});
     }
-    return true;
+    return "restored";
   });
 }
 
@@ -499,11 +680,16 @@ export async function syncPhotos(): Promise<PhotoBackupSummary> {
   running = true;
   let uploaded = 0;
   let restored = 0;
+  let skipped = 0;
+  let failed = 0;
 
   try {
+    // `on` is the synced flag: the account wants its photos backed up, so
+    // this phone restores them. Uploading needs THIS phone's agreement (0.6).
     const on = await isPhotoBackupOn();
+    const agreedAnywhere = readPhotoUploadAgreement() !== null;
     // Nothing to upload and nothing owed to the server: no request at all.
-    if (!on && pendingPhotoDeletions() === 0) return NOTHING;
+    if (!on && !agreedAnywhere && pendingPhotoDeletions() === 0) return NOTHING;
     const link = await ensureAccountLink();
     operation.signal.throwIfAborted();
     if (link.status === "mismatch") return { ...NOTHING, outcome: "account-mismatch" };
@@ -511,7 +697,8 @@ export async function syncPhotos(): Promise<PhotoBackupSummary> {
     if (link.status === "offline") return { ...NOTHING, outcome: "offline" };
 
     await flushDeletes(link.accountId, operation.signal);
-    if (!on) return NOTHING;
+    let generation = photoUploadAgreementFor(link.accountId);
+    if (!on && generation === null) return NOTHING;
     if (readPhotoDeleteAllOwners().includes(link.accountId)) return { ...NOTHING, outcome: "error" };
 
     const listed = await fetch(URL_PATH, { headers: accountHeaders(link.accountId), signal: operation.signal });
@@ -521,32 +708,61 @@ export async function syncPhotos(): Promise<PhotoBackupSummary> {
     if (listed.status === 409) return { ...NOTHING, outcome: "account-mismatch" };
     if (!listed.ok) return { ...NOTHING, outcome: "error" };
 
-    const body = (await listed.json()) as { photos: RemotePhoto[] };
+    const body = (await listed.json()) as { photos: RemotePhoto[]; backup?: unknown };
     operation.signal.throwIfAborted();
     const photos = body.photos ?? [];
+    // 0.6: the server's switch. A switch-off made on another phone (backup off,
+    // or a newer generation) ends this phone's agreement; it never comes back
+    // by itself. A deployment that cannot record the switch yet (null) keeps
+    // the agreement but uploads nothing this run: it would refuse anyway.
+    const backup = serverBackupState(body.backup);
+    let stoppedElsewhere = false;
+    if (generation !== null && backup && (!backup.enabled || backup.generation !== generation)) {
+      dropAgreement(link.accountId, generation);
+      generation = null;
+      stoppedElsewhere = true;
+    }
+    const uploading = generation !== null && backup !== null;
+
     const queued = new Set(readDeleteQueue()
       .filter((item) => !item.accountId || item.accountId === link.accountId)
       .map((item) => `${item.store} ${item.recordId}`));
     for (const remote of photos) {
       operation.signal.throwIfAborted();
-      if (await restoreOne(remote, queued, operation.signal, link.accountId)) restored += 1;
+      const result = await restoreOne(remote, queued, operation.signal, link.accountId);
+      if (result === "restored") restored += 1;
+      else if (result === "failed") failed += 1;
+      else skipped += 1;
     }
 
     await reconcile(new Map(photos.map((p) => [`${p.store} ${p.recordId}`, p])), link.accountId);
 
+    if (!uploading || generation === null) {
+      return { outcome: "ok", uploaded, restored, skipped, failed, ...(stoppedElsewhere ? { stoppedElsewhere } : {}) };
+    }
     let pending = 0;
+    let halted = false;
     for (const store of PHOTO_BACKUP_STORES) {
       for (const row of await pendingPhotos(store, link.accountId)) {
         operation.signal.throwIfAborted();
-        if (await uploadOne(store, row, link.accountId, operation.signal)) uploaded += 1;
+        if (halted) {
+          pending += 1;
+          continue;
+        }
+        const result = await uploadOne(store, row, link.accountId, generation, operation.signal);
+        if (result === "uploaded") uploaded += 1;
         else pending += 1;
+        // The server refused (switched off elsewhere), or it was switched off
+        // here mid-run: upload nothing more in this run.
+        if (result === "refused") stoppedElsewhere = true;
+        if (result === "refused" || result === "stopped") halted = true;
       }
     }
 
-    return { outcome: "ok", uploaded, restored, pending };
+    return { outcome: "ok", uploaded, restored, skipped, failed, pending, ...(stoppedElsewhere ? { stoppedElsewhere } : {}) };
   } catch (err) {
     if (err instanceof LocalAccountChanged) return { ...NOTHING, outcome: "account-mismatch" };
-    return { outcome: "offline", uploaded, restored };
+    return { outcome: "offline", uploaded, restored, skipped, failed };
   } finally {
     running = false;
     operation.finish();

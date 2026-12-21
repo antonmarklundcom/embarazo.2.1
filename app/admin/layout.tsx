@@ -93,6 +93,20 @@ export default async function AdminLayout({
             >
               Avisos
             </Link>
+            {/* 1.8 — error counts and when the cron jobs last ran. */}
+            <Link
+              href="/admin/errores"
+              className="text-[13px] font-extrabold text-petrol"
+            >
+              Errores
+            </Link>
+            {/* 4.5 — inactive-account retention: the dry run and its switch. */}
+            <Link
+              href="/admin/retencion"
+              className="text-[13px] font-extrabold text-petrol"
+            >
+              Retención
+            </Link>
           </div>
           <p className="truncate text-xs text-muted">{actor.email}</p>
         </div>

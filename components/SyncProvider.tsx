@@ -5,6 +5,22 @@ import { usePathname } from "next/navigation";
 
 import { recheckSyncSession, startSync } from "@/lib/sync/client";
 import { startPhotoSync } from "@/lib/photos/client";
+import { fetchSharedViews, publishCompanionSnapshot, startSharingRetry } from "@/lib/sharing/client";
+import { applyPauseToPush } from "@/lib/push/client";
+import { flushPendingPause, onPauseChange } from "@/lib/pausa/client";
+import { db } from "@/lib/db";
+
+/** 0.13: send a pending pause, then learn the server's pause (signed-in only). */
+async function syncPauseFromServer(): Promise<void> {
+  try {
+    await flushPendingPause();
+    // Only a phone already linked to an account asks; the link itself is made
+    // by sync (claiming it here too raced the other callers).
+    if ((await db().syncState.get("default"))?.accountId) await fetchSharedViews();
+  } catch {
+    // Offline or signed out: the next start or reconnect tries again.
+  }
+}
 
 /**
  * BUILD-PLAN A3 — mounts the sync engine.
@@ -34,5 +50,22 @@ export function SyncProvider() {
   // phone restores and an offline photo uploads without touching the switch.
   // It asks for nothing when backup is off and no deletion is owed.
   useEffect(() => startPhotoSync(), []);
+  // 0.7: a sharing level she switched off offline is retried on start and on
+  // reconnect until the server confirms. Sends nothing when nothing is pending.
+  useEffect(() => startSharingRetry(), []);
+  // 0.13: what follows a pause or resume on this phone, and how every phone
+  // of hers learns the server's pause (one sharing GET on start and on
+  // reconnect, after any pending pause is sent). Until that answer arrives,
+  // only the server's hold at dispatch protects her on this phone.
+  useEffect(() => {
+    onPauseChange((paused) => {
+      void applyPauseToPush().catch(() => undefined);
+      if (!paused) void publishCompanionSnapshot().catch(() => false);
+    });
+    const sync = () => void syncPauseFromServer();
+    sync();
+    window.addEventListener("online", sync);
+    return () => window.removeEventListener("online", sync);
+  }, []);
   return null;
 }

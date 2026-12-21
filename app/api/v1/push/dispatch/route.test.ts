@@ -4,7 +4,9 @@ import { POST } from "./route";
 
 const state = vi.hoisted(() => ({
   database: vi.fn(), configured: vi.fn(), dispatch: vi.fn(), prune: vi.fn(), maintain: vi.fn(),
+  heartbeat: vi.fn(),
 }));
+vi.mock("@/lib/server/errorStats", () => ({ recordHeartbeat: state.heartbeat }));
 vi.mock("@/lib/server/db", () => ({ dbOrNull: state.database }));
 vi.mock("@/lib/server/pushBackend", () => ({ drizzlePushBackend: () => ({}) }));
 vi.mock("@/lib/server/maintenance", () => ({ runMaintenance: state.maintain }));
@@ -60,4 +62,22 @@ it("keeps dispatch successful and reports redacted failures", async () => {
   const failure = { uploadIntents: { ok: false, step: "uploadIntents" } };
   state.maintain.mockResolvedValueOnce(failure);
   expect(await (await request("")).json()).toEqual({ sent: 2, maintenance: failure });
+});
+
+it("1.8: stamps 'last ran' per job, only for an authenticated run", async () => {
+  state.heartbeat.mockResolvedValue(true);
+  await request(undefined, crypto.randomUUID());
+  expect(state.heartbeat).not.toHaveBeenCalled();
+  await request();
+  expect(state.heartbeat).toHaveBeenCalledWith({}, "maintenance", expect.any(Number));
+  state.configured.mockReturnValue(true);
+  await request("");
+  expect(state.heartbeat).toHaveBeenLastCalledWith({}, "push-dispatch", expect.any(Number));
+});
+
+it("1.8: a heartbeat that cannot be written does not change the response", async () => {
+  state.heartbeat.mockResolvedValue(false);
+  const response = await request();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ maintenance: { expiredTokens: { ok: true, count: 1 } } });
 });

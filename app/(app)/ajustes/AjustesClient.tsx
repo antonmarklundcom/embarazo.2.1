@@ -30,6 +30,7 @@ import { InviteFriend } from "@/components/InviteFriend";
 import { AppointmentSettings } from "@/components/ajustes/AppointmentSettings";
 import { BabyNamesSettings } from "@/components/ajustes/BabyNamesSettings";
 import { BackupSettings } from "@/components/ajustes/BackupSettings";
+import { DataOnPhoneNotice } from "@/components/ajustes/DataOnPhoneNotice";
 import { BirthSettings } from "@/components/ajustes/BirthSettings";
 import { DangerZone } from "@/components/ajustes/DangerZone";
 import { DepartmentSettings } from "@/components/ajustes/DepartmentSettings";
@@ -122,7 +123,9 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
           companionAppointmentAt={companionAppointmentAt}
           today={today}
         />
-        <ModeSettings mode={profile.mode} hasPregnancy={profile.hasPregnancy} />
+        {/* 0.13: birthDate decides whether "Pausar el seguimiento" is offered. */}
+        <ModeSettings mode={profile.mode} hasPregnancy={profile.hasPregnancy} birthDate={profile.birthDate} />
+
         <RoleSettings role={profile.role} />
         <DepartmentSettings profileDepartment={profile.department} />
         <SituationSettings
@@ -222,7 +225,12 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
             happen is a broken switch, not a choice. */}
         <PhotoBackupSettings />
 
-        <BackupSettings />
+        {/* 4.5: "tus datos viven en este teléfono", only when not installed
+            or storage is not persistent; it links to the card below. */}
+        <DataOnPhoneNotice backupId="copia-de-seguridad" />
+        <div id="copia-de-seguridad" className="scroll-mt-20">
+          <BackupSettings />
+        </div>
 
         {/* Install prompt (P1.1) — hides itself once installed/unavailable */}
         <InstallCard />

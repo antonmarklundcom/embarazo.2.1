@@ -4,9 +4,13 @@ import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
 import { finishMaintenanceDeletions } from "./account";
+import { pruneErrorStats } from "./errorStats";
+import { drizzleRetentionStore, runRetention, type RetentionDeps } from "./accountActivity";
+import { isEmailConfigured, sendInactiveAccountWarningEmail } from "./email";
+import { getFlag, invalidateFlagCache } from "./flags";
 import { deleteObject } from "./photoStorage";
 import { photoBlobs, users, verificationTokens } from "./schema";
-import { retryUploadIntents } from "./photoUploadIntents";
+import { expireDeletionMarkers, retryRetiredGenerations, retryUploadIntents } from "./photoUploadIntents";
 import { PHOTO_STORES } from "@/lib/photos/keys";
 
 // Both authenticated cron modes share these independent, bounded queues.
@@ -22,7 +26,27 @@ import { PHOTO_STORES } from "@/lib/photos/keys";
 
 const PENDING_DELETION_GRACE_MS = 10 * 60 * 1000;
 
-type Step = "deletionsCompleted" | "expiredTokens" | "uploadIntents" | "orphanPhotosDeleted";
+// - 1.8: error counts older than 30 days (`errorStats`, days only, no rows
+//   about anyone) are forgotten. 0 while the table does not exist yet.
+// - 4.5: inactive-account retention (lib/server/accountActivity.ts). Does
+//   nothing at all unless the `inactive_account_retention` flag is on.
+type Step = "deletionsCompleted" | "expiredTokens" | "errorStatsPruned" | "inactiveAccounts" | "uploadIntents" | "orphanPhotosDeleted" | "retiredGenerations";
+
+/** The real mail path and flag store; tests pass their own. */
+export const RETENTION_DEPS: RetentionDeps = {
+  enabled: async () => {
+    // Read fresh, not from the 60-second cache: switching it off must stop the
+    // very next run. Any read failure falls back to the default, false.
+    invalidateFlagCache();
+    return (await getFlag("inactive_account_retention")) === true;
+  },
+  sendWarning: sendInactiveAccountWarningEmail,
+  canSend: isEmailConfigured,
+  appUrl: () => {
+    const configured = (process.env.NEXT_PUBLIC_APP_URL ?? process.env.AUTH_URL ?? "").trim();
+    return /^https?:\/\//.test(configured) ? configured.replace(/\/+$/, "") : null;
+  },
+};
 type StepResult = { ok: true; count: number } | { ok: false; step: Step };
 export type MaintenanceResult = Record<Step, StepResult>;
 
@@ -57,19 +81,42 @@ export async function runMaintenance(
   database: Database,
   now: number = Date.now(),
   deadline = performance.now() + 25_000,
+  retention: RetentionDeps = RETENTION_DEPS,
 ): Promise<MaintenanceResult> {
   const jobs: Record<Step, () => Promise<number>> = {
+    inactiveAccounts: () => runRetention(drizzleRetentionStore(database, deadline), now, deadline, retention),
     expiredTokens: async () => affected(await database
       .delete(verificationTokens).where(lt(verificationTokens.expires, new Date(now)))),
+    errorStatsPruned: () => pruneErrorStats(database, now),
     deletionsCompleted: () => finishMaintenanceDeletions(database, new Date(now - PENDING_DELETION_GRACE_MS), deadline),
     uploadIntents: () => retryUploadIntents(database, now, 20, deadline),
     orphanPhotosDeleted: () => retryOrphanPhotos(database, now, deadline),
+    // Wave 0 item 0.6: copies of a switched-off backup generation whose
+    // storage deletion failed during the switch-off, then expired deletion
+    // markers (30 days; their cleanup pointers stay). Markers expire even
+    // when a retired copy fails, so one bad object cannot keep them forever.
+    retiredGenerations: async () => {
+      let count = 0;
+      let failure: unknown = null;
+      try {
+        count = await retryRetiredGenerations(database, now, 20, deadline);
+      } catch (error) {
+        failure = error;
+      }
+      // No new SQL after the cutoff (PR 191): a timed-out call that settles
+      // late must not start the marker DELETE.
+      if (performance.now() < deadline) await expireDeletionMarkers(database, now);
+      if (failure) throw failure;
+      return count;
+    },
   };
   // Serialize so at most one call is in flight at cutoff. Rotate which
   // storage queue goes first on each quarter-hour maintenance tick.
-  const queues: Step[] = ["deletionsCompleted", "uploadIntents", "orphanPhotosDeleted"];
+  const queues: Step[] = ["deletionsCompleted", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"];
   const first = Math.floor(now / (15 * 60_000)) % queues.length;
-  const order: Step[] = ["expiredTokens", ...queues.slice(first), ...queues.slice(0, first)];
+  // 4.5 retention runs last: its e-mails are the slowest work, and it must not
+  // starve the erasure and storage queues of the shared deadline.
+  const order: Step[] = ["expiredTokens", "errorStatsPruned", ...queues.slice(first), ...queues.slice(0, first), "inactiveAccounts"];
   const result = {} as MaintenanceResult;
   for (const step of order) result[step] = await report(step, deadline, jobs[step]);
   return result;

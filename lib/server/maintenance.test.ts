@@ -11,12 +11,30 @@ const storage = vi.hoisted(() => ({
   throws: new Set<string>(),
   accounts: vi.fn(async () => 0),
   intents: vi.fn(async () => 0),
+  retired: vi.fn(async () => 0),
+  markers: vi.fn(async () => 0),
+  errorStats: vi.fn(async () => 0),
 }));
 vi.mock("./account", () => ({ finishMaintenanceDeletions: storage.accounts }));
+// 1.8: the error-count prune is tested in errorStats.test.ts.
+vi.mock("./errorStats", () => ({ pruneErrorStats: storage.errorStats }));
+// 4.5: retention rules are tested in accountActivity.test.ts; here only that
+// the step runs isolated, last, with the deadline and the deps it was given.
+const retention = vi.hoisted(() => ({ run: vi.fn(async () => 0) }));
+vi.mock("./accountActivity", () => ({
+  runRetention: retention.run,
+  drizzleRetentionStore: () => ({ store: true }),
+}));
+vi.mock("./email", () => ({ isEmailConfigured: () => false, sendInactiveAccountWarningEmail: vi.fn() }));
+vi.mock("./flags", () => ({ getFlag: vi.fn(async () => false), invalidateFlagCache: vi.fn() }));
 // Keep the other independent queue still; its retained rows must never consume
 // the ordinary orphan batch, even if it has more work than one tick can finish.
 vi.mock("./photoUploadIntents", () => ({
   retryUploadIntents: storage.intents,
+  // 0.6: the retired-generation queue and marker expiry are tested in
+  // photoUploadIntents.test.ts; still here, like the intent queue.
+  retryRetiredGenerations: storage.retired,
+  expireDeletionMarkers: storage.markers,
   isUploadIntentStore: (store: string) => store.startsWith("upload:"),
 }));
 vi.mock("./photoStorage", () => ({
@@ -112,26 +130,52 @@ describe("ordinary orphan-photo maintenance", () => {
 });
 
 describe("independent, redacted maintenance results", () => {
-  for (const step of ["deletionsCompleted", "expiredTokens", "uploadIntents", "orphanPhotosDeleted"] as const) {
+  for (const step of ["deletionsCompleted", "expiredTokens", "errorStatsPruned", "inactiveAccounts", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"] as const) {
     it("isolates a failure of " + step, async () => {
       const { database } = fixture(2);
       const error = new Error("private details");
+      if (step === "errorStatsPruned") storage.errorStats.mockRejectedValueOnce(error);
+      if (step === "inactiveAccounts") retention.run.mockRejectedValueOnce(error);
       if (step === "deletionsCompleted") storage.accounts.mockRejectedValueOnce(error);
       if (step === "uploadIntents") storage.intents.mockRejectedValueOnce(error);
+      if (step === "retiredGenerations") storage.retired.mockRejectedValueOnce(error);
       if (step === "expiredTokens") vi.spyOn(database, "delete").mockImplementationOnce(() => { throw error; });
       if (step === "orphanPhotosDeleted") storage.throws.add("fotos/erased-owner/photoEntries/orphan-0");
       const result = await runMaintenance(database, NOW);
       expect(result).toEqual({
         deletionsCompleted: { ok: true, count: 0 },
         expiredTokens: { ok: true, count: 0 },
+        errorStatsPruned: { ok: true, count: 0 },
+        inactiveAccounts: { ok: true, count: 0 },
         uploadIntents: { ok: true, count: 0 },
         orphanPhotosDeleted: { ok: true, count: 2 },
+        retiredGenerations: { ok: true, count: 0 },
         [step]: { ok: false, step },
       });
+      // 0.6: deletion markers expire on every run, even when the retired
+      // queue fails (merge with PR 191).
+      expect(storage.markers).toHaveBeenCalledWith(database, NOW);
       expect(storage.deleted.at(-1)).toContain("orphan-1");
       expect(storage.accounts).toHaveBeenCalledWith(database, new Date(NOW - 600_000), expect.any(Number));
+      expect(storage.errorStats).toHaveBeenCalledWith(database, NOW);
     });
   }
+
+  it("0.6 merge: a retired-generation call that settles after the cutoff starts no marker DELETE", async () => {
+    let settle: (() => void) | undefined;
+    storage.retired.mockImplementationOnce(() => new Promise<number>((resolve) => { settle = () => resolve(0); }));
+    storage.markers.mockClear();
+    const database = fixture(0).database;
+    // The step rotation puts retiredGenerations right after the token sweep.
+    const at = 3 * 15 * 60_000;
+    const result = await runMaintenance(database, at, performance.now() + 1_000);
+    expect(result.retiredGenerations).toEqual({ ok: false, step: "retiredGenerations" });
+    // The step started (so the check below is not vacuous), then timed out.
+    expect(settle).toBeDefined();
+    settle!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(storage.markers).not.toHaveBeenCalled();
+  });
 
   it("returns within the budget even on a stuck query", async () => {
     storage.accounts.mockImplementationOnce(() => new Promise<number>(() => {}));
@@ -147,6 +191,30 @@ describe("independent, redacted maintenance results", () => {
     expect(results.map(r => r.orphanPhotosDeleted)).toEqual(expect.arrayContaining([
       { ok: true, count: 1 }, { ok: true, count: 0 },
     ]));
+  });
+});
+
+describe("4.5 inactive-account retention step", () => {
+  it("runs last, with the shared deadline and the deps it was given", async () => {
+    retention.run.mockClear();
+    const order: string[] = [];
+    storage.accounts.mockImplementationOnce(async () => { order.push("deletions"); return 0; });
+    retention.run.mockImplementationOnce(async () => { order.push("retention"); return 3; });
+    const deps = { enabled: async () => false, sendWarning: async () => {}, canSend: () => false, appUrl: () => null };
+    const deadline = performance.now() + 25_000;
+    const result = await runMaintenance(fixture(0).database, NOW, deadline, deps);
+    expect(result.inactiveAccounts).toEqual({ ok: true, count: 3 });
+    expect(order).toEqual(["deletions", "retention"]);
+    expect(retention.run).toHaveBeenCalledWith({ store: true }, NOW, deadline, deps);
+  });
+
+  it("by default reads the real flag fresh, which is off: the step reports zero", async () => {
+    retention.run.mockClear();
+    const { RETENTION_DEPS } = await import("./maintenance");
+    expect(await RETENTION_DEPS.enabled()).toBe(false);
+    const flags = await import("./flags");
+    expect(flags.invalidateFlagCache).toHaveBeenCalled();
+    expect(flags.getFlag).toHaveBeenCalledWith("inactive_account_retention");
   });
 });
 

@@ -3,9 +3,10 @@ import "server-only";
 import { and, asc, eq, gt, gte, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
-import { pushReminders, pushSubscriptions } from "./schema";
+import { companionSnapshots, pregnancies, pregnancyMembers, pushReminders, pushSubscriptions, syncRecords } from "./schema";
 import type { PushCategory } from "@/lib/push/categories";
 import { AccountWriteDenied } from "./accountWrite";
+import { isSchemaBehindError } from "./sharingBackend";
 
 // BUILD-PLAN B5, W5 — the storage half of push.
 //
@@ -36,6 +37,9 @@ export interface DueReminder {
   /** When it was due — N5's give-up rule needs it. */
   fireAt: number;
 }
+
+/** 0.13: the pregnancy notifications a pause holds. Product notices (`avisos`) are not held. */
+export const PAUSE_HELD_CATEGORIES: readonly PushCategory[] = ["consejos", "recordatorios", "mimos"];
 
 // sentAt: NULL = never tried, positive = finished (including legacy stamps),
 // negative = leased until -sentAt epoch ms. Release shortens that deadline
@@ -83,7 +87,13 @@ export interface PushBackend {
     rows: { id: string; endpoint: string; category: PushCategory; fireAt: number }[],
   ): Promise<void>;
   dueReminders(now: number, limit: number): Promise<DueReminder[]>;
-  claim(row: DueReminder, at: number): Promise<{ lease: number; categories: PushCategory[] } | null>;
+  /**
+   * `paused` (0.13): the reminder is a pregnancy notification and the
+   * subscription's account is held by a pause (`pausedAmong`), read in the
+   * claim's own transaction after the subscription row lock, alongside the
+   * opt-ins — never from the due snapshot.
+   */
+  claim(row: DueReminder, at: number): Promise<{ lease: number; categories: PushCategory[]; paused: boolean } | null>;
   markSent(id: string, lease: number, sentAt: number): Promise<void>;
   /** Omit restore for a failed attempt. Pass the prior stamp for a deferral. */
   release(id: string, lease: number, restore?: number | null): Promise<void>;
@@ -287,7 +297,7 @@ export function drizzlePushBackend(database: Database, guardedOwners?: readonly 
     async claim(row, at) {
       return database.transaction(async (tx) => {
         // Same lock order as replacement/rotation. No network I/O under lock.
-        const [sub] = await tx.select({ categories: pushSubscriptions.categories })
+        const [sub] = await tx.select({ categories: pushSubscriptions.categories, userId: pushSubscriptions.userId })
           .from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, row.endpoint)).for("update");
         if (!sub) return null;
         const lease = -(at + LEASE_MS);
@@ -296,7 +306,11 @@ export function drizzlePushBackend(database: Database, guardedOwners?: readonly 
           row.sentAt === null ? isNull(pushReminders.sentAt) : eq(pushReminders.sentAt, row.sentAt),
           lte(pushReminders.fireAt, at), available(at),
         ));
-        return result.affectedRows ? { lease, categories: sub.categories } : null;
+        if (!result.affectedRows) return null;
+        // 0.13: the pause is read here, at claim time, with the opt-ins.
+        const paused = sub.userId !== null && PAUSE_HELD_CATEGORIES.includes(row.category)
+          && await heldByPause(tx as unknown as Database, sub.userId);
+        return { lease, categories: sub.categories, paused };
       });
     },
 
@@ -387,4 +401,87 @@ export function drizzlePushBackend(database: Database, guardedOwners?: readonly 
         .where(eq(pushReminders.endpoint, from));
     },
   };
+}
+
+/**
+ * 0.13 — is this account held by a pause, read inside `claim()`'s
+ * transaction? Code deployed before migration 0020 has no pause column:
+ * nobody can be paused yet, so nothing is held and dispatch never fails on
+ * it. Any other error is a real failure and is rethrown (the dispatcher
+ * releases the lease and counts it as failed).
+ */
+export async function heldByPause(connection: Database, userId: string): Promise<boolean> {
+  try {
+    return (await pausedAmong(connection, [userId])).has(userId);
+  } catch (error) {
+    if (isSchemaBehindError(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * 0.13 — which of these accounts get no pregnancy notifications right now:
+ *  (a) the owner of a paused pregnancy;
+ *  (b) a live non-owner member all of whose accompanied pregnancies are
+ *      paused, who does not track her own pregnancy (no snapshot with a week
+ *      or due date, and no live synced `pregnancy` record).
+ * Throws as the database throws.
+ */
+export async function pausedAmong(connection: Database, userIds: readonly string[]): Promise<Set<string>> {
+  const ids = [...new Set(userIds)];
+  if (ids.length === 0) return new Set();
+  // (a) owners of a paused pregnancy, and every user's own pregnancy with
+  // whether it carries real data (a companion who opened Familia owns an
+  // empty one).
+  const owned = await connection
+    .select({
+      ownerUserId: pregnancies.ownerUserId,
+      pausedAt: pregnancies.pausedAt,
+      week: companionSnapshots.week,
+      dueDate: companionSnapshots.dueDate,
+    })
+    .from(pregnancies)
+    .leftJoin(companionSnapshots, eq(companionSnapshots.pregnancyId, pregnancies.id))
+    .where(inArray(pregnancies.ownerUserId, ids));
+  const paused = new Set<string>();
+  const ownsActive = new Set<string>();
+  for (const row of owned) {
+    if (row.pausedAt !== null) paused.add(row.ownerUserId);
+    else if (row.week !== null || row.dueDate !== null) ownsActive.add(row.ownerUserId);
+  }
+  // (b) live non-owner members, and whether each accompanied pregnancy is paused.
+  const accompanied = await connection
+    .select({ userId: pregnancyMembers.userId, pausedAt: pregnancies.pausedAt })
+    .from(pregnancyMembers)
+    .innerJoin(pregnancies, eq(pregnancies.id, pregnancyMembers.pregnancyId))
+    .where(and(
+      inArray(pregnancyMembers.userId, ids),
+      isNull(pregnancyMembers.revokedAt),
+      sql`${pregnancyMembers.role} <> 'owner'`,
+    ));
+  const anyLive = new Set<string>();
+  const anyPaused = new Set<string>();
+  for (const row of accompanied) {
+    if (row.pausedAt === null) anyLive.add(row.userId);
+    else anyPaused.add(row.userId);
+  }
+  const candidates = [...anyPaused].filter((userId) => !anyLive.has(userId) && !ownsActive.has(userId));
+  if (candidates.length === 0) return paused;
+  // A pregnant user who accepted someone's invite but never published a
+  // snapshot still tracks her own pregnancy if her phone syncs one. Her own
+  // reminders are never held for someone else's pause; her phone silences
+  // the companion's part itself.
+  const tracking = await connection
+    .select({ userId: syncRecords.userId })
+    .from(syncRecords)
+    .where(and(
+      inArray(syncRecords.userId, candidates),
+      eq(syncRecords.store, "pregnancy"),
+      isNull(syncRecords.deletedAt),
+    ));
+  const tracksOwn = new Set(tracking.map((row) => row.userId));
+  for (const userId of candidates) {
+    if (!tracksOwn.has(userId)) paused.add(userId);
+  }
+  return paused;
 }

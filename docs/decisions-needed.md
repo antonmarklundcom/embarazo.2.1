@@ -66,3 +66,8 @@ resolution, so the reasoning is not lost.
   separate intermittent teardown timeout in `account-entry.spec.ts › offline
   continuation…` (all assertions pass, "Tearing down context exceeded the test
   timeout") was seen 3/14 on the A3 branch and 0/4 here; not chased.
+
+- **Plan item 1.8 (2026-12-20), DECISIONS.md line:** "Owner decision 2 (20 Dec 2026): a fourth anonymous
+  counter, `errorStats` (day, route group from a fixed list, error kind from a fixed list, app version =
+  the server's own revision or `other`, count), no user/address/agent/message/stack/URL, kept 30 days;
+  plus `jobHeartbeats` (job name, last run). `lib/server/schema.test.ts` pins both."

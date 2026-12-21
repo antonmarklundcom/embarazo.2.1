@@ -156,7 +156,8 @@ function actionFixture(fail?: "change" | "audit" | "authorization") {
   const form = new FormData();
   const answer = "Una respuesta de prueba con suficiente texto para la validación.";
   for (const [key, value] of Object.entries({
-    code: "invite", userId: "target", id: "membership", questionId: "question", answer,
+    // 0.7 (A19): support names an invitation by its public id, never a code.
+    inviteId: "0123456789abcdef01234567", userId: "target", id: "membership", questionId: "question", answer,
     subscriptionId: "device", store: "weightEntries", recordId: "record",
   })) form.set(key, value);
 

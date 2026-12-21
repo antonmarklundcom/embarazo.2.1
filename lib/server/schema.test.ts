@@ -4,14 +4,18 @@ import { PUSH_CATEGORIES as APP_PUSH_CATEGORIES } from "@/lib/push/categories";
 import { getTableColumns } from "drizzle-orm";
 import {
   MEMBER_ROLES,
+  accountActivity,
   PUSH_CATEGORIES,
   SYNCED_STORES,
   aiGenerations,
   companionCheers,
   companionTasks,
   contentStats,
+  errorStats,
   funnelStats,
+  jobHeartbeats,
   photoBlobs,
+  photoBackupConsent,
   placementClicks,
   schema,
   syncRecords,
@@ -73,7 +77,34 @@ describe("placementClicks carries no identity either (K15)", () => {
     const aggregates = Object.keys(schema).filter((name) =>
       /Stats$|Clicks$/.test(name),
     );
-    expect(aggregates.sort()).toEqual(["contentStats", "funnelStats", "placementClicks"]);
+    // Plan item 1.8 (owner decision 2, 20 December 2026) added `errorStats`,
+    // on purpose; its DECISIONS.md line is in docs/decisions-needed.md.
+    expect(aggregates.sort()).toEqual(["contentStats", "errorStats", "funnelStats", "placementClicks"]);
+  });
+
+  it("errorStats (plan 1.8) is the fourth, holds to the same rule and has exactly these columns", () => {
+    const columns = columnNames(errorStats).map((c) => c.toLowerCase());
+    for (const forbidden of ["user", "session", "device", "ip", "token", "message", "stack", "url", "agent", "path"]) {
+      expect(
+        columns.some((c) => c.includes(forbidden)),
+        `errorStats must not carry a "${forbidden}" column`,
+      ).toBe(false);
+    }
+    expect(columnNames(errorStats).sort()).toEqual(["count", "day", "kind", "routeGroup", "version"]);
+  });
+
+  it("jobHeartbeats holds a job name and a time, nothing else", () => {
+    expect(columnNames(jobHeartbeats).sort()).toEqual(["job", "lastRunAt"]);
+  });
+
+  it("accountActivity (plan 4.5) holds times only, every one but the last activity nullable", () => {
+    const columns = getTableColumns(accountActivity);
+    expect(Object.values(columns).map((c) => c.name).sort()).toEqual(
+      ["lastActiveAt", "userId", "warnClaimAt", "warnedActiveAt", "warnedAt"],
+    );
+    for (const name of ["warnClaimAt", "warnedAt", "warnedActiveAt"] as const) {
+      expect(columns[name].notNull, name).toBe(false);
+    }
   });
 });
 
@@ -226,6 +257,12 @@ describe("photoBlobs keeps the photo's own metadata opaque (§4.3, §4.4 amended
   });
 });
 
+describe("0.6 — photoBackupConsent holds a switch and a number, nothing else", () => {
+  it("has exactly these columns, every new one defaulted, and no payload", () => {
+    expect(columnNames(photoBackupConsent).sort()).toEqual(["enabled", "generation", "updatedAt", "userId"]);
+  });
+});
+
 describe("schema export", () => {
   it("includes every table the adapter and app need", () => {
     expect(Object.keys(schema).sort()).toEqual(
@@ -242,7 +279,14 @@ describe("schema export", () => {
         "contentStats",
         // Growth plan 16–18 — the third aggregate counter.
         "funnelStats",
+        // Plan item 1.8 — the fourth aggregate counter, and when cron jobs last ran.
+        "errorStats",
+        "jobHeartbeats",
+        // Plan item 4.5 — last activity and the one retention warning, per account.
+        "accountActivity",
         "photoBlobs",
+        // Wave 0 item 0.6 — photo backup on/off and its generation, per account.
+        "photoBackupConsent",
         "placementClicks",
         "invites",
         "pregnancies",

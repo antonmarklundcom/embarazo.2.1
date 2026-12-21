@@ -1,6 +1,6 @@
 # STATUS: app.embarazo.com.py (Mi Bebé)
 
-Updated: 2026-12-20 04:45 UTC (cloud session) by the manager session (Claude Fable 5.2; code by Opus 5.5 worker sessions on 19 and 20 December, by Astra 6.3 on 17 and 18 December)
+Updated: 2026-12-21 12:40 UTC (laptop session; 20 December from the cloud) by the manager session (Claude Fable 5.2; code by Opus 5.5 worker sessions on 19 and 20 December, by Astra 6.3 on 17 and 18 December)
 
 ## State
 waiting for Anton
@@ -18,7 +18,7 @@ All merged to `main` and deployed on 26 November 2026 unless a line says otherwi
 
 
 ## Running now
-Nothing. All eight worker sessions are finished. `main` is frozen for code until Anton reports on the migration rounds, so PRs 198, 200 and 210 stay on the commits that were tested.
+Worker D (cloud, Opus 5.5), since 21 December 12:30 UTC: the browser tests that fail at random under full load and `e2e/today-action.spec.ts:48`. Branch `fix/e2e-load-flakes`, one PR, not merged; test setup first, a change to the entry gate itself only as a draft. Stops when its PR is open. The other seven worker sessions are finished. Checked on 21 December: PRs 198, 200, 210 are still open on the tested heads, so no migration round is complete on GitHub; `main` has only STATUS changes since the sync rerun, so that rerun still holds. `main` is frozen for code until Anton reports on the migration rounds, so PRs 198, 200 and 210 stay on the commits that were tested.
 
 ## Build after the 17 December review
 Plan: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). 17 and 18 December: code by Astra 6.3 on the laptop, diff reviews by Opus 5.5. 19 December: code by Opus 5.5 in seven cloud worker sessions, managed and rechecked by Claude Fable 5.2 in a cloud session. Briefs: `prompts/wave0/`.
@@ -75,7 +75,7 @@ They keep their context. A new manager session reaches them with `send_message` 
 | A | `session_01NCLextxFTXmicjX8828ChT` | Service worker: PRs 193, 197, 199, 203, 207, 211, 217 | Finished, all merged |
 | B | `session_01NCLexwPiTNxqDRdUJuDHcB` | Photos, sharing, pause: PRs 198, 200, 210 | Finished, built; waits for migrations |
 | C | `session_01NCLextsXgyCvywdBWGv7zS` | Sync: PRs 196 (merged), 184, 194, 195 | Finished; 184, 194, 195 rerun by the manager, wait for the two-phone test |
-| D | `session_01NCLextTDhub3CXVLPUxzwy` | Account gate 206, search 212, calculator 215, birth story 221 | Finished, all merged |
+| D | `session_01NCLextTDhub3CXVLPUxzwy` | Account gate 206, search 212, calculator 215, birth story 221; from 21 December the test flakes under load (`fix/e2e-load-flakes`) | Working on the flakes since 21 December 12:30 UTC |
 | E | `session_01NCLextYwFbuCPiMQS7WVX9` | Wave 2: PRs 201, 202, 204, 205, 208, 209; onboarding draft 222 | Finished; 222 waits for Anton's look |
 | F | `session_01NCLexvwd4uDrd5x61HERa3` | Wave 3: checklist 213; sample weeks draft 216 | Finished; 216 waits for the reviewer |
 | G | `session_01NCLextaHcKL5VDrKK31rJf` | Public pages: PRs 218, 219 | Finished, all merged |

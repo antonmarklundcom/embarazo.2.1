@@ -290,7 +290,7 @@ export interface SharingBackend {
    * once, conditionally (`codeDigest is null` in the UPDATE). Rows that already
    * have a digest are never matched by their plain column.
    */
-  adoptLegacyInvite(code: string, codeDigest: string, publicId: string): Promise<boolean>;
+  adoptLegacyInvite(code: string, codeDigest: string, publicId: string, pregnancyId?: string): Promise<boolean>;
   /**
    * Claim the invite for this user, atomically. True when the claim holds —
    * the code was unused, or already this user's — and false when somebody
@@ -610,13 +610,18 @@ export function drizzleSharingBackend(database: Database): SharingBackend {
       };
     },
 
-    async adoptLegacyInvite(code, codeDigest, publicId) {
+    async adoptLegacyInvite(code, codeDigest, publicId, pregnancyId) {
       // The ONLY read of the plain column, and only for a row with no digest
-      // yet (written by the pre-0.7 code during the rollout).
+      // yet (written by the pre-0.7 code during the rollout). Fix round 1
+      // (finding 9): an owner's revoke adopts only a row of her pregnancy.
       const result = await database
         .update(invites)
         .set({ codeDigest, publicId })
-        .where(and(eq(invites.code, code), isNull(invites.codeDigest)));
+        .where(and(
+          eq(invites.code, code),
+          isNull(invites.codeDigest),
+          pregnancyId === undefined ? undefined : eq(invites.pregnancyId, pregnancyId),
+        ));
       return affectedRows(result) > 0;
     },
 

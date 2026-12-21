@@ -108,8 +108,10 @@ const ActionSchema = z.discriminatedUnion("action", [
   // generation being switched off; without it (a pre-0.6 client) the current.
   z.object({ action: z.literal("delete-all"), generation: GenerationSchema.optional() }).strict(),
   // 0.6: this phone agrees to upload. The answer carries the generation the
-  // phone must name from now on.
-  z.object({ action: z.literal("enable") }).strict(),
+  // phone must name from now on. Fix round 1 (finding 1): it names the
+  // generation it saw (from the list), so a delayed enable from before a newer
+  // switch-off is refused. Only 0.6 phones send `enable`; all of them name it.
+  z.object({ action: z.literal("enable"), generation: GenerationSchema }).strict(),
 ])
   // K14: "bounded in size" was a comment, not a rule. A `payload` is stored
   // verbatim and returned verbatim, so with no cap the `confirm` action was a
@@ -319,16 +321,22 @@ async function performPhotoAction(
   now: number,
 ): Promise<Decision> {
   if (data.action === "enable") {
-    const consent = await switchPhotoBackupOn(ctx.photos, ctx.userId, now);
-    return answer(NextResponse.json({ ok: true, backup: consent }, { headers: HEADERS }));
+    const switched = await switchPhotoBackupOn(ctx.photos, ctx.userId, data.generation, now);
+    if (!switched.ok) {
+      return answer(NextResponse.json(
+        { error: "generación vieja", reason: "stale-generation", backup: switched.consent },
+        { status: 409, headers: HEADERS },
+      ));
+    }
+    return answer(NextResponse.json({ ok: true, backup: switched.consent }, { headers: HEADERS }));
   }
 
   if (data.action === "delete-all") {
     // The opt-out. 0.6: OFF and the new generation commit first, under the
     // lock; from that moment nothing of the old generation is signed,
     // confirmed or listed again, whatever storage says next. Without the
-    // consent table OFF cannot be recorded, but signing and confirming are
-    // refused anyway, so the deletion still proceeds.
+    // consent table OFF cannot be recorded: signing and confirming are refused
+    // anyway, so the deletion still proceeds, but it is answered 503 (below).
     let consent: PhotoConsentState | null = null;
     let cutoff = Number.POSITIVE_INFINITY;
     try {
@@ -370,9 +378,18 @@ async function performPhotoAction(
             if (row.deletedAt !== null) continue;
             // Outside the lock: only while the row still points at the object
             // just deleted, never at a newer generation's copy of the record.
-            await forgetPhotoRow(ctx.pool, ctx.userId, row.store, row.recordId, row.objectKey);
-            deleted += 1;
+            if (await forgetPhotoRow(ctx.pool, ctx.userId, row.store, row.recordId, row.objectKey)) deleted += 1;
           }
+        }
+        // Fix round 1 (finding 3): before migration 0018 OFF could not be
+        // stored, so the opt-out is not durable yet. The copies are deleted
+        // anyway, but the answer is never a success: the phone keeps its
+        // delete-all queued and its retry after the migration records OFF.
+        if (backup === null) {
+          return NextResponse.json(
+            { ok: false, reason: "backup-unavailable", deleted, pending, backup },
+            { status: 503, headers: HEADERS },
+          );
         }
         if (pending > 0) {
           return NextResponse.json(

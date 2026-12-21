@@ -184,6 +184,53 @@ describe.skipIf(!mysqlEnabled)("sharing on a real database", () => {
     expect(await sharing.readPause(real(), preg)).toMatchObject({ paused: false, revision: 2 });
   });
 
+  // Fix round 1 (review of PR 200) — written, NOT RUN by the worker.
+  it("fix round 1, finding 5: the last companion leaving keeps a rollout switch-off", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-fold", Date.now());
+    const invite = await sharing.createInvite(real(), preg, "owner-fold", "partner", Date.now());
+    await sharing.acceptInvite(real(), invite.code, "companion-fold", Date.now());
+    const connection = await sql();
+    try {
+      // The backfill's copy says peso ON; the old code then switched it off on the snapshot.
+      await connection.query("UPDATE pregnancies SET sharePeso = 1 WHERE id = ?", [preg]);
+      await connection.query(
+        "INSERT INTO companionSnapshots (pregnancyId, week, updatedAt, sharePeso, sharePataditas, shareFotos) VALUES (?, 20, 1, 0, 0, 0)",
+        [preg],
+      );
+    } finally { await connection.end(); }
+    await sharing.revokeMembership(real(), preg, "companion-fold");
+    expect(await real().findSnapshot(preg)).toBeNull();
+    expect((await sharing.readSharingAuthority(real(), preg)).levels.peso).toBe(false);
+  });
+
+  it("fix round 1, finding 6: a legacy publish moves a level toward OFF only", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-legacy-off", Date.now());
+    await sharing.changeSharingLevels(real(), preg, 0, { peso: true, pataditas: false, fotos: false });
+    await sharing.publishSnapshot(real(), preg, { week: 20, dueDate: null, nextAppointmentAt: null, babyName: null, updatedAt: 1 }, undefined,
+      undefined, { peso: false, pataditas: true, fotos: true });
+    expect(await sharing.readSharingAuthority(real(), preg)).toEqual({ revision: 2, levels: { peso: false, pataditas: false, fotos: false } });
+  });
+
+  it("fix round 1, finding 9: concurrent adoption of one rollout code — both find it; another owner's revoke adopts nothing", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-adopt", Date.now());
+    const other = await sharing.ensurePregnancyForOwner(real(), "owner-adopt-other", Date.now());
+    const connection = await sql();
+    try {
+      await connection.query(
+        "INSERT INTO invites (code, pregnancyId, role, createdByUserId, expiresAt) VALUES ('ADOPT23456', ?, 'partner', 'owner-adopt', DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 DAY))",
+        [preg],
+      );
+    } finally { await connection.end(); }
+    await sharing.revokeInviteCode(real(), other, "ADOPT23456");
+    const check = await sql();
+    try {
+      const [rows] = await check.query("SELECT codeDigest FROM invites WHERE code = 'ADOPT23456'");
+      expect((rows as { codeDigest: string | null }[])[0]!.codeDigest).toBeNull();
+    } finally { await check.end(); }
+    const found = await Promise.all([sharing.findInviteByCode(real(), "ADOPT23456"), sharing.findInviteByCode(real(), "adopt23456")]);
+    expect(found.every((invite) => invite?.pregnancyId === preg)).toBe(true);
+  });
+
   it("F20: concurrent first calls agree on one pregnancy and one owner row", async () => {
     const ids = await Promise.all(
       Array.from({ length: 6 }, () => sharing.ensurePregnancyForOwner(real(), "owner-e", Date.now())),

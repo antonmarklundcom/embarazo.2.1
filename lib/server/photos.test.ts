@@ -268,9 +268,9 @@ describe("0.6 — the server holds whether backup is on, and its generation", ()
 
   it("switching off bumps the generation once; a delayed retry of it changes nothing", async () => {
     const backend = memoryBackend();
-    await switchPhotoBackupOn(backend, OWNER, NOW);
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
     expect(await switchPhotoBackupOff(backend, OWNER, 0, NOW)).toEqual({ consent: { enabled: false, generation: 1 }, cutoff: 0 });
-    await switchPhotoBackupOn(backend, OWNER, NOW + 1);
+    await switchPhotoBackupOn(backend, OWNER, 1, NOW + 1);
     expect(await readPhotoConsent(backend, OWNER)).toEqual({ enabled: true, generation: 1 });
     // The first switch-off's retry arrives after the switch back on.
     expect(await switchPhotoBackupOff(backend, OWNER, 0, NOW + 2)).toEqual({ consent: { enabled: true, generation: 1 }, cutoff: 0 });
@@ -279,17 +279,27 @@ describe("0.6 — the server holds whether backup is on, and its generation", ()
 
   it("a switch-off with no generation (pre-0.6 client) switches off the current one", async () => {
     const backend = memoryBackend();
-    await switchPhotoBackupOn(backend, OWNER, NOW);
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
     expect(await switchPhotoBackupOff(backend, OWNER, undefined, NOW)).toEqual({ consent: { enabled: false, generation: 1 }, cutoff: 0 });
   });
 
   it("switching on again does not bring back an old generation", async () => {
     const backend = memoryBackend();
-    await switchPhotoBackupOn(backend, OWNER, NOW);
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
     await switchPhotoBackupOff(backend, OWNER, 0, NOW);
-    const on = await switchPhotoBackupOn(backend, OWNER, NOW);
+    const on = (await switchPhotoBackupOn(backend, OWNER, 1, NOW)).consent;
     expect(uploadAllowed(on, 0)).toBe(false);
     expect(uploadAllowed(on, 1)).toBe(true);
+  });
+
+  it("fix round 1, finding 1: a switch-on naming an older generation changes nothing and reports the current state", async () => {
+    const backend = memoryBackend();
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
+    await switchPhotoBackupOff(backend, OWNER, 0, NOW + 1);
+    expect(await switchPhotoBackupOn(backend, OWNER, 0, NOW + 2)).toEqual({ ok: false, consent: { enabled: false, generation: 1 } });
+    expect(await readPhotoConsent(backend, OWNER)).toEqual({ enabled: false, generation: 1 });
+    // A generation the server never issued is refused the same way.
+    expect((await switchPhotoBackupOn(backend, OWNER, 9, NOW + 3)).ok).toBe(false);
   });
 
   it("without the consent table, reading answers null and writing throws (signing refuses)", async () => {

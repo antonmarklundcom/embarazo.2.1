@@ -209,8 +209,12 @@ export async function retryRetiredGenerations(database: Database, now: number, l
     if (performance.now() >= deadline) throw new Error("deadline");
     try {
       if (gone) {
-        await database.delete(photoBlobs).where(key);
-        deleted += 1;
+        // Fix round 1 (finding 4): this runs outside the account lock. A
+        // deletion made meanwhile turned the row into a tombstone with the
+        // same key; a tombstone is final, so only a still-live row goes.
+        const result = await database.delete(photoBlobs).where(and(key, isNull(photoBlobs.deletedAt)));
+        const header = Array.isArray(result) ? result[0] : result;
+        if (((header as { affectedRows?: number } | undefined)?.affectedRows ?? 0) > 0) deleted += 1;
       } else {
         failed = true;
         await database.update(photoBlobs).set({ serverUpdatedAt: now }).where(key);

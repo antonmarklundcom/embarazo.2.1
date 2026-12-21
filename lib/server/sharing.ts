@@ -167,8 +167,26 @@ export async function revokeMembership(
 
   const remaining = await backend.liveNonOwnerCount(pregnancyId);
   if (snapshotShouldBeDropped(remaining)) {
+    // Fix round 1 (finding 5): at revision 0 a switch-off the pre-0.7 code
+    // made after the backfill lives only in the snapshot. Keep it first.
+    await foldRolloutLevels(backend, pregnancyId);
     await backend.deleteSnapshot(pregnancyId);
   }
+}
+
+/**
+ * Before the snapshot row is deleted: at revision 0 the levels are the
+ * pregnancy's migration copy AND the snapshot (`readSharingAuthority`), so a
+ * switch-off the pre-0.7 code wrote to the snapshot during the rollout would
+ * be lost with the row. Write the combined levels to the pregnancy (an
+ * explicit change, revision 1) when they differ from its copy.
+ */
+export async function foldRolloutLevels(backend: SharingBackend, pregnancyId: string): Promise<void> {
+  const row = await backend.findSharingAuthority(pregnancyId);
+  if (!row || row.revision !== 0) return;
+  const { levels } = await readSharingAuthority(backend, pregnancyId);
+  if (levels.peso === row.sharePeso && levels.pataditas === row.sharePataditas && levels.fotos === row.shareFotos) return;
+  await changeSharingLevels(backend, pregnancyId, 0, levels);
 }
 
 // ---------------------------------------------------------------------------
@@ -247,14 +265,21 @@ export async function createInvite(
  * is adopted (digest and id filled) the first time it is met, then read by
  * digest like every other.
  */
-export async function findInviteByCode(backend: SharingBackend, code: string): Promise<StoredInvite | null> {
+export async function findInviteByCode(
+  backend: SharingBackend,
+  code: string,
+  /** Fix round 1 (finding 9): an owner's revoke adopts only a row of her pregnancy. */
+  pregnancyId?: string,
+): Promise<StoredInvite | null> {
   const digest = inviteCodeDigest(code);
   const found = await backend.findInvite(digest);
   if (found) return found;
-  if (await backend.adoptLegacyInvite(normaliseInviteCode(code), digest, newInvitePublicId())) {
-    return backend.findInvite(digest);
-  }
-  return null;
+  await backend.adoptLegacyInvite(normaliseInviteCode(code), digest, newInvitePublicId(), pregnancyId);
+  // Fix round 1 (finding 9): re-read whether or not THIS adoption changed a
+  // row. A concurrent request may have adopted it between the read above and
+  // the adoption; without the re-read that showed as "not found" (a false
+  // failure, or a revocation that silently did nothing).
+  return backend.findInvite(digest);
 }
 
 export type AcceptOutcome =
@@ -353,7 +378,7 @@ export async function revokeInviteCode(
 ): Promise<void> {
   // Through `findInviteByCode`, so a row the pre-0.7 code inserted during the
   // rollout is adopted first and can be revoked too.
-  const invite = await findInviteByCode(backend, code);
+  const invite = await findInviteByCode(backend, code, pregnancyId);
   if (!invite) return;
   await backend.revokeInvite(pregnancyId, { codeDigest: invite.codeDigest }, new Date());
 }
@@ -492,11 +517,9 @@ export async function pauseTracking(
 async function applyPause(backend: SharingBackend, pregnancyId: string, expected: number, pauseId: string, now: number): Promise<boolean> {
   if (await backend.writePause(pregnancyId, expected, { pausedAt: now, lastPauseId: pauseId })) {
     // Critique 5: at sharing revision 0 the levels are only on when the
-    // snapshot also says so. Keep that before the snapshot goes.
-    const authority = await readSharingAuthority(backend, pregnancyId);
-    if (authority.revision === 0) {
-      await changeSharingLevels(backend, pregnancyId, 0, authority.levels);
-    }
+    // snapshot also says so. Keep that before the snapshot goes (the same rule
+    // as the last companion leaving, fix round 1 finding 5).
+    await foldRolloutLevels(backend, pregnancyId);
     await backend.deleteSnapshot(pregnancyId);
     return true;
   }
@@ -550,8 +573,21 @@ export async function publishSnapshot(
    */
   revision: number | undefined,
   extras: SharedExtras = emptyExtras(),
+  /**
+   * Fix round 1 (finding 6): the `sharing` block a client that predates 0.7
+   * still sends. Used ONLY with no revision, and only toward OFF: a level it
+   * says off goes off (an explicit change, so its stored value is cleared),
+   * a level it says on is never switched on by it.
+   */
+  legacyLevels?: SharingPreferences,
 ): Promise<PublishOutcome> {
-  const authority = await readSharingAuthority(backend, pregnancyId);
+  let authority = await readSharingAuthority(backend, pregnancyId);
+  // Merge of fix round 1 (finding 6) with 0.13: an old phone's switch-off is
+  // honoured first, even during a pause (a switch-off always works, as
+  // `set-levels` does while paused); then a paused publish stores nothing.
+  if (revision === undefined && legacyLevels) {
+    authority = await legacyTowardOff(backend, pregnancyId, authority, legacyLevels);
+  }
   // 0.13: while paused the snapshot does not update, from any client, old or
   // new. Answered as success so an old build neither retries nor un-pauses.
   if (await isPregnancyPaused(backend, pregnancyId)) return { ok: true, sharing: authority, paused: true };
@@ -577,6 +613,25 @@ export async function publishSnapshot(
     ...shared,
   });
   return { ok: true, sharing: authority };
+}
+
+/** Fix round 1 (finding 6): a pre-0.7 publish's `sharing` block, toward OFF only. */
+async function legacyTowardOff(
+  backend: SharingBackend,
+  pregnancyId: string,
+  authority: SharingAuthority,
+  legacyLevels: SharingPreferences,
+): Promise<SharingAuthority> {
+  const towardOff: SharingPreferences = {
+    peso: authority.levels.peso && legacyLevels.peso,
+    pataditas: authority.levels.pataditas && legacyLevels.pataditas,
+    fotos: authority.levels.fotos && legacyLevels.fotos,
+  };
+  const changed = towardOff.peso !== authority.levels.peso || towardOff.pataditas !== authority.levels.pataditas
+    || towardOff.fotos !== authority.levels.fotos;
+  if (!changed) return authority;
+  const change = await changeSharingLevels(backend, pregnancyId, authority.revision, towardOff);
+  return change.ok ? change.sharing : readSharingAuthority(backend, pregnancyId);
 }
 
 async function bothOn(backend: SharingBackend, pregnancyId: string, projected: SharingPreferences): Promise<SharingPreferences> {

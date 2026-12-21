@@ -137,10 +137,13 @@ describe("K3 — the levels are applied by the server, not only by the device", 
     expect(body).toContain("sharePeso: authority.levels.peso");
   });
 
-  it("0.7: a publish carries a revision, never the levels; `sharing` is ignored", () => {
-    // CHANGED ON PURPOSE: this was "defaults an absent `sharing` block to
-    // everything off". Under 0.7 the block is not read at all.
-    expect(ROUTE).not.toContain("data.sharing");
+  it("0.7: a publish carries a revision; the `sharing` block is read only without one (toward OFF)", () => {
+    // CHANGED ON PURPOSE twice. It was "defaults an absent `sharing` block to
+    // everything off"; under 0.7 the block was not read at all; fix round 1
+    // (finding 6) reads it ONLY from a client with no revision, and
+    // `publishSnapshot` lets it move levels toward OFF only.
+    expect(ROUTE.match(/data\.sharing/g)).toHaveLength(1);
+    expect(ROUTE).toContain("data.revision === undefined ? data.sharing : undefined");
     expect(ROUTE).toContain("data.revision");
     expect(ROUTE).toContain("data.extras ?? emptyExtras()");
   });

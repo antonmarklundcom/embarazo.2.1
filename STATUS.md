@@ -1,6 +1,6 @@
 # STATUS: app.embarazo.com.py (Mi Bebé)
 
-Updated: 2026-12-21 12:40 UTC (laptop session; 20 December from the cloud) by the manager session (Claude Fable 5.2; code by Opus 5.5 worker sessions on 19 and 20 December, by Astra 6.3 on 17 and 18 December)
+Updated: 2026-12-21 14:10 UTC (laptop session; 20 December from the cloud) by the manager session (Claude Fable 5.2; code by Opus 5.5 worker sessions on 19 and 20 December, by Astra 6.3 on 17 and 18 December)
 
 ## State
 waiting for Anton
@@ -18,7 +18,10 @@ All merged to `main` and deployed on 26 November 2026 unless a line says otherwi
 
 
 ## Running now
-Worker D (cloud, Opus 5.5), since 21 December 12:30 UTC: the browser tests that fail at random under full load and `e2e/today-action.spec.ts:48`. Branch `fix/e2e-load-flakes`, one PR, not merged; test setup first, a change to the entry gate itself only as a draft. Stops when its PR is open. The other seven worker sessions are finished. Checked on 21 December: PRs 198, 200, 210 are still open on the tested heads, so no migration round is complete on GitHub; `main` has only STATUS changes since the sync rerun, so that rerun still holds. `main` is frozen for code until Anton reports on the migration rounds, so PRs 198, 200 and 210 stay on the commits that were tested.
+- **Migration rounds are ON HOLD (manager, 21 December 14:00 UTC).** Astra 6.3 reviewed PRs 198, 200, 210 read-only (heads `619afd2`, `5fcae1d`, `6227ab8`; Codex session `01a298d9-a342-7e20-bd8b-65a2fdf21355`): 6 high and 7 medium findings. Read by the manager: the enable without a generation in `lib/server/photos.ts` and the non-restartable migration 0019 are real as written; the others are not yet confirmed. Migration 0018 and 0020 are judged safe as files, 0019 only with a recovery runbook and a duplicate-code pre-check.
+- Worker B (cloud, Opus 5.5), since 14:05 UTC: fix round 1 of 3 on PRs 198, 200, 210: confirm each finding with a failing test, fix, bring up the stack with merge commits, write `docs/MIGRATION-0019-RUNBOOK.md`. Stops when each PR has its report comment. The heads will change, so the manager reruns verify and the real-MySQL tests before the rounds start again.
+- Local Opus 5.5 session "Mi Bebé: migration rounds 1 to 3" on the laptop: told to hold; may only do read-only preparation with Anton (connection, version, applied migrations, backup export). Nothing has been written to production.
+- Worker D finished: PR 232 (`b75e5c1`), `playwright.config.ts` only. Cause of the random failures measured: all test workers share 127.0.0.1 and cross the limit of 300 `/api/v1/auth-status` reads a minute; the gate shows a 429 as "No pudimos comprobar tu cuenta". Not the 10 s timeout; `e2e/today-action.spec.ts:48` fails for the same reason. Worker's run: 387/387. Not rerun by the manager yet; merge after the rounds (every merge makes Hostinger deploy). Its note: a clinic or household behind one address shares that limit on the live app.
 
 ## Build after the 17 December review
 Plan: [docs/research/REVIEW-AND-PLAN-2026-12-17.md](docs/research/REVIEW-AND-PLAN-2026-12-17.md). 17 and 18 December: code by Astra 6.3 on the laptop, diff reviews by Opus 5.5. 19 December: code by Opus 5.5 in seven cloud worker sessions, managed and rechecked by Claude Fable 5.2 in a cloud session. Briefs: `prompts/wave0/`.
@@ -73,9 +76,9 @@ They keep their context. A new manager session reaches them with `send_message` 
 | Worker | Session id | Lane and pull requests | State on 20 December 03:20 UTC |
 |---|---|---|---|
 | A | `session_01NCLextxFTXmicjX8828ChT` | Service worker: PRs 193, 197, 199, 203, 207, 211, 217 | Finished, all merged |
-| B | `session_01NCLexwPiTNxqDRdUJuDHcB` | Photos, sharing, pause: PRs 198, 200, 210 | Finished, built; waits for migrations |
+| B | `session_01NCLexwPiTNxqDRdUJuDHcB` | Photos, sharing, pause: PRs 198, 200, 210 | Fix round 1 after the Astra review, since 21 December 14:05 UTC |
 | C | `session_01NCLextsXgyCvywdBWGv7zS` | Sync: PRs 196 (merged), 184, 194, 195 | Finished; 184, 194, 195 rerun by the manager, wait for the two-phone test |
-| D | `session_01NCLextTDhub3CXVLPUxzwy` | Account gate 206, search 212, calculator 215, birth story 221; from 21 December the test flakes under load (`fix/e2e-load-flakes`) | Working on the flakes since 21 December 12:30 UTC |
+| D | `session_01NCLextTDhub3CXVLPUxzwy` | Account gate 206, search 212, calculator 215, birth story 221; from 21 December the test flakes under load (`fix/e2e-load-flakes`) | Finished 21 December 13:30 UTC: PR 232 |
 | E | `session_01NCLextYwFbuCPiMQS7WVX9` | Wave 2: PRs 201, 202, 204, 205, 208, 209; onboarding draft 222 | Finished; 222 waits for Anton's look |
 | F | `session_01NCLexvwd4uDrd5x61HERa3` | Wave 3: checklist 213; sample weeks draft 216 | Finished; 216 waits for the reviewer |
 | G | `session_01NCLextaHcKL5VDrKK31rJf` | Public pages: PRs 218, 219 | Finished, all merged |

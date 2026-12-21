@@ -379,6 +379,32 @@ describe("0.6 — off means off, on this phone and from another", () => {
     expect(backend.consent.get(ME)).toMatchObject({ enabled: false, generation: 2 });
   });
 
+  it("fix round 1, finding 1: the switch-on names the generation it read; a switch-off landing in between changes nothing", async () => {
+    await db().profile.add({ photoBackup: false, createdAt: 1 } as never);
+    await db().syncState.put({ key: "default", lastPulledAt: 0, accountId: ME });
+    // Between this phone's read (generation 0) and its switch-on, another
+    // phone switches on and off again (generation 1).
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (typeof init?.body === "string" && JSON.parse(init.body).action === "enable") {
+        await setPhotoBackupOnServer();
+        await photosPOST(new NextRequest("http://app.test/api/v1/photos", {
+          method: "POST", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" },
+          body: JSON.stringify({ action: "delete-all", generation: 0 }),
+        }));
+      }
+      return serve(input, init);
+    });
+    expect(await setPhotoBackup(true)).toBe("failed");
+    expect(requests.filter((line) => line.endsWith(" enable"))).toHaveLength(1);
+    expect(backend.consent.get(ME)).toMatchObject({ enabled: false, generation: 1 });
+    expect(localStorage.getItem("mibebe.photos.uploadAgreement")).toBeNull();
+    expect((await db().profile.toArray())[0]?.photoBackup).toBe(false);
+    // Opposite: the next tap reads generation 1 and switches on.
+    vi.stubGlobal("fetch", serve);
+    expect(await setPhotoBackup(true)).toBe("done");
+    expect(backend.consent.get(ME)).toMatchObject({ enabled: true, generation: 1 });
+  });
+
   it("switching on needs a connection: offline nothing is stored as agreed", async () => {
     await db().profile.add({ photoBackup: false, createdAt: 1 } as never);
     await db().syncState.put({ key: "default", lastPulledAt: 0, accountId: ME });
@@ -413,9 +439,14 @@ describe("A24 — restore reports each outcome", () => {
 
 /** As if phone A had switched backup on (the server's state only). */
 async function setPhotoBackupOnServer() {
+  // Fix round 1: phone A names the generation it saw, as the client does.
+  const listed = await photosGET(new NextRequest("http://app.test/api/v1/photos", {
+    headers: { "Sec-Fetch-Site": "same-origin" },
+  }));
+  const generation = ((await listed!.json()) as { backup: { generation: number } }).backup.generation;
   const response = await photosPOST(new NextRequest("http://app.test/api/v1/photos", {
     method: "POST", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" },
-    body: JSON.stringify({ action: "enable" }),
+    body: JSON.stringify({ action: "enable", generation }),
   }));
   expect(response!.status).toBe(200);
 }

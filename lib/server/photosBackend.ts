@@ -51,8 +51,8 @@ export interface PhotosBackend {
     store: string,
     recordId: string,
   ): Promise<{ objectKey: string; deletedAt: number | null } | null>;
-  /** Drop one row (after its object is confirmed gone). */
-  deleteRow(userId: string, store: string, recordId: string, objectKey?: string): Promise<void>;
+  /** Drop one LIVE row (after its object is confirmed gone); a tombstone is never dropped. */
+  deleteRow(userId: string, store: string, recordId: string, objectKey?: string): Promise<boolean>;
   markDeleted(
     userId: string,
     store: string,
@@ -163,7 +163,7 @@ export function drizzlePhotosBackend(database: Database): PhotosBackend {
     },
 
     async deleteRow(userId, store, recordId, objectKey) {
-      await database
+      const result = await database
         .delete(photoBlobs)
         .where(
           and(
@@ -171,8 +171,14 @@ export function drizzlePhotosBackend(database: Database): PhotosBackend {
             eq(photoBlobs.store, store),
             eq(photoBlobs.recordId, recordId),
             objectKey === undefined ? undefined : eq(photoBlobs.objectKey, objectKey),
+            // Fix round 1 (finding 4): called outside the account lock. A
+            // deletion made meanwhile is a tombstone with the same key; it is
+            // final and must never be removed here.
+            isNull(photoBlobs.deletedAt),
           ),
         );
+      const header = Array.isArray(result) ? result[0] : result;
+      return ((header as { affectedRows?: number } | undefined)?.affectedRows ?? 0) > 0;
     },
 
     async findObjectKey(userId, store, recordId) {

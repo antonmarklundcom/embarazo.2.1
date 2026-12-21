@@ -268,17 +268,31 @@ async function switchOnHere(signal: AbortSignal): Promise<PhotoBackupChange> {
   if (link.status !== "linked") return "needs-connection";
   let res: Response;
   try {
+    // Fix round 1 (finding 1): the switch-on names the generation this phone
+    // sees now, so a delayed request can never undo a newer switch-off.
+    const listed = await fetch(URL_PATH, { headers: accountHeaders(link.accountId), signal });
+    if (listed.status === 409) return "account-mismatch";
+    if (!listed.ok) return "failed";
+    const seen = serverBackupState(((await listed.json()) as { backup?: unknown }).backup);
+    signal.throwIfAborted();
+    // A deployment that cannot record the switch yet (before migration 0018).
+    if (!seen) return "failed";
     res = await fetch(URL_PATH, {
       method: "POST",
       headers: accountHeaders(link.accountId),
       signal,
-      body: JSON.stringify({ action: "enable" }),
+      body: JSON.stringify({ action: "enable", generation: seen.generation }),
     });
   } catch {
     signal.throwIfAborted();
     return "needs-connection";
   }
-  if (res.status === 409) return "account-mismatch";
+  if (res.status === 409) {
+    // Another phone switched off between the read and the switch-on: nothing
+    // changed; she can switch on again from the new state.
+    const reason = ((await res.clone().json().catch(() => null)) as { reason?: unknown } | null)?.reason;
+    return reason === "stale-generation" ? "failed" : "account-mismatch";
+  }
   if (!res.ok) return "failed";
   const backup = serverBackupState(((await res.json()) as { backup?: unknown }).backup);
   signal.throwIfAborted();

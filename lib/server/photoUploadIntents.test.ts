@@ -11,11 +11,16 @@ import {
 } from "./photoUploadIntents";
 import { drizzleAccountExecutor } from "./account";
 
-const storage = vi.hoisted(() => ({ objects: new Set<string>(), fail: false, deleted: [] as string[] }));
+const storage = vi.hoisted(() => ({
+  objects: new Set<string>(), fail: false, deleted: [] as string[],
+  /** Runs inside a provider DELETE: what another request does meanwhile. */
+  during: null as null | ((key: string) => void),
+}));
 vi.mock("./photoStorage", () => ({
   UPLOAD_URL_TTL_SECONDS: 900,
   deleteObject: async (_user: string, key: string) => {
     storage.deleted.push(key);
+    storage.during?.(key);
     if (key.endsWith("/throws")) throw new Error(key);
     if (storage.fail) return false;
     storage.objects.delete(key); return true;
@@ -43,7 +48,9 @@ function fixture() {
     if (sql.includes(" in ")) return photos.filter((row) =>
       params.slice(0, -2).includes(row.store) && Number(row.updatedAt) < Number(params.at(-2)) && Number(row.serverUpdatedAt) < Number(params.at(-1)));
     return photos.filter((row) => row.userId === params[0] && row.store === params[1] && row.recordId === params[2]
-      && (params.length < 4 || row.objectKey === params[3]));
+      && (params.length < 4 || row.objectKey === params[3])
+      // Fix round 1: model `deletedAt is null` when the statement says so.
+      && (!sql.includes("`photoBlobs`.`deletedAt` is null") || row.deletedAt == null));
   };
   /** 0.6: the retired-generation join, applied in JS as MySQL would. */
   const retired = (clause: unknown) => {
@@ -95,7 +102,7 @@ const NOW = 1_790_000_000_000;
 const KEY = "fotos/owner/photoEntries/r1";
 const EXPIRES = NOW + 900_000;
 
-beforeEach(() => { vi.restoreAllMocks(); storage.objects.clear(); storage.deleted.length = 0; storage.fail = false; });
+beforeEach(() => { vi.restoreAllMocks(); storage.objects.clear(); storage.deleted.length = 0; storage.fail = false; storage.during = null; });
 
 describe("durable signed-upload cleanup obligations", () => {
   it("records an opaque intent before URL delivery and extends it on reissue", async () => {
@@ -257,6 +264,18 @@ describe("0.6 — finishing a switch-off whose storage deletion failed", () => {
     photos.push({ ...live(KEY), deletedAt: NOW });
     expect(await retryRetiredGenerations(database, NOW + RETIRED_GENERATION_GRACE_MS + 1)).toBe(0);
     expect(photos).toHaveLength(1);
+  });
+
+  it("fix round 1, finding 4: a deletion tombstone written while the object is being deleted is never removed", async () => {
+    const { database, photos, consent } = fixture();
+    consent.push({ userId: "owner", enabled: true, generation: 1 });
+    photos.push(live(KEY));
+    storage.objects.add(KEY);
+    // She deletes the photo (under the account lock) while maintenance, which
+    // runs outside it, is deleting the retired object: same row, same key.
+    storage.during = () => { photos[0]!.deletedAt = NOW + 5; };
+    expect(await retryRetiredGenerations(database, NOW + RETIRED_GENERATION_GRACE_MS + 1)).toBe(0);
+    expect(photos).toEqual([expect.objectContaining({ objectKey: KEY, deletedAt: NOW + 5 })]);
   });
 
   it("does nothing for an account that never switched off", async () => {

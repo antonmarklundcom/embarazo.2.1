@@ -13,6 +13,8 @@ export interface StorageState {
   inLock: boolean;
   /** Every provider DELETE fails while true. */
   failAll?: boolean;
+  /** Runs inside a provider DELETE: what another request does meanwhile. */
+  during?: (key: string) => void;
 }
 
 export function storageMock(get: () => StorageState) {
@@ -29,6 +31,7 @@ export function storageMock(get: () => StorageState) {
       const state = get();
       if (state.inLock) state.storageInLock += 1;
       state.deletes.push(key);
+      state.during?.(key);
       if (state.failAll || state.failDeletes.has(key)) return false;
       state.bucket.delete(key);
       return true;

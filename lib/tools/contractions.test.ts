@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { getCompletedGestation } from "@/lib/pregnancy";
 
-import { assess511, CONTRACTIONS_511_HINT, MIN_WEEK_FOR_HINT, type ContractionSample } from "./contractions";
+import {
+  assess511,
+  CONTRACTIONS_511_HINT,
+  CONTRACTIONS_PRETERM_LINE,
+  MIN_WEEK_FOR_HINT,
+  showPretermLine,
+  type ContractionSample,
+} from "./contractions";
 
 // BUILD-PLAN D7. `assess511` only ever runs on-device data; these tests are
 // what makes "silence, not reassurance" true for the edge cases rather than
@@ -125,5 +132,20 @@ describe("assess511", () => {
 
   it("says nothing with no entries at all", () => {
     expect(assess511([], NOW)).toBeNull();
+  });
+});
+
+describe("the standing preterm line", () => {
+  it("shows before 37 completed weeks and when the week is unknown", () => {
+    expect(showPretermLine(24)).toBe(true);
+    expect(showPretermLine(36)).toBe(true);
+    expect(showPretermLine(undefined)).toBe(true);
+    expect(showPretermLine(37)).toBe(false);
+  });
+
+  it("names regular contractions, back or period pain and fluid, and says now", () => {
+    for (const part of [/regulares/, /espalda/, /regla/, /líquido/, /ahora/]) {
+      expect(CONTRACTIONS_PRETERM_LINE).toMatch(part);
+    }
   });
 });

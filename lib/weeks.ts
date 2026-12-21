@@ -236,7 +236,7 @@ const RAW_WEEKS: RawWeek[] = [
     weightG: 660,
     milestone:
       "Va ganando grasa y la piel se pone menos arrugada. Reacciona a tu voz con movimientos.",
-    tip: "Pueden hincharse los pies, sobre todo con el calor. Subí las piernas un rato al final del día.",
+    tip: "Pueden hincharse los pies, sobre todo con el calor. Subí las piernas un rato. Si la hinchazón aparece de golpe, es en cara o manos o en una sola pierna, o viene con dolor de cabeza o visión borrosa, consultá ahora.",
   },
   {
     week: 26,
@@ -290,7 +290,7 @@ const RAW_WEEKS: RawWeek[] = [
     weightG: 1502,
     milestone:
       "Puede mover la cabeza de lado a lado y patalear con fuerza. Ocupa cada vez más espacio.",
-    tip: "Las contracciones de práctica (Braxton Hicks) pueden aparecer. Son irregulares y no duelen como las de parto; descansá y tomá agua.",
+    tip: "Las contracciones de práctica (Braxton Hicks) pueden aparecer. Son irregulares y no duelen como las de parto; descansá y tomá agua. Si son regulares, tenés dolor de espalda o como de regla, o perdés líquido, llamá o andá a la guardia ahora.",
   },
   {
     week: 32,
@@ -326,7 +326,7 @@ const RAW_WEEKS: RawWeek[] = [
     weightG: 2383,
     milestone:
       "Engorda rápido y la panza ya casi no le deja espacio para grandes giros. Sus riñones están completos.",
-    tip: "Si sentís mucha presión abajo o ganas frecuentes de hacer pis, es normal: el bebé baja hacia la pelvis.",
+    tip: "Si sentís presión abajo antes de las 37 semanas, sobre todo con dolor, contracciones, sangrado o pérdida de líquido, consultá ahora: llamá o andá a la guardia.",
   },
   {
     week: 36,

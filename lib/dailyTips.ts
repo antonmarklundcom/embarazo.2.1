@@ -48,7 +48,7 @@ export const DAILY_TIPS: DailyTip[] = [
   // --- Third trimester ---
   { id: "t-27", trimester: 3, text: "Prestá atención a los movimientos del bebé. Si notás menos pataditas que de costumbre, consultá." },
   { id: "t-28", trimester: 3, text: "Empezá a preparar el bolso para el parto así no corrés a último momento." },
-  { id: "t-29", trimester: 3, text: "Para la hinchazón de piernas, elevá los pies un rato y evitá estar mucho tiempo parada." },
+  { id: "t-29", trimester: 3, text: "Para la hinchazón de piernas, elevá los pies. Si es de golpe, en cara o manos, o en una sola pierna, consultá ahora." },
   { id: "t-30", trimester: 3, text: "Conocé las señales de trabajo de parto y tené claro a qué teléfono llamar y cómo llegar al hospital o sanatorio." },
   { id: "t-31", trimester: 3, text: "Descansá cuando puedas: dormir de a ratos ahora es normal y te prepara para lo que viene." },
 
@@ -112,7 +112,7 @@ export const DAILY_TIPS: DailyTip[] = [
   { id: "t-86", trimester: 2, text: "Anotá en qué momentos del día el bebé se mueve más: te ayuda a conocer su ritmo." },
   { id: "t-87", trimester: 2, text: "Si la panza se pone dura seguido o con dolor, contalo en tu control o consultá antes." },
   { id: "t-88", trimester: 3, text: "No hace falta contar pataditas todo el día; lo importante es notar si cambia su ritmo habitual." },
-  { id: "t-89", trimester: 3, text: "Las contracciones de práctica suelen ser irregulares y ceder con reposo; si se vuelven regulares y más fuertes, consultá." },
+  { id: "t-89", trimester: 3, text: "Las contracciones de práctica suelen ser irregulares. Si son regulares, duele la espalda o perdés líquido, consultá ahora." },
   { id: "t-90", trimester: 3, text: "Si perdés líquido por la vagina, aunque sea poco y sin dolor, consultá." },
   { id: "t-91", trimester: 3, text: "Antes de las 37 semanas, contracciones regulares, sangrado o pérdida de líquido necesitan atención enseguida." },
   { id: "t-92", trimester: 3, text: "Un dolor de cabeza fuerte que no se va, visión borrosa o hinchazón de golpe en cara o manos: consultá ese mismo día." },

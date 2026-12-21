@@ -7,9 +7,11 @@ import { db, type KickSession } from "@/lib/db";
 import { MedicalReviewByline } from "@/components/MedicalReviewByline";
 import {
   kickBaseline,
+  kickEndedBelowGoal,
   kickNudge,
   kickWindowMissed,
   KICK_GOAL as GOAL,
+  KICKS_ENDED_LOW_ALERT,
   KICKS_NUDGE_HINT,
   KICKS_WINDOW_ALERT,
 } from "@/lib/tools/kicks";
@@ -143,6 +145,7 @@ export default function PataditasPage() {
   const [today, ...priorSessions] = completedSessions;
   const baseline = kickBaseline(priorSessions);
   const nudge = today ? kickNudge(today, baseline) : null;
+  const endedLow = !activeId && kickEndedBelowGoal(sessions?.[0], Date.now());
 
   return (
     <div className="space-y-5">
@@ -157,6 +160,29 @@ export default function PataditasPage() {
           de lo habitual, buscá atención ahora: no esperes a terminar el conteo.
         </p>
       </header>
+
+      {endedLow && (
+        <div
+          role="alert"
+          className="space-y-3 rounded-card border-2 border-terracotta bg-terracotta/15 p-4 text-sm text-ink"
+        >
+          <p className="font-extrabold">{KICKS_ENDED_LOW_ALERT}</p>
+          <div className="flex gap-2">
+            <Link
+              href="/emergencia"
+              className="flex-1 rounded-tile bg-terracotta px-3 py-2.5 text-center text-sm font-extrabold text-white"
+            >
+              Ir a Emergencia
+            </Link>
+            <a
+              href="tel:141"
+              className="flex-1 rounded-tile border border-terracotta bg-white px-3 py-2.5 text-center text-sm font-extrabold text-terracotta"
+            >
+              Llamar al 141
+            </a>
+          </div>
+        </div>
+      )}
 
       {!activeId ? (
         <button
@@ -178,7 +204,7 @@ export default function PataditasPage() {
           >
             <span className="text-6xl font-medium">{count}</span>
             <span className="mt-1 text-sm text-muted">
-              {count >= GOAL ? "¡Meta alcanzada!" : `de ${GOAL} movimientos`}
+              {count >= GOAL ? "movimientos anotados" : `de ${GOAL} movimientos`}
             </span>
           </button>
           <p className="text-sm text-muted">

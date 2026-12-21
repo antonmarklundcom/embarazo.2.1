@@ -3,7 +3,7 @@
 
 # Guaraní — hoja de revisión
 
-**82 frases**, todas escritas a mano por el equipo y **ninguna revisada
+**86 frases**, todas escritas a mano por el equipo y **ninguna revisada
 todavía por una hablante nativa**. Esta hoja es para eso.
 
 ## Antes de empezar
@@ -22,7 +22,7 @@ todavía por una hablante nativa**. Esta hoja es para eso.
 - **Cómo marcar**: escribí la corrección en la última columna. Si está bien,
   dejala vacía o poné "ok".
 
-## 1. Señales de alarma — 9 frases
+## 1. Señales de alarma — 13 frases
 
 La lista que una mujer lee cuando algo ya está mal. Se muestra siempre en los dos idiomas, sin depender de ningún ajuste. Es lo más importante de toda esta hoja: si algo acá está mal dicho, decilo aunque el resto quede sin revisar.
 
@@ -34,9 +34,13 @@ La lista que una mujer lee cuando algo ya está mal. Se muestra siempre en los d
 | 4 | hinchazon | Hinchazón brusca de cara, manos o pies | Iruru sapy'a nde rova, nde po térã nde py | |
 | 5 | dolor | Dolor fuerte en la panza o contracciones regulares antes de tiempo | Nde rye rasy eterei, térã contracción ou jey-jey iñora mboyve | |
 | 6 | fiebre | Fiebre de 38 °C o más | Akãnundu 38 °C térã hetave | |
-| 7 | movimientos | El bebé se mueve menos de lo habitual (3.er trimestre) | Ne memby omýi sa'ive jepivégui | |
+| 7 | movimientos | El bebé se mueve menos de lo habitual | Ne memby omýi sa'ive jepivégui | |
 | 8 | vomitos | Vómitos que no paran y no te dejan retener líquidos | Eguẽ'ẽ meme ha ndaikatúi reñongatu y nde retepýpe | |
-| 9 | convulsiones | Convulsiones o pérdida de conocimiento | Convulsión térã opyta conocimiento'ỹre | |
+| 9 | respiracion | Falta de aire o dificultad para respirar |  | |
+| 10 | pecho | Dolor en el pecho |  | |
+| 11 | pierna | Una sola pierna hinchada o con dolor |  | |
+| 12 | panza-arriba | Dolor en la parte de arriba de la panza |  | |
+| 13 | convulsiones | Convulsiones o pérdida de conocimiento | Convulsión térã opyta conocimiento'ỹre | |
 
 ## 2. Pantalla de emergencia — 5 frases
 
@@ -99,7 +103,7 @@ Los avisos de Contracciones (patrón 5-1-1 y contracciones regulares antes de la
 | 1 | Contracciones · patrón 5-1-1 | En tus últimos registros, las contracciones llegan aproximadamente cada 5 minutos o menos y duran cerca de 1 minuto: es momento de llamar a tu hospital o sanatorio. No esperes a completar una hora si tenés dudas o una señal de alarma. | Ne contracción ou 5 minuto-gui 5 minuto-pe ha ipuku peteĩ minuto rupi: ko'ág̃a ehenói ne hospital térã sanatorio. | |
 | 2 | Contracciones · antes de las 37 semanas | Contracciones regulares antes de las 37 semanas: llamá a tu médico/a o andá a la guardia ahora. | Contracción ou jepive 37 semana mboyve: ehenói ne médico/a-pe térã tereho ko'ág̃a pe guardia-pe. | |
 | 3 | Pataditas · menos que tu ritmo | Sentiste menos que tu ritmo habitual — si te preocupa, consultá con tu médico/a, hospital o sanatorio, o andá a la guardia. | Nde memby omýi sa'ive jepivégui — oĩramo ndéve preocupación, eñeporandu ne médico/a, hospital térã sanatorio-pe, térã tereho pe guardia-pe. | |
-| 4 | Pataditas · 2 horas sin llegar a 10 | Si sentís menos movimientos de lo normal, no esperes: consultá hoy con tu médico/a o andá a la guardia. | Nde memby omýi sa'ive jepivégui, ani reha'arõ: eñeporandu ko árape ne médico/a-pe térã tereho pe guardia-pe. | |
+| 4 | Pataditas · 2 horas sin llegar a 10 | Si sentís menos movimientos de lo normal, no esperes: llamá o andá a la guardia ahora. | Nde memby omýi sa'ive jepivégui, ani reha'arõ: eñeporandu ko árape ne médico/a-pe térã tereho pe guardia-pe. | |
 
 ## 7. Palabras de la app (menús y botones) — 45 frases
 

@@ -127,7 +127,7 @@ export const BENEFITS: BenefitItem[] = [
   {
     id: "ips-obligatorio",
     title: { es: "Tu empleador está obligado a asegurarte en IPS", gn: "Ne patrón oñeñandu'ỹva ome'ẽ vaerã ndéve IPS" },
-    body: "Si trabajás en relación de dependencia, tu empleador debe inscribirte en IPS aunque el trabajo sea de medio tiempo o \"sin contrato\". Sin IPS perdés el subsidio de maternidad y la atención del seguro, que son tuyos por derecho.",
+    body: "Si trabajás en relación de dependencia, tu empleador debe inscribirte en IPS aunque el trabajo sea de medio tiempo o \"sin contrato\".",
     action: "Pedile a tu empleador que regularice tu inscripción. Si no lo hace, podés denunciarlo en el MTESS (Ministerio de Trabajo) o en IPS: la denuncia puede ser reservada.",
     legalBasis: "Código del Trabajo y Ley de Seguro Social (IPS)",
     phase: "embarazo",

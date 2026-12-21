@@ -11,8 +11,8 @@ import rawFaq from "./faq.json";
 // nobody visits and a separate paragraph on /privacidad that drifts from it.
 //
 // The answers are written to be true *today*, including where the truth is
-// awkward: "si no ves un nombre ahí, es porque todavía no terminamos esa
-// revisión" is the honest state of the medical byline (Z2), and saying so is
+// awkward: "todavía no lo revisó un profesional de la salud" is the honest
+// state of the medical byline (Z2), and saying so is
 // worth more than a confident sentence that would have to be walked back.
 
 const { valid, errors } = validateContentArray(

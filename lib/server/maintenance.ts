@@ -4,9 +4,10 @@ import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "./db";
 import { finishMaintenanceDeletions } from "./account";
+import { pruneErrorStats } from "./errorStats";
 import { deleteObject } from "./photoStorage";
 import { photoBlobs, users, verificationTokens } from "./schema";
-import { retryUploadIntents } from "./photoUploadIntents";
+import { expireDeletionMarkers, retryRetiredGenerations, retryUploadIntents } from "./photoUploadIntents";
 import { PHOTO_STORES } from "@/lib/photos/keys";
 
 // Both authenticated cron modes share these independent, bounded queues.
@@ -22,7 +23,9 @@ import { PHOTO_STORES } from "@/lib/photos/keys";
 
 const PENDING_DELETION_GRACE_MS = 10 * 60 * 1000;
 
-type Step = "deletionsCompleted" | "expiredTokens" | "uploadIntents" | "orphanPhotosDeleted";
+// - 1.8: error counts older than 30 days (`errorStats`, days only, no rows
+//   about anyone) are forgotten. 0 while the table does not exist yet.
+type Step = "deletionsCompleted" | "expiredTokens" | "errorStatsPruned" | "uploadIntents" | "orphanPhotosDeleted" | "retiredGenerations";
 type StepResult = { ok: true; count: number } | { ok: false; step: Step };
 export type MaintenanceResult = Record<Step, StepResult>;
 
@@ -61,15 +64,34 @@ export async function runMaintenance(
   const jobs: Record<Step, () => Promise<number>> = {
     expiredTokens: async () => affected(await database
       .delete(verificationTokens).where(lt(verificationTokens.expires, new Date(now)))),
+    errorStatsPruned: () => pruneErrorStats(database, now),
     deletionsCompleted: () => finishMaintenanceDeletions(database, new Date(now - PENDING_DELETION_GRACE_MS), deadline),
     uploadIntents: () => retryUploadIntents(database, now, 20, deadline),
     orphanPhotosDeleted: () => retryOrphanPhotos(database, now, deadline),
+    // Wave 0 item 0.6: copies of a switched-off backup generation whose
+    // storage deletion failed during the switch-off, then expired deletion
+    // markers (30 days; their cleanup pointers stay). Markers expire even
+    // when a retired copy fails, so one bad object cannot keep them forever.
+    retiredGenerations: async () => {
+      let count = 0;
+      let failure: unknown = null;
+      try {
+        count = await retryRetiredGenerations(database, now, 20, deadline);
+      } catch (error) {
+        failure = error;
+      }
+      // No new SQL after the cutoff (PR 191): a timed-out call that settles
+      // late must not start the marker DELETE.
+      if (performance.now() < deadline) await expireDeletionMarkers(database, now);
+      if (failure) throw failure;
+      return count;
+    },
   };
   // Serialize so at most one call is in flight at cutoff. Rotate which
   // storage queue goes first on each quarter-hour maintenance tick.
-  const queues: Step[] = ["deletionsCompleted", "uploadIntents", "orphanPhotosDeleted"];
+  const queues: Step[] = ["deletionsCompleted", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"];
   const first = Math.floor(now / (15 * 60_000)) % queues.length;
-  const order: Step[] = ["expiredTokens", ...queues.slice(first), ...queues.slice(0, first)];
+  const order: Step[] = ["expiredTokens", "errorStatsPruned", ...queues.slice(first), ...queues.slice(0, first)];
   const result = {} as MaintenanceResult;
   for (const step of order) result[step] = await report(step, deadline, jobs[step]);
   return result;

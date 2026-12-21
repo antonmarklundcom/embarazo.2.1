@@ -122,7 +122,9 @@ export function AjustesClient({ account }: { account: React.ReactNode }) {
           companionAppointmentAt={companionAppointmentAt}
           today={today}
         />
-        <ModeSettings mode={profile.mode} hasPregnancy={profile.hasPregnancy} />
+        {/* 0.13: birthDate decides whether "Pausar el seguimiento" is offered. */}
+        <ModeSettings mode={profile.mode} hasPregnancy={profile.hasPregnancy} birthDate={profile.birthDate} />
+
         <RoleSettings role={profile.role} />
         <DepartmentSettings profileDepartment={profile.department} />
         <SituationSettings

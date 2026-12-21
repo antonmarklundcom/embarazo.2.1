@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { mysqlEnabled } from "./setup";
+import { mysqlEnabled, sql } from "./setup";
 
 // F06 and F20 against a real MySQL/MariaDB, with the same controlled
 // interleaving the review used to reproduce them: a pause injected right after
@@ -95,6 +95,93 @@ describe.skipIf(!mysqlEnabled)("sharing on a real database", () => {
     expect(await sharing.membershipsOf(real(), "owner-d")).toEqual([
       expect.objectContaining({ pregnancyId: id, role: "owner" }),
     ]);
+  });
+
+  // Wave 0 item 0.7 — written, NOT RUN by the worker (needs the owner's yes).
+  it("0.7: two level changes racing on one revision — exactly one wins", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-race", Date.now());
+    const outcomes = await Promise.all([
+      sharing.changeSharingLevels(real(), preg, 0, { peso: true, pataditas: false, fotos: false }),
+      sharing.changeSharingLevels(real(), preg, 0, { peso: false, pataditas: true, fotos: false }),
+    ]);
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1);
+    expect((await sharing.readSharingAuthority(real(), preg)).revision).toBe(1);
+  });
+
+  it("0.7: a code is stored as its digest; the key column holds the surrogate; it redeems once", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-digest", Date.now());
+    const invite = await sharing.createInvite(real(), preg, "owner-digest", "partner", Date.now());
+    const connection = await sql();
+    try {
+      const [rows] = await connection.query("SELECT code, codeDigest, publicId, SHA2(UPPER(?), 256) AS expected FROM invites WHERE publicId = ?", [invite.code, invite.id]);
+      const row = (rows as { code: string; codeDigest: string; publicId: string; expected: string }[])[0]!;
+      expect(row.code).toBe(`#${invite.id}`);
+      expect(row.codeDigest).toBe(row.expected);
+    } finally { await connection.end(); }
+    expect((await sharing.acceptInvite(real(), invite.code, "companion-digest", Date.now())).ok).toBe(true);
+    expect((await sharing.acceptInvite(real(), invite.code, "companion-other", Date.now())).ok).toBe(false);
+  });
+
+  it("0.7: a row the pre-0.7 code inserts after the migration (plain code, no digest) is adopted once", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-legacy", Date.now());
+    const connection = await sql();
+    try {
+      await connection.query(
+        "INSERT INTO invites (code, pregnancyId, role, createdByUserId, expiresAt) VALUES ('LEGACY2345', ?, 'family', 'owner-legacy', DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 DAY))",
+        [preg],
+      );
+    } finally { await connection.end(); }
+    expect(await sharing.acceptInvite(real(), "legacy2345", "companion-legacy", Date.now())).toEqual({ ok: true, pregnancyId: preg, role: "family" });
+    const check = await sql();
+    try {
+      const [rows] = await check.query("SELECT COUNT(*) AS n FROM invites WHERE codeDigest IS NULL");
+      expect(Number((rows as { n: number }[])[0]!.n)).toBe(0);
+    } finally { await check.end(); }
+  });
+
+  it("0.7: switching a level off clears the stored value in the same change", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-off", Date.now());
+    await sharing.changeSharingLevels(real(), preg, 0, { peso: true, pataditas: false, fotos: false });
+    await sharing.publishSnapshot(real(), preg, { week: 20, dueDate: null, nextAppointmentAt: null, babyName: null, updatedAt: 1 }, 1,
+      { weightGrams: 60_000, weightAt: 1, kickCount: null, kickAt: null });
+    await sharing.changeSharingLevels(real(), preg, 1, { peso: false, pataditas: false, fotos: false });
+    const row = await real().findSnapshot(preg);
+    expect(row).toMatchObject({ sharePeso: false, weightGrams: null, weightAt: null });
+  });
+
+  // Wave 0 item 0.13 — written, NOT RUN by the worker (needs the owner's yes).
+  it("0.13: two phones pausing on one revision — one write, both see paused", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-pause-race", Date.now());
+    const outcomes = await Promise.all([
+      sharing.pauseTracking(real(), preg, "11111111-1111-4111-8111-111111111111", 0, Date.now()),
+      sharing.pauseTracking(real(), preg, "22222222-2222-4222-8222-222222222222", 0, Date.now()),
+    ]);
+    expect(outcomes.every((outcome) => outcome.pause.paused)).toBe(true);
+    expect((await sharing.readPause(real(), preg))).toMatchObject({ paused: true, revision: 1 });
+  });
+
+  it("0.13: a pause deletes the snapshot; a resume keeps lastPauseId; a late pause is refused", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-pause", Date.now());
+    await sharing.publishSnapshot(real(), preg, { week: 20, dueDate: null, nextAppointmentAt: null, babyName: null, updatedAt: 1 }, 0);
+    const first = "33333333-3333-4333-8333-333333333333";
+    expect((await sharing.pauseTracking(real(), preg, first, 0, Date.now())).ok).toBe(true);
+    expect(await real().findSnapshot(preg)).toBeNull();
+    expect((await sharing.resumeTracking(real(), preg, 1)).ok).toBe(true);
+    const connection = await sql();
+    try {
+      const [rows] = await connection.query("SELECT pausedAt, pauseRevision, lastPauseId FROM pregnancies WHERE id = ?", [preg]);
+      expect((rows as { pausedAt: unknown; pauseRevision: number; lastPauseId: string }[])[0]).toMatchObject({ pausedAt: null, pauseRevision: 2, lastPauseId: first });
+    } finally { await connection.end(); }
+    expect((await sharing.pauseTracking(real(), preg, first, 0, Date.now())).pause.paused).toBe(false);
+    expect(await sharing.pauseTracking(real(), preg, "44444444-4444-4444-8444-444444444444", 0, Date.now())).toMatchObject({ ok: false, reason: "pause-conflict" });
+  });
+
+  it("0.13: two resumes racing on one revision write once and end not paused", async () => {
+    const preg = await sharing.ensurePregnancyForOwner(real(), "owner-pause-stale", Date.now());
+    await sharing.pauseTracking(real(), preg, "55555555-5555-4555-8555-555555555555", 0, Date.now());
+    const outcomes = await Promise.all([sharing.resumeTracking(real(), preg, 1), sharing.resumeTracking(real(), preg, 1)]);
+    expect(outcomes.every((outcome) => !outcome.pause.paused)).toBe(true);
+    expect(await sharing.readPause(real(), preg)).toMatchObject({ paused: false, revision: 2 });
   });
 
   it("F20: concurrent first calls agree on one pregnancy and one owner row", async () => {

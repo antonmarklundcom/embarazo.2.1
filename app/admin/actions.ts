@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { notFound } from "next/navigation";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "@/lib/server/db";
@@ -17,6 +17,7 @@ import {
 import { drizzleSupportBackend } from "@/lib/server/supportBackend";
 import { deleteAccountData, drizzleAccountExecutor } from "@/lib/server/account";
 import { invites } from "@/lib/server/schema";
+import { isSchemaBehindError } from "@/lib/server/sharingBackend";
 import { approveQuestion, rejectQuestion } from "@/lib/server/questions";
 import { drizzleQuestionsBackend } from "@/lib/server/questionsBackend";
 import {
@@ -37,11 +38,36 @@ import {
 // it from a rendered page.
 
 const UserIdSchema = z.object({ userId: z.string().min(1).max(255) }).strict();
-const InviteSchema = z.object({ code: z.string().min(1).max(32) }).strict();
+// 0.7 (A19): support names an invitation by its public id, never by its code.
+const InviteSchema = z.object({ inviteId: z.string().regex(/^[0-9a-f]{24}$/) }).strict();
 
 export interface AdminActionState {
   error?: string;
   ok?: string;
+}
+
+/** 0.7: what support sees when migration 0019 has not run yet. */
+const INVITES_UNAVAILABLE = "Invitaciones no disponibles por ahora.";
+
+/** MySQL UPDATE: rows matched (mysql2 connects with CLIENT_FOUND_ROWS). */
+function affectedRows(result: unknown): number {
+  const header = Array.isArray(result) ? result[0] : result;
+  const rows = (header as { affectedRows?: number } | undefined)?.affectedRows;
+  return typeof rows === "number" ? rows : 0;
+}
+
+/**
+ * 0.7 invite UPDATE inside PR 188's audited transaction: before migration
+ * 0019 there is no public id to act on, so support gets the plain message
+ * (correction 14) instead of the generic failure.
+ */
+async function inviteUpdate(run: () => Promise<unknown>): Promise<number> {
+  try {
+    return affectedRows(await run());
+  } catch (error) {
+    if (isSchemaBehindError(error)) throw new ActionRefused(INVITES_UNAVAILABLE);
+    throw error;
+  }
 }
 
 type AdminTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -118,21 +144,22 @@ export async function revokeInvite(
   const database = adminDb();
   if (!database) notFound();
 
-  const parsed = InviteSchema.safeParse({ code: formData.get("code") });
-  if (!parsed.success) return { error: "Código inválido." };
+  const parsed = InviteSchema.safeParse({ inviteId: formData.get("inviteId") });
+  if (!parsed.success) return { error: "Invitación inválida." };
 
   const failure = await auditedChange(database, "invite_revoked", async (tx) => {
-    const [result] = await tx
+    // Checked inside the transaction, before the audit row is written.
+    const changed = await inviteUpdate(() => tx
       .update(invites)
       .set({ revokedAt: new Date() })
       .where(
-        and(eq(invites.code, parsed.data.code), isNull(invites.revokedAt)),
-      );
-    if (!result.affectedRows) throw new ActionRefused("No encontramos esa invitación activa.");
+        and(eq(invites.publicId, parsed.data.inviteId), isNull(invites.revokedAt)),
+      ));
+    if (changed === 0) throw new ActionRefused("Esa invitación ya estaba anulada o no existe.");
 
     return {
       actorUserId: actor.id,
-      meta: { code: parsed.data.code },
+      meta: { inviteId: parsed.data.inviteId },
     };
   });
   if (failure) return failure;
@@ -156,23 +183,34 @@ export async function extendInvite(
   const database = adminDb();
   if (!database) notFound();
 
-  const parsed = InviteSchema.safeParse({ code: formData.get("code") });
-  if (!parsed.success) return { error: "Código inválido." };
+  const parsed = InviteSchema.safeParse({ inviteId: formData.get("inviteId") });
+  if (!parsed.success) return { error: "Invitación inválida." };
 
   const expiresAt = new Date(
     Date.now() + INVITE_EXTENSION_DAYS * 24 * 60 * 60 * 1000,
   );
 
   const failure = await auditedChange(database, "invite_extended", async (tx) => {
-    const [result] = await tx
+    // 0.7 (A19, correction 12): only an unused, unrevoked invitation, matched
+    // in the UPDATE itself; `revokedAt` is never cleared (support cannot bring
+    // back an invitation she revoked); and never shortened: a live invitation
+    // with more than 7 days left keeps its date (GREATEST).
+    const changed = await inviteUpdate(() => tx
       .update(invites)
-      .set({ expiresAt, revokedAt: null })
-      .where(eq(invites.code, parsed.data.code));
-    if (!result.affectedRows) throw new ActionRefused("No encontramos esa invitación activa.");
+      // sql.param with the column as encoder: the same UTC string the column
+      // writes, not mysql2's local-time Date formatting.
+      .set({ expiresAt: sql`greatest(${invites.expiresAt}, ${sql.param(expiresAt, invites.expiresAt)})` })
+      .where(and(
+        eq(invites.publicId, parsed.data.inviteId),
+        isNull(invites.acceptedAt),
+        isNull(invites.revokedAt),
+      )));
+    // Checked inside the transaction, BEFORE the audit row or any success.
+    if (changed === 0) throw new ActionRefused("No se puede extender: la invitación fue anulada, ya se usó o no existe.");
 
     return {
       actorUserId: actor.id,
-      meta: { code: parsed.data.code, days: INVITE_EXTENSION_DAYS },
+      meta: { inviteId: parsed.data.inviteId, days: INVITE_EXTENSION_DAYS },
     };
   });
   if (failure) return failure;

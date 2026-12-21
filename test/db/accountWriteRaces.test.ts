@@ -123,12 +123,14 @@ describe("photo responses cannot mark or restore into a replaced database",()=>{
   });
   it.each([200,410])("does not apply A's upload/remote-delete marks to B's same numeric id (HTTP %s)",async status=>{
     await replace(A,{photo:true});
+    // 0.6: this phone agreed to upload into A, and the server is on at generation 0.
+    localStorage.setItem("mibebe.photos.uploadAgreement",JSON.stringify({accountId:A,generation:0}));
     vi.stubGlobal("fetch",async(input:string|URL,init?:RequestInit)=>{
       const url=new URL(String(input),ORIGIN);
       if(url.pathname==="/api/v1/auth-status") return Response.json({signedIn:true,accountId:A,accountRequired:true,providers:[]});
       if(probe(url)) return Response.json(pullBody());
       if(url.hostname==="bucket.test") return new Response(null,{status:200});
-      if(init?.method!=="POST") return Response.json({photos:[]});
+      if(init?.method!=="POST") return Response.json({photos:[],backup:{enabled:true,generation:0}});
       const body=JSON.parse(String(init.body));
       if(body.action==="upload-url") return Response.json({url:"https://bucket.test/a-upload"});
       if(body.action==="confirm") {await replace(B,{photo:true});return Response.json({}, {status});}

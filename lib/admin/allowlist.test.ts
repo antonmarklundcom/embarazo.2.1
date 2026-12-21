@@ -6,8 +6,10 @@ import { adminEmails, isAdminEmail } from "./allowlist";
 import {
   ADMIN_ACTIONS,
   AUDIT_META_SCHEMAS,
+  CODE_BEARING_AUDIT_ACTIONS,
   FORBIDDEN_AUDIT_META_FIELDS,
   parseAuditMeta,
+  readableAuditMeta,
 } from "./audit";
 
 // BUILD-PLAN A7. The allowlist tests are ordinary; the source-scan at the
@@ -177,13 +179,24 @@ describe("audit meta has a declared shape per action", () => {
   });
 
   it("accepts what the real call sites send", () => {
-    expect(parseAuditMeta("invite_revoked", { code: "ABCD234567" })).toEqual({
-      code: "ABCD234567",
+    // 0.7 (A19) — CHANGED ON PURPOSE: this asserted `{ code }`. A new audit
+    // row names the invitation by its public id and never holds a code.
+    expect(parseAuditMeta("invite_revoked", { inviteId: "0123456789abcdef01234567" })).toEqual({
+      inviteId: "0123456789abcdef01234567",
     });
+    expect(() => parseAuditMeta("invite_revoked", { code: "ABCD234567" })).toThrow(/inválido/);
+    expect(() => parseAuditMeta("invite_extended", { code: "ABCD234567", days: 7 })).toThrow(/inválido/);
     expect(
       parseAuditMeta("user_deleted", { counts: { syncRecords: 37, users: 1 } }),
     ).toEqual({ counts: { syncRecords: 37, users: 1 } });
     expect(parseAuditMeta("user_viewed", undefined)).toEqual({});
+  });
+
+  it("0.7: never hands support the meta of a historical code-bearing row", () => {
+    expect(readableAuditMeta("invite_revoked", { code: "ABCD234567" })).toBeNull();
+    expect(readableAuditMeta("invite_extended", { code: "ABCD234567", days: 7 })).toBeNull();
+    expect(readableAuditMeta("question_approved", { questionId: "q1" })).toEqual({ questionId: "q1" });
+    expect([...CODE_BEARING_AUDIT_ACTIONS].sort()).toEqual(["invite_extended", "invite_revoked"]);
   });
 
   it("rejects an extra key rather than storing it", () => {

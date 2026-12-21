@@ -38,13 +38,15 @@ describe.skipIf(!mysqlEnabled)("admin change and audit on disposable MySQL", () 
     const userId = "audit-target";
     const form = new FormData();
     for (const [key, value] of Object.entries({
-      code: "invite", userId, id: "membership", questionId: "question",
+      // 0.7 (A19): support names an invitation by its public id.
+      inviteId: "0123456789abcdef01234567", userId, id: "membership", questionId: "question",
       answer: "Una respuesta de prueba con suficiente texto para la validación.",
       subscriptionId: "device", store: "weightEntries", recordId: "record",
     })) form.set(key, value);
     await database.insert(users).values({ id: userId, email: "target@example.test" });
     await database.insert(invites).values({
-      code: "invite", pregnancyId: "pregnancy", role: "partner", createdByUserId: userId,
+      code: "#0123456789abcdef01234567", publicId: "0123456789abcdef01234567", codeDigest: "0".repeat(64),
+      pregnancyId: "pregnancy", role: "partner", createdByUserId: userId,
       expiresAt: new Date("2020-01-01T00:00:00Z"),
     });
     await database.insert(communityQuestions).values({ id: "question", askedByUserId: userId, question: "Fixture" });
@@ -105,7 +107,9 @@ describe.skipIf(!mysqlEnabled)("admin change and audit on disposable MySQL", () 
     it("does not audit a missing target", async () => {
       const form = await fixture();
       const before = await state();
-      for (const key of ["code", "questionId", "id", "userId"]) form.set(key, "missing");
+      for (const key of ["questionId", "id", "userId"]) form.set(key, "missing");
+      // A well-formed public id that names no invitation (0.7).
+      form.set("inviteId", "ffffffffffffffffffffffff");
       expect((await actions[name]({}, form)).error).toBeTruthy();
       expect(await state()).toEqual(before);
       expect(await audits()).toEqual([]);

@@ -93,6 +93,13 @@ export default async function AdminLayout({
             >
               Avisos
             </Link>
+            {/* 1.8 — error counts and when the cron jobs last ran. */}
+            <Link
+              href="/admin/errores"
+              className="text-[13px] font-extrabold text-petrol"
+            >
+              Errores
+            </Link>
           </div>
           <p className="truncate text-xs text-muted">{actor.email}</p>
         </div>

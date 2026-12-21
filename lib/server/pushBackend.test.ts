@@ -137,6 +137,8 @@ function rotationFixture(oldSentAt: number | null, newSentAt: number | null, des
       if (/^(begin|commit|rollback|savepoint|release savepoint)/.test(sql)) return [{ affectedRows: 0 }, []];
       if (sql.startsWith("select") && sql.includes("`pushSubscriptions`")) {
         const exists = endpoints.has(String(params[0]));
+        // 0.13: claim also reads the owner (anonymous here, so no pause read).
+        if (sql.startsWith("select `categories`, `userId`")) return [exists ? [[["consejos"], null]] : [], []];
         if (sql.startsWith("select `categories`")) return [exists ? [[["consejos"]]] : [], []];
         if (sql.startsWith("select `userId`, `categories`")) return [exists ? [[null, '["consejos"]']] : [], []];
         if (sql.startsWith("select `userId`")) return [exists ? [[null]] : [], []];
@@ -209,7 +211,7 @@ describe("rotation preserves delivery claims in real backend SQL", () => {
     expect(await backend.claim(old, 100)).toBeNull();
     expect(rows.get("old-id")?.sentAt).toBeNull();
     expect(await backend.claim({ ...old, endpoint: "new" }, 101)).toEqual({
-      lease: -(101 + LEASE_MS), categories: ["consejos"],
+      lease: -(101 + LEASE_MS), categories: ["consejos"], paused: false,
     });
     expect(rows.get("old-id")).toMatchObject({ endpoint: "new", sentAt: -(101 + LEASE_MS) });
     const claims = calls.filter((call) => call.sql.startsWith("update") && call.sql.includes("is null"));

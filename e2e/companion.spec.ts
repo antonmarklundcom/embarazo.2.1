@@ -56,6 +56,8 @@ function fakeSharing(initial: View[]) {
   return {
     views: initial,
     posts: [] as Record<string, unknown>[],
+    /** 0.7: the server's levels and revision, as the real route keeps them. */
+    sharing: { revision: 0, levels: { peso: false, pataditas: false, fotos: false } },
   };
 }
 
@@ -65,19 +67,25 @@ async function serve(
 ) {
   await context.route("**/api/v1/sharing**", async (route) => {
     const request = route.request();
+    const reply = (body: unknown, status = 200) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (request.method() === "POST") {
       const body = request.postDataJSON() as Record<string, unknown>;
       server.posts.push(body);
-      return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ ok: true }),
-      });
+      // 0.7: the levels change through their own revision-checked action.
+      if (body.action === "set-levels" || body.action === "publish") {
+        if (body.revision !== undefined && body.revision !== server.sharing.revision) {
+          return reply({ ok: false, reason: "revision-conflict", sharing: server.sharing, pregnancyId: "preg-1" }, 409);
+        }
+        if (body.action === "set-levels") {
+          server.sharing = { revision: server.sharing.revision + 1, levels: body.levels as typeof server.sharing.levels };
+        }
+        return reply({ ok: true, sharing: server.sharing, pregnancyId: "preg-1" });
+      }
+      return reply({ ok: true });
     }
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ views: server.views }),
+    return reply({
+      views: server.views.map((view) => (view.role === "owner" ? { ...view, sharing: server.sharing } : view)),
     });
   });
 }
@@ -417,28 +425,65 @@ test("the owner's toggles start off and publish what she chose", async ({
   await expect(peso).toHaveAttribute("aria-checked", "true");
   await expect(pataditas).toHaveAttribute("aria-checked", "false");
 
-  const published = () =>
-    server.posts.filter((p) => p.action === "publish").slice(-1)[0];
-  await expect.poll(() => published()?.sharing).toEqual({
-    peso: true,
-    pataditas: false,
-    fotos: false,
+  // 0.7 — CHANGED ON PURPOSE: the levels used to ride on every publish. Now
+  // they change through their own action, from the revision the phone saw,
+  // and the server answers with the new revision.
+  const levelChanges = () => server.posts.filter((p) => p.action === "set-levels");
+  await expect.poll(() => levelChanges().at(-1)).toEqual({
+    action: "set-levels",
+    revision: 0,
+    levels: { peso: true, pataditas: false, fotos: false },
   });
 
-  // Turning it back off publishes again, so the value is gone from the
-  // partner's view on the next read rather than at some later sync.
+  // Turning it back off is its own confirmed change too.
   await peso.click();
-  await expect.poll(() => published()?.sharing).toEqual({
-    peso: false,
-    pataditas: false,
-    fotos: false,
+  await expect(peso).toHaveAttribute("aria-checked", "false");
+  await expect.poll(() => levelChanges().at(-1)).toEqual({
+    action: "set-levels",
+    revision: 1,
+    levels: { peso: false, pataditas: false, fotos: false },
   });
-  await expect.poll(() => published()?.extras).toEqual({
-    weightGrams: null,
-    weightAt: null,
-    kickCount: null,
-    kickAt: null,
-  });
+  expect(server.sharing).toEqual({ revision: 2, levels: { peso: false, pataditas: false, fotos: false } });
+
+  // A publish never carries the levels.
+  for (const post of server.posts.filter((p) => p.action === "publish")) {
+    expect(post).not.toHaveProperty("sharing");
+    expect(post).toHaveProperty("revision");
+  }
+
+  await context.close();
+});
+
+test("0.7: a level switched off on another phone stays off; this phone shows the server's levels", async ({ browser }) => {
+  const server = fakeSharing([
+    { pregnancyId: "preg-1", role: "owner", snapshot: snapshot(24), tasks: [] },
+  ]);
+  // On, at revision 3, from another phone; this phone's synced copy says on too.
+  server.sharing = { revision: 3, levels: { peso: true, pataditas: false, fotos: false } };
+  const context = await browser.newContext();
+  await serve(context, server);
+  const page = await context.newPage();
+
+  await completeOnboarding(page);
+  await page.goto("/herramientas/peso");
+  await page.locator("#kg").fill("68,4");
+  await page.getByRole("button", { name: "Guardar", exact: true }).click();
+  await pretendSignedIn(context);
+  await page.goto("/familia");
+  const peso = page.getByRole("switch", { name: /Tu peso/ });
+  await expect(peso).toHaveAttribute("aria-checked", "true");
+
+  // The other phone switches it off (revision 4).
+  server.sharing = { revision: 4, levels: { peso: false, pataditas: false, fotos: false } };
+  await page.reload();
+  await expect(peso).toHaveAttribute("aria-checked", "false");
+  // Wait for the publish at the new revision. Waiting for "more than one
+  // publish" was met by the publishes before the reload (a 409 retry can make
+  // two), so the assertion below raced the reload's publish.
+  await expect.poll(() => server.posts.filter((p) => p.action === "publish").at(-1)?.revision).toBe(4);
+  const last = server.posts.filter((p) => p.action === "publish").at(-1)!;
+  expect((last.extras as { weightGrams: number | null }).weightGrams).toBeNull();
+  expect(server.sharing.levels.peso).toBe(false);
 
   await context.close();
 });
@@ -464,7 +509,8 @@ test("a publish before K3 was ever touched shares nothing", async ({ browser }) 
     .toBeGreaterThan(0);
 
   for (const post of server.posts.filter((p) => p.action === "publish")) {
-    expect(post.sharing).toEqual({ peso: false, pataditas: false, fotos: false });
+    // 0.7: no levels on a publish at all; the server's (all off) decide.
+    expect(post).not.toHaveProperty("sharing");
     expect(post.extras).toEqual({
       weightGrams: null,
       weightAt: null,

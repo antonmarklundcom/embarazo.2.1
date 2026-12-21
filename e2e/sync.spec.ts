@@ -70,6 +70,10 @@ async function serve(
   await context.route("**/api/v1/auth-status", route => route.fulfill({
     json: {providers:["google"],signedIn:true,accountId:server.accountId,accountRequired:true},
   }));
+  // 0.13: a linked phone asks the owner view on start (her other phones learn
+  // a pause from it). CI has no database, where the real route would hang;
+  // answer as a server without sharing does.
+  await context.route("**/api/v1/sharing**", (route) => route.fulfill({ status: 404, json: { error: "no disponible" } }));
   await context.route("**/api/v1/sync**", async (route) => {
     const request = route.request();
     if (request.method() === "POST") {

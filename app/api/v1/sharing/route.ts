@@ -6,7 +6,7 @@ import { getSession, isAuthAvailable } from "@/lib/server/auth";
 import { answerSessionUnavailable } from "@/lib/server/sessionUnavailable";
 import { dbOrNull } from "@/lib/server/db";
 import { AccountWriteDenied, withAccountWrite } from "@/lib/server/accountWrite";
-import { drizzleSharingBackend } from "@/lib/server/sharingBackend";
+import { drizzleSharingBackend, isSchemaBehindError } from "@/lib/server/sharingBackend";
 import { scheduleCheerPoke } from "@/lib/server/push";
 import { drizzlePushBackend } from "@/lib/server/pushBackend";
 import {
@@ -18,6 +18,14 @@ import {
   membersOf,
   membershipsOf,
   publishSnapshot,
+  changeSharingLevels,
+  isPregnancyPaused,
+  pauseTracking,
+  readPause,
+  resumeTracking,
+  findInviteByCode,
+  readSharingAuthority,
+  revokeInviteById,
   readCheersFor,
   readSnapshotFor,
   readTasksFor,
@@ -35,7 +43,7 @@ import {
   SHARED_TASK_KEYS,
 } from "@/lib/sharing/fields";
 import { CHEER_IDS } from "@/lib/sharing/cheers";
-import { SHARING_DEFAULTS, emptyExtras } from "@/lib/sharing/levels";
+import { emptyExtras } from "@/lib/sharing/levels";
 import { clientKeyFromHeaders, isRateLimited } from "@/lib/rateLimit";
 
 // BUILD-PLAN E1 — family sharing.
@@ -85,7 +93,38 @@ const ActionSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("revoke-invite"),
       pregnancyId: z.string().min(1).max(64),
-      code: z.string().min(1).max(32),
+      // 0.7: by the code in her own link, or by the invitation's public id.
+      // Exactly one; checked in the handler.
+      code: z.string().min(1).max(32).optional(),
+      inviteId: z.string().regex(/^[0-9a-f]{24}$/).optional(),
+    })
+    .strict(),
+  // 0.13 — "Pausar el seguimiento". A pause carries the phone's own id for it
+  // (a replay never re-pauses); a resume names the pause revision it lifts.
+  z
+    .object({
+      action: z.literal("pause"),
+      pauseId: z.string().uuid(),
+      // The pause revision this phone saw when she tapped (critique 3), or
+      // null when it never saw the server's pause (then it cannot be late).
+      revision: z.number().int().min(0).max(2_147_483_647).nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("resume"),
+      revision: z.number().int().min(0).max(2_147_483_647),
+    })
+    .strict(),
+  // 0.7 (A07) — changing the pareja's sharing levels is its own action,
+  // applied only from the revision the phone last saw.
+  z
+    .object({
+      action: z.literal("set-levels"),
+      revision: z.number().int().min(0).max(2_147_483_647),
+      levels: z
+        .object({ peso: z.boolean(), pataditas: z.boolean(), fotos: z.boolean() })
+        .strict(),
     })
     .strict(),
   // K2 — shared checklist items. `itemKey` is a z.enum over the app's own
@@ -143,9 +182,12 @@ const ActionSchema = z.discriminatedUnion("action", [
       dueDate: z.number().int().positive().nullable(),
       nextAppointmentAt: z.number().int().positive().nullable(),
       babyName: z.string().max(64).nullable(),
-      // K3 — the owner's per-field sharing levels and the values they unlock.
-      // Absent means off / nothing, so a client that predates K3 publishes
-      // exactly what it always did and shares nothing new.
+      // 0.7: the levels revision this phone holds. Without it (a client that
+      // predates 0.7) the snapshot fields are accepted and `sharing` and
+      // `extras` are ignored. With a stale one the publish is refused (409).
+      revision: z.number().int().min(0).max(2_147_483_647).optional(),
+      // K3, then 0.7: still accepted so older clients do not get a 400, but
+      // IGNORED. A publish never carries authority over the levels.
       sharing: z
         .object({
           peso: z.boolean(),
@@ -240,7 +282,8 @@ async function handleGET(req: NextRequest) {
         // K8. The caller's own "yo la acompaño" marker. On an owner view this
         // is always null — she is not accompanying herself — and who else is
         // coming reaches her through `members` below, by role only.
-        accompanyingAt: membership.accompanyingAt ?? null,
+        // 0.13: during a pause a companion's own marker is not served either.
+        accompanyingAt: result?.paused ? null : membership.accompanyingAt ?? null,
         snapshot: result?.snapshot ?? null,
         // K3. Null for everyone but the pareja, and null per field for every
         // level the owner has not turned on. `readSnapshotFor` decides both —
@@ -253,6 +296,19 @@ async function handleGET(req: NextRequest) {
           membership.role === "owner"
             ? await membersOf(ctx.sharing, membership.pregnancyId)
             : undefined,
+        // 0.7: the owner's levels and their revision, as the server holds
+        // them. The phone's switches show these; a companion never gets them.
+        sharing:
+          membership.role === "owner"
+            ? await readSharingAuthority(ctx.sharing, membership.pregnancyId)
+            : undefined,
+        // 0.13: the owner's own pause state, so every phone of hers applies
+        // it; a companion gets only `paused` (decision 10: no reason, no time).
+        pause:
+          membership.role === "owner"
+            ? await readPause(ctx.sharing, membership.pregnancyId)
+            : undefined,
+        paused: result?.paused === true ? true : undefined,
         // K2. `readTasksFor` returns null — not [] — for a `family` member:
         // "there is nothing assigned" is itself an answer, and family is not
         // entitled to it. The owner sees her own list so she can manage it.
@@ -311,7 +367,7 @@ async function handlePOST(req: NextRequest) {
   // Companions write into the owner's pregnancy too: both identities share
   // the erasure barrier. Re-read authorization through the locked transaction.
   const targetPregnancyId = data.action === "accept"
-    ? (await ctx.sharing.findInvite(data.code.toUpperCase()))?.pregnancyId
+    ? (await findInviteByCode(ctx.sharing, data.code.toUpperCase()))?.pregnancyId
     : "pregnancyId" in data ? data.pregnancyId : undefined;
   const ownerUserId = targetPregnancyId
     ? await ctx.sharing.findPregnancyOwner(targetPregnancyId) : undefined;
@@ -368,7 +424,8 @@ async function performSharingAction(
       ctx.userId,
       data.pregnancyId,
     );
-    if (!membership || !canCompleteSharedTask(membership.role)) {
+    // 0.13: nothing a companion does reaches her during a pause.
+    if (!membership || !canCompleteSharedTask(membership.role) || await isPregnancyPaused(ctx.sharing, data.pregnancyId)) {
       return NextResponse.json(
         { error: "no disponible" },
         { status: 404, headers: HEADERS },
@@ -444,8 +501,23 @@ async function performSharingAction(
     return NextResponse.json(invite, { headers: HEADERS });
   }
 
+  if (data.action === "pause") {
+    const outcome = await pauseTracking(ctx.sharing, pregnancyId, data.pauseId, data.revision, now);
+    return NextResponse.json({ ...outcome, pregnancyId }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
+  }
+
+  if (data.action === "resume") {
+    const outcome = await resumeTracking(ctx.sharing, pregnancyId, data.revision);
+    return NextResponse.json({ ...outcome, pregnancyId }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
+  }
+
+  if (data.action === "set-levels") {
+    const change = await changeSharingLevels(ctx.sharing, pregnancyId, data.revision, data.levels);
+    return NextResponse.json({ ...change, pregnancyId }, { status: change.ok ? 200 : 409, headers: HEADERS });
+  }
+
   if (data.action === "publish") {
-    await publishSnapshot(
+    const outcome = await publishSnapshot(
       ctx.sharing,
       pregnancyId,
       {
@@ -455,13 +527,17 @@ async function performSharingAction(
         babyName: data.babyName?.trim() ? data.babyName.trim() : null,
         updatedAt: now,
       },
-      // K3. Everything off unless this publish says otherwise — `applyLevels`
-      // inside `publishSnapshot` then drops any value whose level is off, so a
-      // client sending a weight it was not entitled to share stores a null.
-      data.sharing ?? SHARING_DEFAULTS,
+      // 0.7: the revision, never the levels. The body's `sharing` block is
+      // never read; the server's levels decide the flags, and the extras are
+      // filtered by them.
+      data.revision,
       data.extras ?? emptyExtras(),
     );
-    return NextResponse.json({ ok: true }, { headers: HEADERS });
+    // A stale revision: 409 with the current levels, so the phone can show
+    // them and republish with what they allow.
+    // 0.13: a paused publish keeps the 0.7 answer and adds the pause state.
+    const pause = outcome.ok && outcome.paused ? await readPause(ctx.sharing, pregnancyId) : undefined;
+    return NextResponse.json({ ...outcome, pregnancyId, ...(pause ? { pause } : {}) }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
   }
 
   if (data.action === "assign-task") {
@@ -491,8 +567,12 @@ async function performSharingAction(
 
   if (data.action === "revoke-member") {
     await revokeMembership(ctx.sharing, pregnancyId, data.userId);
-  } else {
+  } else if (data.code !== undefined && data.inviteId === undefined) {
     await revokeInviteCode(ctx.sharing, pregnancyId, data.code.toUpperCase());
+  } else if (data.inviteId !== undefined && data.code === undefined) {
+    await revokeInviteById(ctx.sharing, pregnancyId, data.inviteId);
+  } else {
+    return NextResponse.json({ error: "pedido inválido" }, { status: 400, headers: HEADERS });
   }
 
   return NextResponse.json({ ok: true }, { headers: HEADERS });
@@ -500,5 +580,21 @@ async function performSharingAction(
 
 // A02 (wave 0 item 0.5): a session that cannot be checked against the
 // database answers 503 + Retry-After, never "signed out" and never accepted.
-export const GET = answerSessionUnavailable(handleGET);
-export const POST = answerSessionUnavailable(handlePOST);
+//
+// 0.7 (correction 14): code deployed before migration 0019 meets a column that
+// does not exist yet. Sharing then answers the same calm "no disponible" an
+// unconfigured deployment gives, never a 500 loop; login never touches these
+// columns.
+function failClosedWhenSchemaBehind<R>(handler: (req: NextRequest) => Promise<R>) {
+  return async (req: NextRequest) => {
+    try {
+      return await handler(req);
+    } catch (error) {
+      if (isSchemaBehindError(error)) return unavailable();
+      throw error;
+    }
+  };
+}
+
+export const GET = answerSessionUnavailable(failClosedWhenSchemaBehind(handleGET));
+export const POST = answerSessionUnavailable(failClosedWhenSchemaBehind(handlePOST));

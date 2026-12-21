@@ -173,6 +173,31 @@ export const pregnancies = mysqlTable(
       .notNull(),
     updatedAt: bigint("updatedAt", { mode: "number" }).notNull(),
     deletedAt: bigint("deletedAt", { mode: "number" }),
+
+    // Wave 0 item 0.7 — the AUTHORITY for the pareja's sharing levels, and
+    // its revision. On the pregnancy, not on `companionSnapshots`: the
+    // snapshot row is deleted when the last companion goes, and a revision
+    // stored there would reset with it and let a stale write back in. The
+    // snapshot's own share* columns stay as a projection the read path obeys,
+    // written from these in the same transaction. A re-invitation starts from
+    // the levels as she left them. All defaulted, so a row written by code
+    // that predates the migration means "not shared, revision 0".
+    sharingRevision: int("sharingRevision").default(0).notNull(),
+    sharePeso: boolean("sharePeso").default(false).notNull(),
+    sharePataditas: boolean("sharePataditas").default(false).notNull(),
+    shareFotos: boolean("shareFotos").default(false).notNull(),
+
+    // Wave 0 item 0.13 — "Pausar el seguimiento", held by the SERVER (PR 186
+    // kept it on the phone and the server only inferred it). `pausedAt` is the
+    // server's clock while paused, NULL otherwise; `pauseRevision` goes up on
+    // every pause and resume (a resume must name the pause it lifts);
+    // `lastPauseId` is the phone-generated id of the last pause applied, so a
+    // replayed pause never re-pauses after she resumed. On the pregnancy, so
+    // the last companion leaving cannot erase it. Nullable or defaulted: a row
+    // written by older code means "not paused".
+    pausedAt: bigint("pausedAt", { mode: "number" }),
+    pauseRevision: int("pauseRevision").default(0).notNull(),
+    lastPauseId: varchar("lastPauseId", { length: 36 }),
   },
   (table) => ({
     // K14 — UNIQUE, not a plain index.
@@ -232,9 +257,22 @@ export const pregnancyMembers = mysqlTable(
 export const invites = mysqlTable(
   "invites",
   {
-    // The shareable code itself — short, random, and the primary key so a
-    // lookup is a single indexed read.
+    // Before 0.7: the shareable code itself, and the primary key. Wave 0 item
+    // 0.7 keeps it the primary key (no key change in this migration) but no
+    // code reads it any more except to backfill a legacy row: rows created by
+    // 0.7 store a unique, non-redeemable surrogate here (`#` + the public id,
+    // which no valid code can match), and the code itself exists only in the
+    // creating mother's response and link. Dropping this column's plain values
+    // is a second, later migration.
     code: varchar("code", { length: 32 }).primaryKey(),
+    /**
+     * 0.7 — SHA-256 (hex) of the normalised (upper-case) code. Every lookup by
+     * code goes through this. Nullable only for rows the pre-0.7 code inserts
+     * during the rollout; the new code fills it when it meets one.
+     */
+    codeDigest: varchar("codeDigest", { length: 64 }),
+    /** 0.7 — the public id support sees and acts on. Never the code. */
+    publicId: varchar("publicId", { length: 32 }),
     pregnancyId: varchar("pregnancyId", { length: 64 }).notNull(),
     role: mysqlEnum("role", MEMBER_ROLES).notNull(),
     createdByUserId: varchar("createdByUserId", { length: 255 }).notNull(),
@@ -248,6 +286,8 @@ export const invites = mysqlTable(
   },
   (table) => ({
     pregnancyIdx: index("invites_pregnancy_idx").on(table.pregnancyId),
+    codeDigestUnique: uniqueIndex("invites_code_digest_unique").on(table.codeDigest),
+    publicIdUnique: uniqueIndex("invites_public_id_unique").on(table.publicId),
   }),
 );
 
@@ -422,6 +462,29 @@ export const photoBlobs = mysqlTable(
     byUser: index("photoBlobs_user_idx").on(table.userId, table.serverUpdatedAt),
   }),
 );
+
+/**
+ * Wave 0 item 0.6 — "off means off" for photo backup, held by the SERVER.
+ *
+ * One row per account, created lazily under the account write lock the first
+ * time a photo action needs it (lib/server/photos.ts `ensurePhotoConsent`).
+ * `enabled` is whether uploads are accepted at all; `generation` goes up by one
+ * every time backup is switched off, and every signed upload and confirm must
+ * name the current one. An upload that started before a switch-off, or a phone
+ * that still believes an older setting, therefore names an old generation and
+ * is refused.
+ *
+ * A table of its own rather than columns on `users`, deliberately: password
+ * sign-in selects every `users` column, so code deployed before the migration
+ * would have broken login. A missing table here only disables signing and
+ * confirming uploads. No payload, no health data: two numbers and a flag.
+ */
+export const photoBackupConsent = mysqlTable("photoBackupConsent", {
+  userId: varchar("userId", { length: 255 }).primaryKey(),
+  enabled: boolean("enabled").default(false).notNull(),
+  generation: int("generation").default(0).notNull(),
+  updatedAt: bigint("updatedAt", { mode: "number" }).notNull(),
+});
 
 // ---------------------------------------------------------------------------
 // Sync (A3)
@@ -706,6 +769,51 @@ export const funnelStats = mysqlTable(
 );
 
 // ---------------------------------------------------------------------------
+// Error counts (plan item 1.8, owner decision 2)
+// ---------------------------------------------------------------------------
+
+/**
+ * How many times the app's error screens were shown, per day, route group,
+ * error kind and app version: one bare increment each.
+ *
+ * The fourth aggregate table, and it holds to the first three's rule: **no
+ * user, session, device or IP column**, and nothing finer than a day. Every
+ * column but `count` is a closed vocabulary (`lib/stats/errorReport.ts`): the
+ * route group and kind come from short allowlists, and `version` is either the
+ * server's own build revision or the constant "other", so a caller can never
+ * choose what is written into it. No message, stack, URL or user agent is
+ * received, let alone stored.
+ */
+export const errorStats = mysqlTable(
+  "errorStats",
+  {
+    // "YYYY-MM-DD", same daily bucket as `contentStats`.
+    day: varchar("day", { length: 10 }).notNull(),
+    routeGroup: varchar("routeGroup", { length: 16 }).notNull(),
+    kind: varchar("kind", { length: 16 }).notNull(),
+    version: varchar("version", { length: 16 }).notNull(),
+    count: int("count").default(0).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      columns: [table.day, table.routeGroup, table.kind, table.version],
+    }),
+    // NO user column here either. See the note above, and §4.5.
+  }),
+);
+
+/**
+ * When each scheduled job last ran (plan item 1.8): one row per job name from
+ * a fixed list (`lib/server/errorStats.ts`), overwritten on every run.
+ * Deployment state, like `appFlags`: no user, no content, no history.
+ */
+export const jobHeartbeats = mysqlTable("jobHeartbeats", {
+  job: varchar("job", { length: 32 }).primaryKey(),
+  // Epoch ms of the last run that reached the database.
+  lastRunAt: bigint("lastRunAt", { mode: "number" }).notNull(),
+});
+
+// ---------------------------------------------------------------------------
 // Curated Q&A (K20)
 // ---------------------------------------------------------------------------
 
@@ -817,6 +925,7 @@ export const schema = {
   companionTasks,
   companionCheers,
   photoBlobs,
+  photoBackupConsent,
   syncRecords,
   pushSubscriptions,
   pushReminders,
@@ -824,6 +933,8 @@ export const schema = {
   contentStats,
   placementClicks,
   funnelStats,
+  errorStats,
+  jobHeartbeats,
   communityQuestions,
   adminAudit,
   appFlags,

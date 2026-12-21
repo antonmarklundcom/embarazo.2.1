@@ -162,11 +162,13 @@ const ActionSchema = z.discriminatedUnion("action", [
       nextAppointmentAt: z.number().int().positive().nullable(),
       babyName: z.string().max(64).nullable(),
       // 0.7: the levels revision this phone holds. Without it (a client that
-      // predates 0.7) the snapshot fields are accepted and `sharing` and
-      // `extras` are ignored. With a stale one the publish is refused (409).
+      // predates 0.7) the snapshot fields are accepted, `extras` is ignored and
+      // `sharing` may only switch levels off. With a stale one the publish is
+      // refused (409).
       revision: z.number().int().min(0).max(2_147_483_647).optional(),
-      // K3, then 0.7: still accepted so older clients do not get a 400, but
-      // IGNORED. A publish never carries authority over the levels.
+      // K3, then 0.7: still accepted so older clients do not get a 400. Fix
+      // round 1 (finding 6): from a client with no revision it may switch a
+      // level OFF, never ON; with a revision it is ignored.
       sharing: z
         .object({
           peso: z.boolean(),
@@ -487,11 +489,13 @@ async function performSharingAction(
         babyName: data.babyName?.trim() ? data.babyName.trim() : null,
         updatedAt: now,
       },
-      // 0.7: the revision, never the levels. The body's `sharing` block is
-      // never read; the server's levels decide the flags, and the extras are
-      // filtered by them.
+      // 0.7: the revision, never the levels; the server's levels decide the
+      // flags, and the extras are filtered by them. Fix round 1 (finding 6):
+      // from a client with no revision (pre-0.7), its `sharing` block may
+      // only move a level toward OFF (`publishSnapshot`).
       data.revision,
       data.extras ?? emptyExtras(),
+      data.revision === undefined ? data.sharing : undefined,
     );
     // A stale revision: 409 with the current levels, so the phone can show
     // them and republish with what they allow.

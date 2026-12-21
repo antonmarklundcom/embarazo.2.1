@@ -49,7 +49,9 @@ export function memoryPhotosBackend(): MemoryPhotosBackend {
     },
     async deleteRow(userId, store, recordId, objectKey) {
       const row = rows.get(key(userId, store, recordId));
-      if (row && (objectKey === undefined || row.objectKey === objectKey)) rows.delete(key(userId, store, recordId));
+      // Fix round 1 (finding 4): live rows only, like the SQL.
+      if (row && row.deletedAt === null && (objectKey === undefined || row.objectKey === objectKey)) return rows.delete(key(userId, store, recordId));
+      return false;
     },
     async markDeleted(userId, store, recordId, fields) {
       const row = rows.get(key(userId, store, recordId));

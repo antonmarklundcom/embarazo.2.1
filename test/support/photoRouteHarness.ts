@@ -27,6 +27,8 @@ export interface PhotoRouteFixture {
   storageInLock: number;
   inLock: boolean;
   failAll?: boolean;
+  /** Runs inside a provider DELETE: what another request does meanwhile. */
+  during?: (key: string) => void;
   database: unknown;
 }
 

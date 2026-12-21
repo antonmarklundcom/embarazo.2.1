@@ -113,6 +113,14 @@ async function serve(
 
     // 0.6: this phone switches on; the answer names the generation.
     if (body.action === "enable") {
+      // Fix round 1: the phone names the generation it read; an old one is refused.
+      if (body.generation !== server.backup.generation) {
+        return route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "generación vieja", reason: "stale-generation", backup: server.backup }),
+        });
+      }
       server.backup = { enabled: true, generation: server.backup.generation };
       return route.fulfill({
         status: 200,

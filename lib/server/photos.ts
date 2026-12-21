@@ -228,12 +228,26 @@ export function isRetiredKey(objectKey: string, consent: PhotoConsentState | nul
   return consent !== null && generationOfKey(objectKey) < consent.generation;
 }
 
-/** Switch backup on for the account. The generation does not change. */
-export async function switchPhotoBackupOn(backend: PhotosBackend, userId: string, now: number): Promise<PhotoConsentState> {
+/**
+ * Switch backup on for the account, from the generation the phone saw. The
+ * generation does not change.
+ *
+ * Fix round 1 (finding 1): a switch-on that names an older generation was
+ * made before a newer switch-off (a delayed or replayed request). It is
+ * refused with the current state and changes nothing: a switch-off is never
+ * undone by a request older than it.
+ */
+export async function switchPhotoBackupOn(
+  backend: PhotosBackend,
+  userId: string,
+  seen: number,
+  now: number,
+): Promise<{ ok: true; consent: PhotoConsentState } | { ok: false; consent: PhotoConsentState }> {
   const current = await ensurePhotoConsent(backend, userId, now);
+  if (seen !== current.generation) return { ok: false, consent: current };
   const next = { enabled: true, generation: current.generation };
   if (!current.enabled) await backend.writeConsent(userId, { ...next, updatedAt: now });
-  return next;
+  return { ok: true, consent: next };
 }
 
 /**
@@ -246,6 +260,12 @@ export async function switchPhotoBackupOn(backend: PhotosBackend, userId: string
  * request with no generation (a client installed before 0.6, or its queued
  * retry) is a switch-off of the current generation: that client's opt-out is
  * honoured, even if it was queued before a newer switch-on elsewhere.
+ *
+ * Fix round 1 (finding 2), kept on purpose and listed for the owner: such a
+ * switch-off deletes EVERY copy up to the current generation, including the
+ * copies a 0.6 phone stored after a newer switch-on. The server cannot tell
+ * an old client's fresh opt-out from its stale retry, and keeping those
+ * copies would mean an opt-out that leaves photos on the server.
  *
  * Returns the state after it and the newest generation whose copies go, or
  * null for a generation the server never issued.
@@ -312,6 +332,7 @@ export async function forgetPhotoRow(
   recordId: string,
   /** 0.6: only while the row still points at this object (outside the lock). */
   objectKey?: string,
-): Promise<void> {
-  await backend.deleteRow(userId, store, recordId, objectKey);
+): Promise<boolean> {
+  // True only when a live row went (a tombstone written meanwhile stays).
+  return backend.deleteRow(userId, store, recordId, objectKey);
 }

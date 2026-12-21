@@ -79,8 +79,12 @@ describe.skipIf(!mysqlEnabled)("photo backup consent on a disposable database", 
       photos.switchPhotoBackupOff(backendModule.drizzlePhotosBackend(transaction), userId, generation, Date.now()));
   }
   function switchOn(userId: string) {
-    return barrier.withAccountWrite(db.db(), userId, async (transaction) =>
-      photos.switchPhotoBackupOn(backendModule.drizzlePhotosBackend(transaction), userId, Date.now()));
+    // Fix round 1: the switch-on names the generation it saw.
+    return barrier.withAccountWrite(db.db(), userId, async (transaction) => {
+      const backend = backendModule.drizzlePhotosBackend(transaction);
+      const seen = (await photos.readPhotoConsent(backend, userId))?.generation ?? 0;
+      return (await photos.switchPhotoBackupOn(backend, userId, seen, Date.now())).consent;
+    });
   }
 
   it("a switch-off waits for a confirm that holds the lock, then ends its generation", async () => {

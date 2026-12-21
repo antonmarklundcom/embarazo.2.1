@@ -105,9 +105,10 @@ const ActionSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("pause"),
       pauseId: z.string().uuid(),
-      // The pause revision this phone saw when she tapped (critique 3), or
-      // null when it never saw the server's pause (then it cannot be late).
-      revision: z.number().int().min(0).max(2_147_483_647).nullable(),
+      // The pause revision this phone saw (critique 3). Fix round 1 (finding
+      // 10): required. A phone that never saw it reads it first and keeps it
+      // with the pending pause, so a replay can always be recognised as late.
+      revision: z.number().int().min(0).max(2_147_483_647),
     })
     .strict(),
   z

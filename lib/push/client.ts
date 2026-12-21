@@ -15,7 +15,7 @@ import { lmpFromDueDate } from "@/lib/pregnancy";
 import { PUSH_TEST_CACHE, PUSH_TEST_KEY } from "./testNotice";
 import { writeNotificationPolicy as writePolicy } from "./notificationPolicy";
 import { isPausedHere } from "@/lib/pausa/client";
-import { categoriesWhilePaused, ownWeeklyTimes } from "@/lib/pausa/state";
+import { accompaniedView, categoriesWhilePaused, ownWeeklyTimes } from "@/lib/pausa/state";
 
 /**
  * 0.13: the service worker composes only from this device-local policy
@@ -506,7 +506,7 @@ export async function applyPauseToPush(): Promise<void> {
   const subscription = await existingSubscription();
   if (!subscription) return;
   const views = await fetchSharedViews();
-  const companion = views.find((view) => view.role !== "owner");
+  const companion = accompaniedView(views);
   await syncSubscription(
     subscription,
     readLocalCategories(),
@@ -616,7 +616,7 @@ async function consejosTimes(
 async function liveCompanionDueDate(): Promise<number | null | "paused"> {
   try {
     const views = await fetchSharedViews();
-    const companion = views.find((view) => view.role !== "owner");
+    const companion = accompaniedView(views);
     if (companion?.paused) return "paused";
     const due = companion?.snapshot?.dueDate;
     return typeof due === "number" ? due : null;
@@ -777,11 +777,12 @@ async function publishWeeklyTips(optedIn: boolean): Promise<void> {
   // 0.13: also the first start after a resume (a pause emptied both lists).
   if (pushResyncPending() || (pauseWasApplied() && !isPausedHere())) {
     const views = await fetchSharedViews();
-    const companion = views.find((view) => view.role !== "owner");
+    const companion = accompaniedView(views);
     await syncSubscription(
       subscription,
       readLocalCategories(),
-      companion?.snapshot?.nextAppointmentAt ?? null,
+      // 0.13: a paused accompanied pregnancy's control is not scheduled.
+      companion?.paused ? null : companion?.snapshot?.nextAppointmentAt ?? null,
       // 0.13: a paused accompanied pregnancy gets no weekly slot at all.
       companion?.paused ? "paused" : companion?.snapshot?.dueDate ?? null,
       undefined,

@@ -252,6 +252,10 @@ describe("0.13 — the pause is held by the server", () => {
     expect(resume.slice(0, resume.indexOf(".strict()"))).toContain("revision:");
     // No reason is asked or stored (decision 10).
     expect(pause.slice(0, pause.indexOf(".strict()"))).not.toMatch(/reason|motivo/);
+    // Fix round 1 (finding 10): the pause's revision is required, never null.
+    const pauseRevision = pause.slice(pause.indexOf("revision:"), pause.indexOf(".strict()"));
+    expect(pauseRevision).toContain("z.number().int().min(0)");
+    expect(pauseRevision).not.toContain("nullable");
   });
 
   it("answers a refused pause or resume with 409, never 200", () => {

@@ -623,15 +623,18 @@ describe("0.13 — the pause is held by the server", () => {
     expect(await isPregnancyPaused(backend, pregnancyId)).toBe(true);
   });
 
-  it("review: a pause from a phone that never saw the server's pause (revision null) is applied, not refused as late", async () => {
+  it("fix round 1, finding 10: a pause applied once, then a pause and a resume elsewhere, is refused when replayed", async () => {
     const { backend, pregnancyId } = await setUp();
-    await pauseTracking(backend, pregnancyId, P1, 0, NOW);
-    await resumeTracking(backend, pregnancyId, 1); // revision 2
-    const outcome = await pauseTracking(backend, pregnancyId, "a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2", null, NOW + 1);
-    expect(outcome).toEqual({ ok: true, pause: { paused: true, pausedAt: NOW + 1, revision: 3 } });
-    // Opposite: a known older revision is still refused.
-    await resumeTracking(backend, pregnancyId, 3);
-    expect(await pauseTracking(backend, pregnancyId, "b3b3b3b3-b3b3-4b3b-8b3b-b3b3b3b3b3b3", 2, NOW)).toMatchObject({ ok: false, reason: "pause-conflict" });
+    // Phone A's pause, tapped at revision 0: applied, but its answer was lost.
+    expect((await pauseTracking(backend, pregnancyId, P1, 0, NOW)).ok).toBe(true);
+    await resumeTracking(backend, pregnancyId, 1);                  // revision 2
+    await pauseTracking(backend, pregnancyId, P2, 2, NOW + 1);      // revision 3, lastPauseId = P2
+    await resumeTracking(backend, pregnancyId, 3);                  // revision 4
+    // A's retry of P1 names the revision it saw (0): refused, she stays resumed.
+    expect(await pauseTracking(backend, pregnancyId, P1, 0, NOW + 2)).toMatchObject({ ok: false, reason: "pause-conflict" });
+    expect(await isPregnancyPaused(backend, pregnancyId)).toBe(false);
+    // Opposite: a phone that read the current revision (4) pauses.
+    expect((await pauseTracking(backend, pregnancyId, "a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2", 4, NOW + 3)).ok).toBe(true);
   });
 
   it("the pause survives the last companion leaving", async () => {

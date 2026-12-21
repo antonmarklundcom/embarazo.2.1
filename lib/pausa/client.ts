@@ -214,17 +214,22 @@ async function flushNow(): Promise<boolean> {
     if (!state?.pendingPauseId || !state.accountId) return true;
     const link = await ensureAccountLink();
     if (link.status !== "linked" || link.accountId !== state.accountId) return false;
+    if (state.pendingRevision === null || state.pendingRevision < 0) {
+      // Fix round 1 (finding 10): never send a pause without a revision. Read
+      // the server's pause first and store the revision WITH the pending
+      // pause, before any send; every retry then names that revision, so a
+      // pause that reached the server once (its answer lost) is refused as
+      // late after a later pause and resume, instead of applied again.
+      const pinned = await pinPendingRevision(state);
+      if (pinned === "settled") return true;
+      if (!pinned) return false;
+      state = pinned;
+    }
     const res = await fetch(URL_PATH, {
       method: "POST",
-      headers: accountHeaders(state.accountId),
+      headers: accountHeaders(state.accountId!),
       cache: "no-store",
-      body: JSON.stringify({
-        action: "pause",
-        pauseId: state.pendingPauseId,
-        // Never seen the server's pause: null, so the server applies it (a
-        // phone that saw nothing cannot hold a stale view).
-        revision: state.pendingRevision === null || state.pendingRevision < 0 ? null : state.pendingRevision,
-      }),
+      body: JSON.stringify({ action: "pause", pauseId: state.pendingPauseId, revision: state.pendingRevision }),
     });
     const body = (await res.json().catch(() => null)) as { reason?: unknown } | null;
     if (res.ok) {
@@ -242,6 +247,29 @@ async function flushNow(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Learn the server's pause for a pending pause tapped without it. Already
+ * paused on the server (another phone, or this one's earlier attempt): the
+ * pause is settled as done. Otherwise the server's revision is stored with the
+ * pending pause. Null when the server could not be read (retried later).
+ */
+async function pinPendingRevision(state: PauseLocalState): Promise<PauseLocalState | "settled" | null> {
+  const res = await fetch(URL_PATH, { headers: accountHeaders(state.accountId!), cache: "no-store" });
+  if (!res.ok) return null;
+  const body = (await res.json().catch(() => null)) as { views?: { role?: unknown; pregnancyId?: unknown; pause?: unknown }[] } | null;
+  const owner = body?.views?.find((view) => view.role === "owner");
+  const server = serverPause(owner ? { pause: owner.pause, pregnancyId: owner.pregnancyId } : null);
+  if (!server) return null;
+  const current = readPauseState();
+  if (!current || current.pendingPauseId !== state.pendingPauseId || current.accountId !== state.accountId) return null;
+  if (server.paused) {
+    await settlePause(current, { pause: { paused: true, revision: server.revision }, pregnancyId: server.pregnancyId }, false);
+    return "settled";
+  }
+  const pinned = { ...current, revision: server.revision, pendingRevision: server.revision, pregnancyId: server.pregnancyId ?? current.pregnancyId };
+  return writePauseState(pinned) ? pinned : null;
 }
 
 async function settlePause(before: PauseLocalState, body: unknown, refused: boolean): Promise<void> {

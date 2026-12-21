@@ -497,7 +497,8 @@ export async function pauseTracking(
   backend: SharingBackend,
   pregnancyId: string,
   pauseId: string,
-  revision: number | null,
+  /** Fix round 1 (finding 10): always the revision the phone saw; never unknown. */
+  revision: number,
   now: number,
 ): Promise<PauseOutcome> {
   // Review: a lost conditional write (unreachable under the owner lock) is
@@ -506,9 +507,7 @@ export async function pauseTracking(
     const row = await backend.findPause(pregnancyId);
     if (!row) return { ok: true, pause: { paused: false, pausedAt: null, revision: 0 } };
     if (row.pausedAt !== null || row.lastPauseId === pauseId) return { ok: true, pause: await readPause(backend, pregnancyId) };
-    // `null`: the phone never saw the server's pause (new or wiped phone,
-    // offline since install), so nothing it saw can be stale: applied.
-    if (revision !== null && revision < row.revision) return { ok: false, reason: "pause-conflict", pause: await readPause(backend, pregnancyId) };
+    if (revision < row.revision) return { ok: false, reason: "pause-conflict", pause: await readPause(backend, pregnancyId) };
     if (await applyPause(backend, pregnancyId, row.revision, pauseId, now)) break;
   }
   return { ok: true, pause: await readPause(backend, pregnancyId) };

@@ -144,7 +144,9 @@ async function serveSharing(context: BrowserContext, server: StandIn) {
         reply(ok ? { ok, pause: server.pause, pregnancyId: "preg-1" } : { ok, reason: "pause-conflict", pause: server.pause, pregnancyId: "preg-1" }, ok ? 200 : 409);
       if (body.action === "pause") {
         if (server.pause.paused || body.pauseId === server.lastPauseId) return answer(true);
-        if (body.revision !== null && (body.revision as number) < server.pause.revision) return answer(false);
+        // Fix round 1 (finding 10): a revision is required, as in the route.
+        if (typeof body.revision !== "number") return reply({ error: "pedido inválido" }, 400);
+        if ((body.revision as number) < server.pause.revision) return answer(false);
         server.pause = { paused: true, revision: server.pause.revision + 1, pausedAt: Date.now() };
         server.lastPauseId = body.pauseId as string;
         return answer(true);

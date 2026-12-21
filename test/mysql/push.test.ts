@@ -68,6 +68,23 @@ describe.skipIf(!mysqlEnabled)("push schedules on a disposable MySQL database", 
     expect(await store.claim(notice!, at)).toMatchObject({ paused: false });
   });
 
+  it("fix round 1, finding 12 (documents a limit): a companion of one paused and one active pregnancy is not held", async () => {
+    const sharing = await import("@/lib/server/sharing");
+    const shared = (await import("@/lib/server/sharingBackend")).drizzleSharingBackend(db.db());
+    const at = Date.now();
+    const paused = await sharing.ensurePregnancyForOwner(shared, "mixed-owner-a", at);
+    const active = await sharing.ensurePregnancyForOwner(shared, "mixed-owner-b", at);
+    for (const preg of [paused, active]) {
+      const owner = preg === paused ? "mixed-owner-a" : "mixed-owner-b";
+      const invite = await sharing.createInvite(shared, preg, owner, "family", at);
+      expect((await sharing.acceptInvite(shared, invite.code, "mixed-companion", at)).ok).toBe(true);
+    }
+    await sharing.pauseTracking(shared, paused, "88888888-8888-4888-8888-888888888888", 0, at);
+    // Reminders carry no pregnancy id, so the server cannot hold only the paused
+    // one's; her phone stops scheduling it on its next sync (accompaniedView).
+    expect([...(await backend.pausedAmong(db.db(), ["mixed-companion"]))]).toEqual([]);
+  });
+
   const now = 1_760_000_000_000;
   const input = { endpoint, p256dh: "synthetic", auth: "synthetic", categories: ["consejos"], userId: null };
 

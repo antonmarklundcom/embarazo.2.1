@@ -49,7 +49,9 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
   server.posts.push(body);
   if (body.action === "pause") {
     if (server.paused || body.pauseId === server.lastPauseId) return json({ ok: true, pause: pause(), pregnancyId: PREGNANCY });
-    if (body.revision !== null && (body.revision as number) < server.revision) return json({ ok: false, reason: "pause-conflict", pause: pause(), pregnancyId: PREGNANCY }, 409);
+    // Fix round 1 (finding 10): the route requires a revision (zod: 400).
+    if (typeof body.revision !== "number") return json({ error: "pedido inválido" }, 400);
+    if ((body.revision as number) < server.revision) return json({ ok: false, reason: "pause-conflict", pause: pause(), pregnancyId: PREGNANCY }, 409);
     Object.assign(server, { paused: true, revision: server.revision + 1, lastPauseId: body.pauseId });
     return json({ ok: true, pause: pause(), pregnancyId: PREGNANCY });
   }
@@ -138,15 +140,36 @@ describe("0.13 — a pause never waits for the network", () => {
     expect(readPauseState()).toMatchObject({ paused: false, pendingPauseId: null, resumedElsewhere: true });
   });
 
-  it("review: a phone that never saw the server's pause is not refused as late (server at revision 2)", async () => {
+  it("review: a phone that never saw the server's pause reads it first and is not refused as late (server at revision 2)", async () => {
     Object.assign(server, { paused: false, revision: 2, lastPauseId: "earlier" });
     server.online = false;
     await pauseHere();
     server.online = true;
     expect(await flushPendingPause()).toBe(true);
-    expect(server.posts.at(-1)).toMatchObject({ action: "pause", revision: null });
+    // Fix round 1 (finding 10): never a null revision; the one it read.
+    expect(server.posts.at(-1)).toMatchObject({ action: "pause", revision: 2 });
     expect(server.paused).toBe(true);
     expect(readPauseState()).toMatchObject({ paused: true, pendingPauseId: null, revision: 3, resumedElsewhere: false });
+  });
+
+  it("fix round 1, finding 10: a pause whose answer was lost is not re-applied after a pause and resume elsewhere", async () => {
+    server.online = false;
+    await pauseHere(); // never saw the server: revision unknown on this phone
+    server.online = true;
+    // The first send reaches the server (applied) but its answer is lost.
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const response = await fakeFetch(input, init);
+      if (init?.method === "POST" && String(init.body).includes("\"pause\"")) throw new TypeError("connection reset");
+      return response;
+    });
+    expect(await flushPendingPause()).toBe(false);
+    expect(server.paused).toBe(true);
+    // Elsewhere: resumed, paused again, resumed again.
+    Object.assign(server, { paused: false, revision: 4, lastPauseId: "someone-else" });
+    vi.stubGlobal("fetch", fakeFetch);
+    expect(await flushPendingPause()).toBe(true);
+    expect(server.paused).toBe(false);
+    expect(readPauseState()).toMatchObject({ paused: false, pendingPauseId: null, resumedElsewhere: true });
   });
 
   it("review: an owner view older than this phone's confirmed state changes nothing", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   PAUSE_SILENCED_CATEGORIES,
+  accompaniedView,
   canOfferPause,
   categoriesWhilePaused,
   ownWeeklyTimes,
@@ -71,6 +72,21 @@ describe("her own weekly schedule reads both the mode and the pause", () => {
 
   it("hands over (null) when there is no pregnancy of her own", () => {
     expect(ownWeeklyTimes({ paused: false }, NOW)).toBeNull();
+  });
+});
+
+describe("fix round 1, finding 12: a companion's schedule follows an ACTIVE accompanied pregnancy", () => {
+  it("one paused and one active: the active one, whatever the order", () => {
+    const paused = { role: "partner", pregnancyId: "p1", paused: true };
+    const active = { role: "family", pregnancyId: "p2" };
+    expect(accompaniedView([paused, active])).toBe(active);
+    expect(accompaniedView([{ role: "owner", pregnancyId: "own" }, active, paused])).toBe(active);
+  });
+
+  it("opposite: all paused gives a paused one (nothing is scheduled for it); none gives undefined", () => {
+    const paused = { role: "partner", pregnancyId: "p1", paused: true };
+    expect(accompaniedView([paused])).toBe(paused);
+    expect(accompaniedView([{ role: "owner", pregnancyId: "own" }])).toBeUndefined();
   });
 });
 

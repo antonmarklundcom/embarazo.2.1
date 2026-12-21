@@ -102,3 +102,16 @@ export function ownWeeklyTimes(
   }
   return null;
 }
+
+/**
+ * Fix round 1 (finding 12): the accompanied pregnancy a companion's own
+ * schedule (weekly tip, control reminder) is built from. The phone schedules
+ * one; it is the first one that is NOT paused, so a companion of one paused
+ * and one active pregnancy keeps the active one's reminders and gets none for
+ * the paused one. Only when every accompanied pregnancy is paused is a paused
+ * one returned (and the caller schedules nothing for it).
+ */
+export function accompaniedView<T extends { role: string; paused?: boolean }>(views: readonly T[]): T | undefined {
+  const companions = views.filter((view) => view.role !== "owner");
+  return companions.find((view) => view.paused !== true) ?? companions[0];
+}

@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 
+import familyLines from "../lib/seed/py/familyLines.json";
 import { completeOnboarding } from "./helpers/onboarding";
 import { openHomeSection } from "./helpers/homeSections";
 
@@ -58,6 +59,13 @@ test("the mamá can send this week's partner paragraph to WhatsApp", async ({ pa
   expect(href).toMatch(/^https:\/\/wa\.me\/\?text=/);
   const text = decodeURIComponent(href!.slice("https://wa.me/?text=".length));
   expect(text).toMatch(/^Semana \d+ — /);
+
+  // Plan 2.12: the family's own message, with that week's line in it.
+  const family = page.getByRole("link", { name: "Mandale la semana a tu familia", exact: true });
+  await expect(family).toBeVisible();
+  const familyText = decodeURIComponent((await family.getAttribute("href"))!.slice("https://wa.me/?text=".length));
+  const week = Number(/^Semana (\d+) — /.exec(familyText)![1]);
+  expect(familyText).toContain(familyLines.items.find((item) => item.week === week)!.text);
 });
 
 test("a papá is not offered the partner message", async ({ page }) => {
@@ -66,6 +74,7 @@ test("a papá is not offered the partner message", async ({ page }) => {
 
   await expect(page.getByRole("button", { name: "Compartir mi semana" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Contale a tu pareja/ })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Mandale la semana a tu familia" })).toHaveCount(0);
 });
 
 test("the copy tells the truth about where the image is made", async ({ page }) => {

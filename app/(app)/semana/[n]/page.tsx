@@ -9,6 +9,8 @@ import { ShareCard } from "@/components/ShareCard";
 import { WeekArticleFeed } from "@/components/WeekArticleFeed";
 import { EditorialPicture } from "@/components/EditorialPicture";
 import { perspectivesFor } from "@/lib/seed/perspectives";
+import { FamilyLine } from "@/components/FamilyLine";
+import { familyWeekText } from "@/lib/share/family";
 import { questionsForWeek } from "@/lib/controlPrep";
 import { weekMessage, whatsAppShareHref } from "@/lib/weekShare";
 import { siteWeekUrl } from "@/lib/siteLinks";
@@ -149,7 +151,15 @@ export default async function SemanaPage({
             Para tu pareja y tu familia
           </h2>
           <ForThem who="Tu pareja" text={band.pareja} week={week} />
-          <ForThem who="Tu familia" text={band.familia} week={week} />
+          {/* Plan 2.12: the band covers several weeks; the line is this week's. */}
+          <ForThem
+            who="Tu familia"
+            text={band.familia}
+            message={familyWeekText(week) ?? band.familia}
+            week={week}
+          >
+            <FamilyLine week={week} />
+          </ForThem>
         </section>
       )}
 
@@ -236,7 +246,20 @@ function WeekSection({
  * text was already written for him; this is the way it reaches him without
  * him installing anything.
  */
-function ForThem({ who, text, week }: { who: string; text: string; week: number }) {
+function ForThem({
+  who,
+  text,
+  message = text,
+  week,
+  children,
+}: {
+  who: string;
+  text: string;
+  /** What WhatsApp sends, when it is more than the paragraph on screen. */
+  message?: string;
+  week: number;
+  children?: React.ReactNode;
+}) {
   return (
     <details className="group rounded-card border border-line bg-white">
       <summary className="flex min-h-[48px] cursor-pointer list-none items-center justify-between px-5 text-[15px] font-extrabold text-ink">
@@ -247,8 +270,9 @@ function ForThem({ who, text, week }: { who: string; text: string; week: number 
       </summary>
       <div className="px-5 pb-5">
         <p className="text-[15px] leading-relaxed text-ink">{text}</p>
+        {children}
         <a
-          href={whatsAppShareHref(weekMessage(week, text, APP_URL))}
+          href={whatsAppShareHref(weekMessage(week, message, APP_URL))}
           target="_blank"
           rel="noopener noreferrer"
           className="mt-3 flex min-h-[44px] items-center justify-center rounded-tile bg-whatsapp px-4 text-sm font-extrabold text-white"

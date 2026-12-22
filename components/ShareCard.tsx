@@ -16,6 +16,8 @@ import { drawBumpFrame, drawWeekCard } from "@/lib/share/draw";
 import { useChosenHeroTheme } from "@/lib/hero/preferences";
 import { hasWeekArt, weekArtSrc } from "@/lib/hero/weekArt";
 import { partnerShareText, partnerWhatsAppUrl } from "@/lib/share/partner";
+import { familyShareText } from "@/lib/share/family";
+import { FAMILY_LINE_COPY } from "@/lib/i18n/es-PY/family";
 import { partnerPrompt } from "@/lib/roleCopy";
 
 /** Read at build time, like `InviteFriend`'s; absent in dev and previews. */
@@ -93,6 +95,9 @@ export function ShareCard({
    * Off by default and turned on by Hoy for the mamá only: a papá or a
    * companion reading the home screen *is* the pareja, and a button telling
    * them to message themselves is noise. The bump-frame instance leaves it off.
+   *
+   * Plan 2.12: the same prop also offers the family's message (the band and
+   * the week's line for la abuela, la tía, la madrina).
    */
   offerPartner = false,
   /**
@@ -122,6 +127,7 @@ export function ShareCard({
   const cardNickname = nickname?.trim() ? nickname.trim() : null;
 
   const partnerText = offerPartner ? partnerShareText(week, APP_URL) : null;
+  const familyText = offerPartner ? familyShareText(week, APP_URL) : null;
 
   async function share() {
     setBusy(true);
@@ -216,6 +222,16 @@ export function ShareCard({
           className="mt-2 flex min-h-[44px] w-full items-center justify-center rounded-tile border border-line bg-white px-4 text-sm font-extrabold text-petrol transition active:scale-[0.99]"
         >
           {partnerPrompt("shareCta")}
+        </a>
+      )}
+      {familyText && (
+        <a
+          href={partnerWhatsAppUrl(familyText)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-2 flex min-h-[44px] w-full items-center justify-center rounded-tile border border-line bg-white px-4 text-sm font-extrabold text-petrol transition active:scale-[0.99]"
+        >
+          {FAMILY_LINE_COPY.shareCta}
         </a>
       )}
 

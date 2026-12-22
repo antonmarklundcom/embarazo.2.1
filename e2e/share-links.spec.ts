@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
+import familyLines from "../lib/seed/py/familyLines.json";
+
 // Night run item 1 — shared links land on public pages and are counted.
 //
 // The share text's link half depends on `NEXT_PUBLIC_APP_URL`, which local and
@@ -96,5 +98,22 @@ test("a week's share text names the week and links its public page", async ({ pa
     expect(text.endsWith(`${APP_URL}/semana/20?src=semana`)).toBe(true);
   } else {
     expect(text).not.toContain("http");
+  }
+});
+
+// Plan 2.12: the 42 weekly family lines reach somebody with no account, on the
+// public page and in the message it sends.
+test("the public week page shows and sends that week's family line", async ({ page }) => {
+  for (const week of [20, 21]) {
+    const line = familyLines.items.find((item) => item.week === week)!.text;
+    await page.goto(`/semana/${week}`);
+    const family = page.locator("details").filter({ has: page.locator("summary", { hasText: "Tu familia" }) });
+    await family.locator("summary").click();
+    await expect(family.getByTestId("family-line")).toContainText(line);
+    const href = (await family.getByRole("link", { name: "Mandáselo por WhatsApp" }).getAttribute("href"))!;
+    expect(decodeURIComponent(href)).toContain(line);
+    // The pareja's block keeps its own text.
+    const partner = page.locator("details").filter({ has: page.locator("summary", { hasText: "Tu pareja" }) });
+    await expect(partner.getByTestId("family-line")).toHaveCount(0);
   }
 });

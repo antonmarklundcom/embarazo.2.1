@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const profile = vi.hoisted(() => ({
+  mode: "embarazada",
   nextAppointment: undefined as number | undefined,
   companionReminder: false,
 }));
@@ -15,6 +16,7 @@ describe("weekly notification consent", () => {
     vi.restoreAllMocks();
     profile.nextAppointment = undefined;
     profile.companionReminder = false;
+    profile.mode = "embarazada";
   });
   const storage = new Map<string, string>();
   const saved: Record<string, unknown>[] = [];
@@ -34,6 +36,56 @@ describe("weekly notification consent", () => {
       if (init?.method === "POST") { saved.push(JSON.parse(init.body as string)); return { ok: saveOk }; }
       return { ok: true, json: async () => ({ publicKey: "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }) };
     }));
+  });
+
+  it("sends no category and an empty queue while planning, keeping her choices", async () => {
+    const { applyModeChange } = await import("./client");
+    existing = subscription;
+    vi.stubGlobal("Notification", { permission: "granted" });
+    const chosen = JSON.stringify(["recordatorios", "consejos", "mimos"]);
+    storage.set("mibebe.push.categories", chosen);
+    profile.nextAppointment = Date.now() + 5 * 86_400_000;
+    profile.mode = "planeando";
+    await applyModeChange();
+    expect(saved.at(-1)).toMatchObject({ categories: [], reminders: [], consejos: [] });
+    expect(storage.get("mibebe.push.categories")).toBe(chosen);
+
+    profile.mode = "embarazada";
+    await applyModeChange();
+    expect(saved.at(-1)?.categories).toEqual(["recordatorios", "consejos", "mimos"]);
+    expect((saved.at(-1)?.reminders as number[]).length).toBeGreaterThan(0);
+    expect((saved.at(-1)?.consejos as number[]).length).toBeGreaterThan(0);
+  });
+
+  it("switched offline, stops the server on the next start", async () => {
+    const { applyModeChange, refreshWeeklyTips, pushResyncPending } = await import("./client");
+    existing = subscription;
+    vi.stubGlobal("Notification", { permission: "granted" });
+    storage.set("mibebe.push.categories", JSON.stringify(["consejos", "mimos"]));
+    profile.mode = "planeando";
+    saveOk = false;
+    await applyModeChange();
+    expect(pushResyncPending()).toBe(true);
+    saveOk = true;
+    await refreshWeeklyTips();
+    expect(saved.at(-1)).toMatchObject({ categories: [], reminders: [], consejos: [] });
+    expect(pushResyncPending()).toBe(false);
+  });
+
+  it("corrects the server when she switches while an older publish is on its way", async () => {
+    const { refreshReminders } = await import("./client");
+    existing = subscription;
+    vi.stubGlobal("Notification", { permission: "granted" });
+    storage.set("mibebe.push.categories", JSON.stringify(["consejos", "mimos"]));
+    const send = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementationOnce(async (input, init) => {
+      profile.mode = "planeando";
+      return send(input, init);
+    });
+    await refreshReminders();
+    expect(saved).toHaveLength(2);
+    expect(saved[0]?.categories).toEqual(["consejos", "mimos"]);
+    expect(saved[1]).toMatchObject({ categories: [], reminders: [], consejos: [] });
   });
 
   it("replaces moved and cleared slots while keeping companion times out of the preview", async () => {

@@ -26,6 +26,7 @@ export function ModeSettings({
     const first = rows[0];
     if (!first?.id) return;
     await db().profile.update(first.id, { mode: next });
+    // The notices follow by themselves: `watchModeChange` (lib/push/client.ts).
     setModeMsg(
       next === "planeando"
         ? "Estás en modo Planeando. Tus datos se conservan."
@@ -70,6 +71,11 @@ export function ModeSettings({
       {mode === "embarazada" && !hasPregnancy && (
         <p className="mt-2 text-sm text-terracotta">
           Para seguir tu embarazo, cargá tu fecha más abajo.
+        </p>
+      )}
+      {mode === "planeando" && (
+        <p className="mt-2 text-sm text-muted">
+          En este modo no te mandamos avisos del embarazo.
         </p>
       )}
       {modeMsg && <p className="mt-2 text-sm text-sage">{modeMsg}</p>}

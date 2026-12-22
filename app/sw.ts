@@ -444,6 +444,8 @@ interface LocalReminderState {
   week: number | null;
   /** Growth plan item 9 (G3) — the baby's birth date, once recorded. */
   birthDate: number | null;
+  /** "Planeando": the push handler then shows no pregnancy notice. */
+  planning: boolean;
 }
 
 /** Read what the notification needs straight from Dexie's object store. */
@@ -455,6 +457,8 @@ async function readLocalReminderState(): Promise<LocalReminderState> {
       companionReminder: false,
       week: null,
       birthDate: null,
+      // Unreadable is not "pregnant": without the mode, only the generic line.
+      planning: true,
     };
     const done = (value: LocalReminderState) => {
       if (!settled) {
@@ -499,6 +503,7 @@ async function readLocalReminderState(): Promise<LocalReminderState> {
             nextAppointment?: number;
             companionReminder?: boolean;
             deletedAt?: number | null;
+            mode?: string;
           }[];
           const live = rows.find((row) => !row.deletedAt);
           const pregnancy = ((pregnancies.result ?? []) as {
@@ -507,6 +512,7 @@ async function readLocalReminderState(): Promise<LocalReminderState> {
             deletedAt?: number | null;
           }[]).find((row) => !row.deletedAt);
           finish({
+            planning: live?.mode === "planeando",
             nextAppointment:
               typeof live?.nextAppointment === "number"
                 ? live.nextAppointment
@@ -623,9 +629,9 @@ async function composeNotification(): Promise<{ title: string; body: string; url
   const now = Date.now();
   if (await consumePushTestMarker(now)) return { ...PUSH_TEST_NOTICE };
   const categories = await readNotificationPolicy();
-  // With no pregnancy-related opt-in, do not even open the health-data
-  // stores. Mimos/avisos can compose from their allowed live/generic source.
-  const local = categories.includes("recordatorios") || categories.includes("consejos")
+  // With no opt-in at all, do not even open the health-data stores. Any
+  // category needs them now: "Planeando" silences mimos too.
+  const local = categories.length
     ? await readLocalReminderState()
     : { nextAppointment: null, companionReminder: false, week: null, birthDate: null };
   return composeAllowedNotification(local, categories, now,

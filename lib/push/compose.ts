@@ -10,6 +10,8 @@ export interface LocalNotificationState {
   companionReminder: boolean;
   week: number | null;
   birthDate: number | null;
+  /** "Planeando": no pregnancy, baby, control or family notice at all. */
+  planning?: boolean;
 }
 
 /** Compose only categories explicitly allowed on this device. No push payload. */
@@ -20,6 +22,9 @@ export async function composeAllowedNotification(
   readCompanion: () => Promise<number | null>,
   readCheer: () => Promise<string | null>,
 ): Promise<{ title: string; body: string; url?: string }> {
+  // Before every category: a poke queued before she switched, or one that
+  // arrives while the server has not heard yet, must say nothing about it.
+  if (local.planning) return { title: APP_NAME, body: "Tocá para abrir la app." };
   if (categories.includes("recordatorios")) {
     const own = ownReminderSentence(local.nextAppointment, now);
     if (own) return { ...own, url: "/herramientas/resumen" };

@@ -1,5 +1,7 @@
 "use client";
 
+import { liveQuery } from "dexie";
+
 import { db, notDeleted } from "@/lib/db";
 import { appointmentReminderTimes } from "@/lib/appointments";
 import { ACCOUNT_HEADER, ensureAccountLink } from "@/lib/sync/client";
@@ -314,6 +316,7 @@ export async function endPushForSignOut(waitMs: number = SIGN_OUT_PUSH_WAIT_MS):
   // The next account can choose its categories through an explicit action.
   writeLocalCategories([]);
   markResync(null);
+  markPaused(false);
 }
 
 export async function setCategories(
@@ -361,6 +364,92 @@ export async function setCompanionReminder(
     // No profile yet, or storage refused. The toggle simply does not stick.
   }
   await refreshReminders(companionAppointmentAt, companionDueDate);
+}
+
+// ---------------------------------------------------------------------------
+// "Planeando": no pregnancy notices (S11 / S01)
+// ---------------------------------------------------------------------------
+
+/**
+ * Set once the server has been told to stop, so that leaving "Planeando" by
+ * any route re-sends the whole schedule and not only the weekly slots.
+ */
+const PAUSED_KEY = "mibebe.push.paused";
+
+async function inPlanningMode(): Promise<boolean> {
+  try {
+    return notDeleted(await db().profile.toArray())[0]?.mode === "planeando";
+  } catch {
+    // The mode cannot be read: keep whatever the server was last told.
+    return pausedMarker();
+  }
+}
+
+function pausedMarker(): boolean {
+  try {
+    return localStorage.getItem(PAUSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markPaused(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(PAUSED_KEY, "1");
+    else localStorage.removeItem(PAUSED_KEY);
+  } catch {
+    // Storage refused: the mode itself is still read on every publish.
+  }
+}
+
+/**
+ * Call after the mode changed, by whatever route (`watchModeChange`). Her category choices stay on the
+ * phone; while she is planning the server is sent none of them and an empty
+ * queue. Offline, the marker makes the next start or reconnect send it.
+ */
+export async function applyModeChange(): Promise<void> {
+  if (await inPlanningMode()) await closeShownNotices();
+  // No saved choice is not "no notices": a subscription can outlive a cleared
+  // localStorage, and the refresh below still reaches it.
+  if (readLocalCategories([]).length) markResync(resyncMode() ?? "1");
+  await refreshWeeklyTips();
+}
+
+/**
+ * Ajustes is not the only writer of the mode: sync brings it from her other
+ * phone, a restore or a second onboarding replaces it, another tab changes it.
+ * Watching the row covers all of them. The first read is only the starting
+ * point; the start-up refresh already publishes for it.
+ */
+export function watchModeChange(): () => void {
+  let known = false;
+  let planning = false;
+  const watcher = liveQuery(async () =>
+    notDeleted(await db().profile.toArray())[0]?.mode,
+  ).subscribe({
+    next: (mode) => {
+      const next = mode === "planeando";
+      const changed = known && next !== planning;
+      known = true;
+      planning = next;
+      if (changed) void applyModeChange().catch(() => undefined);
+    },
+    // Storage refused or being deleted: the next start reads the mode again.
+    error: () => undefined,
+  });
+  return () => watcher.unsubscribe();
+}
+
+/** Take down what is already on the lock screen. Best effort. */
+async function closeShownNotices(): Promise<void> {
+  try {
+    if (!supported()) return;
+    const registration = await readyRegistration();
+    const shown = (await registration?.getNotifications?.()) ?? [];
+    for (const notice of shown) notice.close();
+  } catch {
+    // Nothing to close, or the browser does not let us list them.
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +506,12 @@ async function postSubscription(body: Record<string, unknown>, optedIn: boolean)
   // or verified its owner. Never republish the old choices in that case.
   if (Array.isArray(body.categories) && body.categories.length && !readLocalCategories().length) return false;
   const mode = optedIn ? "opt-in" : resyncMode() ?? "1";
+  // Every publish passes here, so this is where "Planeando" is enforced: no
+  // categories (that also stops the server's own `mimos` pokes) and both
+  // queues emptied.
+  const paused = await inPlanningMode();
+  const payload = paused ? { ...body, categories: [], reminders: [], consejos: [] } : body;
+  if (paused) markPaused(true);
   // Persist before sending. A late rejection must never recreate a marker
   // that sign-out, device wipe or a successful retry has already cleared.
   markResync(mode);
@@ -430,13 +525,20 @@ async function postSubscription(body: Record<string, unknown>, optedIn: boolean)
     const res = await fetch("/api/v1/push", {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     });
     ok = res.ok;
   } catch {
     ok = false;
   }
   if (ok && resyncMode() === mode) markResync(null);
+  // The mode changed while this was on its way, so the server may now hold the
+  // wrong answer, whichever request it stored last.
+  if (paused !== await inPlanningMode()) {
+    if (!paused) return postSubscription(body, false);
+    markPaused(true);
+    markResync("1");
+  }
   return ok;
 }
 
@@ -647,7 +749,7 @@ export async function refreshReminders(
     (times) => { own = times; },
   );
   if (!onSchedule) return;
-  if (!categories.includes("recordatorios") || Notification.permission !== "granted") {
+  if (!categories.includes("recordatorios") || Notification.permission !== "granted" || await inPlanningMode()) {
     onSchedule("off");
   } else {
     onSchedule(saved && own ? own : "error");
@@ -690,10 +792,11 @@ async function publishWeeklyTips(optedIn: boolean): Promise<void> {
   // N5: the last full publish never reached the server. Re-send all of it,
   // appointment reminders included — with the accompanied control fetched live
   // (as the service worker does) so the K8 companion reminder is not dropped.
-  if (pushResyncPending()) {
+  const resumed = pausedMarker() && !(await inPlanningMode());
+  if (pushResyncPending() || resumed) {
     const views = await fetchSharedViews();
     const companion = views.find((view) => view.role !== "owner");
-    await syncSubscription(
+    const saved = await syncSubscription(
       subscription,
       readLocalCategories(),
       companion?.snapshot?.nextAppointmentAt ?? null,
@@ -701,6 +804,7 @@ async function publishWeeklyTips(optedIn: boolean): Promise<void> {
       undefined,
       optedIn,
     );
+    if (saved && resumed) markPaused(false);
     return;
   }
 

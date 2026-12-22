@@ -103,7 +103,7 @@ All: DB none. Code by Claude Opus 5.5 workers at medium effort (PR 167's first c
 **Ideas neither app has yet**
 21. A weekly WhatsApp message. **[later]**: cost check first; Responde may carry a pilot.
 22. Short audio in Guaraní for alarm signs and the weekly line. **[later]**: needs a native speaker.
-23. A weekly line for the wider family. **[done]**
+23. A weekly line for the wider family. **[done]** Until plan item 2.12 (December) it showed on Hoy and in the app of a companion invited as family, but not on the public week page or in a WhatsApp message.
 24. "Mi plan de parto" with prompts for public hospital, IPS and private clinic. **[hidden]**, not started.
 
 ## 5. The sorting, in one place

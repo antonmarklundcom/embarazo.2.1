@@ -140,3 +140,15 @@ export const CONTRACTIONS_PRETERM_ALERT: BilingualText = {
   es: "Contracciones regulares antes de las 37 semanas: llamá a tu médico/a o andá a la guardia ahora.",
   gn: "Contracción ou jepive 37 semana mboyve: ehenói ne médico/a-pe térã tereho ko'ág̃a pe guardia-pe.",
 };
+
+/**
+ * A standing line before term, shown whatever the log says: the pattern rule
+ * above needs six contractions, and she must not wait for it. Also shown when
+ * the week is unknown. Pending clinician.
+ */
+export const CONTRACTIONS_PRETERM_LINE =
+  "Antes de las 37 semanas: si tenés contracciones regulares, dolor de espalda o como de regla, sangrado o pérdida de líquido, llamá o andá a la guardia ahora.";
+
+export function showPretermLine(completedWeeks: number | undefined): boolean {
+  return completedWeeks === undefined || completedWeeks < MIN_WEEK_FOR_HINT;
+}

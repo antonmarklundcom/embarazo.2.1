@@ -15,6 +15,8 @@ import {
 import { MedicalReviewByline } from "@/components/MedicalReviewByline";
 import {
   assess511,
+  showPretermLine,
+  CONTRACTIONS_PRETERM_LINE,
   CONTRACTIONS_511_HINT,
   CONTRACTIONS_PRETERM_ALERT,
 } from "@/lib/tools/contractions";
@@ -171,6 +173,15 @@ export default function ContraccionesPage() {
           Se registra la duración y el intervalo.
         </p>
       </header>
+
+      {showPretermLine(completed?.weeks) && (
+        <p className="rounded-card border-2 border-terracotta bg-terracotta/10 p-4 text-sm font-extrabold text-ink">
+          {CONTRACTIONS_PRETERM_LINE}{" "}
+          <a href="tel:141" className="whitespace-nowrap text-terracotta underline">
+            Llamar al 141
+          </a>
+        </p>
+      )}
 
       <div className="flex flex-col items-center gap-4 rounded-card bg-white p-6 shadow-soft">
         {runningStart === null ? (

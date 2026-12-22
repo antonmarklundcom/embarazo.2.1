@@ -29,13 +29,18 @@ function rate(session: { startedAt: number; completedAt: number; count: number }
 }
 
 /**
- * Median kicks-per-10-min over the last 7 *completed* sessions (most recent
- * first). `null` when fewer than 3 completed sessions exist — the baseline
+ * Median kicks-per-10-min over the last 7 completed sessions that reached the
+ * goal (most recent first). `null` when fewer than 3 exist — the baseline
  * being `null` is how `kickNudge` knows there isn't enough history yet.
  */
 export function kickBaseline(sessions: KickSessionSample[]): number | null {
   const completed = sessions
-    .filter((s) => s.completedAt !== undefined && s.completedAt > s.startedAt)
+    // A session ended below the goal is a warning, not her "usual": counting
+    // it would lower the average and hide a later drop. The same goes for one
+    // that needed more than the 2-hour window to get there.
+    .filter((s) =>
+      s.completedAt !== undefined && s.completedAt > s.startedAt &&
+      s.count >= KICK_GOAL && !kickReachedLate(s))
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, BASELINE_WINDOW)
     .map((s) => ({ startedAt: s.startedAt, count: s.count, completedAt: s.completedAt! }));
@@ -83,6 +88,44 @@ export function kickWindowMissed(count: number, elapsedMs: number): boolean {
 }
 
 /**
+ * The goal was reached, but only after the 2-hour window. The window alert
+ * used to vanish on the tenth movement, which read as "all good" for a count
+ * the method itself calls low.
+ */
+export function kickReachedLate(session: KickSessionSample | undefined): boolean {
+  if (!session || session.completedAt === undefined) return false;
+  return session.count >= KICK_GOAL && session.completedAt - session.startedAt > KICK_WINDOW_MS;
+}
+
+/** The late count above, as the screen shows it: her latest session, for a day. */
+export function kickLateRecently(latest: KickSessionSample | undefined, now: number): boolean {
+  return kickReachedLate(latest) && now - latest!.completedAt! < ENDED_LOW_VISIBLE_MS;
+}
+
+/** How long the "you ended below the goal" message stays on screen. */
+const ENDED_LOW_VISIBLE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * True when her latest session was ended without reaching the goal, however
+ * short it was. No history needed: stopping at 3 must never close in silence.
+ */
+export function kickEndedBelowGoal(
+  latest: KickSessionSample | undefined,
+  now: number,
+): boolean {
+  if (!latest || latest.completedAt === undefined) return false;
+  return latest.count < KICK_GOAL && now - latest.completedAt < ENDED_LOW_VISIBLE_MS;
+}
+
+/** Shown when `kickLateRecently` is true. Pending clinician. */
+export const KICKS_LATE_ALERT =
+  "Tardaste más de 2 horas en sentir 10 movimientos. Consultá ahora: llamá o andá a la guardia. No esperes.";
+
+/** Shown when `kickEndedBelowGoal` is true. Pending clinician. */
+export const KICKS_ENDED_LOW_ALERT =
+  "Terminaste con menos de 10 movimientos. Consultá ahora: llamá o andá a la guardia. No esperes.";
+
+/**
  * es-PY voseo, jopara `gn` draft — pending native review (D6, see
  * `docs/GUARANI-REVIEW.md`). Reuses the "se mueve menos de lo habitual"
  * phrasing `lib/emergency.ts` already carries in Guaraní, for consistency.
@@ -93,7 +136,7 @@ export function kickWindowMissed(count: number, elapsedMs: number): boolean {
  * a real link to /emergencia beside it.
  */
 export const KICKS_NUDGE_HINT: BilingualText = {
-  es: "Sentiste menos que tu ritmo habitual — si te preocupa, consultá con tu médico/a, hospital o sanatorio, o andá a la guardia.",
+  es: "Sentiste menos que tu ritmo habitual. No esperes: llamá o andá a la guardia ahora.",
   gn: "Nde memby omýi sa'ive jepivégui — oĩramo ndéve preocupación, eñeporandu ne médico/a, hospital térã sanatorio-pe, térã tereho pe guardia-pe.",
 };
 
@@ -103,6 +146,6 @@ export const KICKS_NUDGE_HINT: BilingualText = {
  * alarm-sign list, and this is not the place to suggest waiting it out.
  */
 export const KICKS_WINDOW_ALERT: BilingualText = {
-  es: "Si sentís menos movimientos de lo normal, no esperes: consultá hoy con tu médico/a o andá a la guardia.",
+  es: "Si sentís menos movimientos de lo normal, no esperes: llamá o andá a la guardia ahora.",
   gn: "Nde memby omýi sa'ive jepivégui, ani reha'arõ: eñeporandu ko árape ne médico/a-pe térã tereho pe guardia-pe.",
 };

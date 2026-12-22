@@ -1,13 +1,23 @@
 import { babyAge, babyAgeLabel } from "./age";
 
 // General education adapted from MSPBS's 2025 maternal/newborn alarm guide.
+// Breathing, chest, leg, belly and self-harm signs follow the CDC urgent
+// maternal warning signs (2024): the MSPBS leaflet does not list them all.
 // These are reasons to seek care, never a diagnosis or a reason to wait.
 // No professional review is claimed; the source stays visible on the screen.
 export const MATERNAL_NEWBORN_ALARM_SOURCE =
   "https://www.mspbs.gov.py/dependencias/progsalud/adjunto/0f9d94-OrientacionessobresignosdealarmaenembarazadaspurperasyrecinnacidosAO2025.pdf";
 
+export const MATERNAL_WARNING_SIGNS_SOURCE =
+  "https://www.cdc.gov/hearher/maternal-warning-signs/index.html";
+
 export const POSTPARTUM_ALARM_SIGNS: readonly string[] = [
   "Sangrado vaginal abundante o que aumenta de repente",
+  "Falta de aire o dificultad para respirar",
+  "Dolor en el pecho",
+  "Una pierna hinchada, roja, caliente o con dolor",
+  "Dolor fuerte de panza",
+  "Pensamientos de hacerte daño o de hacerle daño a tu bebé",
   "Dolor de cabeza intenso, visión alterada, desmayo o convulsiones",
   "Fiebre, escalofríos o flujo vaginal con olor desagradable",
   "Pechos muy doloridos, rojos o calientes",

@@ -101,11 +101,29 @@ export const ALARM_SIGNS: AlarmSign[] = [
   },
   {
     id: "movimientos",
-    text: { es: "El bebé se mueve menos de lo habitual (3.er trimestre)", gn: "Ne memby omýi sa'ive jepivégui" },
+    text: { es: "El bebé se mueve menos de lo habitual", gn: "Ne memby omýi sa'ive jepivégui" },
   },
   {
     id: "vomitos",
     text: { es: "Vómitos que no paran y no te dejan retener líquidos", gn: "Eguẽ'ẽ meme ha ndaikatúi reñongatu y nde retepýpe" },
+  },
+  // Added 2026-12-21 (MSPBS 2019/2025, CDC 2024). Guaraní pending: none is
+  // written here without a native reviewer.
+  {
+    id: "respiracion",
+    text: { es: "Falta de aire o dificultad para respirar" },
+  },
+  {
+    id: "pecho",
+    text: { es: "Dolor en el pecho" },
+  },
+  {
+    id: "pierna",
+    text: { es: "Una sola pierna hinchada o con dolor" },
+  },
+  {
+    id: "panza-arriba",
+    text: { es: "Dolor en la parte de arriba de la panza" },
   },
   {
     id: "convulsiones",

@@ -85,6 +85,9 @@ export const SLEEP_LINES: readonly string[] = [
  * Fever in a baby under 3 months is its own line: at that age it is always urgent.
  */
 export const BABY_ALARM_SIGNS: readonly string[] = [
+  // MSPBS 2025 and Normas 2019: the newborn range. No number for older babies
+  // until a clinician gives one.
+  "En recién nacidos: temperatura de menos de 36,5 °C o de más de 37,5 °C",
   "Fiebre, sobre todo si tiene menos de 3 meses, o está muy frío al tacto",
   "Le cuesta respirar: respira muy rápido, se le hunden las costillas o se pone morado",
   "No quiere tomar el pecho o vomita todo lo que toma",

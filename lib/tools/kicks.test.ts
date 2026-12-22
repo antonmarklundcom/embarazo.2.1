@@ -3,9 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   KICK_GOAL,
   KICK_WINDOW_MS,
+  KICKS_ENDED_LOW_ALERT,
+  KICKS_LATE_ALERT,
   KICKS_NUDGE_HINT,
   KICKS_WINDOW_ALERT,
   kickBaseline,
+  kickEndedBelowGoal,
+  kickLateRecently,
   kickNudge,
   kickWindowMissed,
   type KickSessionSample,
@@ -56,9 +60,11 @@ describe("kickBaseline", () => {
     expect(kickBaseline([...stale, ...recent])).toBe(5);
   });
 
-  it("handles a session of 0 kicks without dividing badly", () => {
-    const sessions = [session(0, 20, 1), session(0, 20, 2), session(0, 20, 3)];
-    expect(kickBaseline(sessions)).toBe(0);
+  it("leaves sessions below the goal out of her usual average", () => {
+    const low = [session(0, 20, 1), session(3, 90, 2), session(9, 120, 3)];
+    expect(kickBaseline(low)).toBeNull();
+    const usual = [session(10, 20, 4), session(10, 20, 5), session(10, 20, 6)];
+    expect(kickBaseline([...low, ...usual])).toBe(5);
   });
 });
 
@@ -101,6 +107,43 @@ describe("kickWindowMissed", () => {
 
   it("is false past 2 hours once the goal was reached", () => {
     expect(kickWindowMissed(KICK_GOAL, 3 * HOUR)).toBe(false);
+  });
+});
+
+describe("kickEndedBelowGoal", () => {
+  it("is true for any session ended below the goal, with no history", () => {
+    expect(kickEndedBelowGoal(session(3, 90, 2), NOW)).toBe(true);
+    expect(kickEndedBelowGoal(session(0, 1, 1), NOW)).toBe(true);
+  });
+
+  it("is false at the goal, while running, with no session, or a day later", () => {
+    expect(kickEndedBelowGoal(session(KICK_GOAL, 20, 1), NOW)).toBe(false);
+    expect(kickEndedBelowGoal({ startedAt: NOW - HOUR, count: 2 }, NOW)).toBe(false);
+    expect(kickEndedBelowGoal(undefined, NOW)).toBe(false);
+    expect(kickEndedBelowGoal(session(3, 20, 30), NOW)).toBe(false);
+  });
+
+  it("says to seek care now", () => {
+    expect(KICKS_ENDED_LOW_ALERT).toMatch(/Consultá ahora/);
+    expect(KICKS_WINDOW_ALERT.es).toMatch(/ahora/);
+  });
+});
+
+describe("kickLateRecently", () => {
+  it("still warns when the tenth movement came after the 2-hour window", () => {
+    expect(kickLateRecently(session(KICK_GOAL, 180, 4), NOW)).toBe(true);
+    expect(kickLateRecently(session(KICK_GOAL, 120, 4), NOW)).toBe(false);
+    expect(kickLateRecently(session(KICK_GOAL, 180, 30), NOW)).toBe(false);
+    expect(KICKS_LATE_ALERT).toMatch(/Consultá ahora/);
+  });
+
+  it("keeps late sessions out of her usual average", () => {
+    expect(kickBaseline([session(10, 180, 4), session(10, 180, 5), session(10, 180, 6)])).toBeNull();
+  });
+
+  it("never makes the comparison with her rhythm conditional on worry", () => {
+    expect(KICKS_NUDGE_HINT.es).not.toMatch(/si te preocupa/);
+    expect(KICKS_NUDGE_HINT.es).toMatch(/ahora/);
   });
 });
 

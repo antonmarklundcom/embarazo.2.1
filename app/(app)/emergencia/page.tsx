@@ -21,6 +21,7 @@ import { BABY_ALARM_SIGNS } from "@/lib/baby/content";
 import {
   AFTER_BIRTH_CALL_STEPS,
   MATERNAL_NEWBORN_ALARM_SOURCE,
+  MATERNAL_WARNING_SIGNS_SOURCE,
   POSTPARTUM_ALARM_SIGNS,
   postpartumCallContext,
 } from "@/lib/baby/emergency";
@@ -68,6 +69,51 @@ export default function EmergenciaPage() {
         ))}
       </section>
 
+      {/* Alarm signs */}
+      {afterBirth ? (
+        <>
+          <BirthAlarmSection title="Señales de alarma después del parto" signs={POSTPARTUM_ALARM_SIGNS} />
+          <BirthAlarmSection title="Señales de alarma en tu bebé" signs={BABY_ALARM_SIGNS} />
+          <p className="text-xs leading-relaxed text-muted">
+            Información general basada en las{" "}
+            <a href={MATERNAL_NEWBORN_ALARM_SOURCE} className="underline" target="_blank" rel="noopener noreferrer">
+              orientaciones del MSPBS para madres y recién nacidos (2025)
+            </a>{" "}y en las{" "}
+            <a href={MATERNAL_WARNING_SIGNS_SOURCE} className="underline" target="_blank" rel="noopener noreferrer">
+              señales de alarma maternas de los CDC (2024)
+            </a>. Si algo te preocupa aunque no aparezca en esta lista, consultá.
+          </p>
+        </>
+      ) : <section className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4">
+        <Bilingual
+          as="div"
+          className="text-base font-extrabold text-ink"
+          gnClassName="mt-0.5 block text-sm font-bold italic text-ink/70"
+          text={ALARM_HEADING}
+        />
+        <ul className="mt-2 space-y-2 text-sm leading-relaxed text-ink/90">
+          {ALARM_SIGNS.map((s) => (
+            <li key={s.id} className="flex gap-2">
+              <span className="text-terracotta" aria-hidden>
+                •
+              </span>
+              <Bilingual text={s.text} />
+            </li>
+          ))}
+        </ul>
+        <Bilingual
+          as="p"
+          className="mt-3 rounded-tile bg-terracotta/10 p-3 text-sm font-semibold leading-relaxed text-ink"
+          text={GO_NOW_LINE}
+        />
+        <Link
+          href="/guias/senales-de-alarma-embarazo"
+          className="mt-3 inline-block text-sm font-medium text-petrol underline"
+        >
+          {t("emergency.readFullGuide")}
+        </Link>
+      </section>}
+
       {/* Personal contacts (local-only, editable) */}
       <ContactCard
         title={t("emergency.yourHospital")}
@@ -112,48 +158,6 @@ export default function EmergenciaPage() {
           ))}
         </ol>
       </section>
-
-      {/* Alarm signs */}
-      {afterBirth ? (
-        <>
-          <BirthAlarmSection title="Señales de alarma después del parto" signs={POSTPARTUM_ALARM_SIGNS} />
-          <BirthAlarmSection title="Señales de alarma en tu bebé" signs={BABY_ALARM_SIGNS} />
-          <p className="text-xs leading-relaxed text-muted">
-            Información general basada en las{" "}
-            <a href={MATERNAL_NEWBORN_ALARM_SOURCE} className="underline" target="_blank" rel="noopener noreferrer">
-              orientaciones del MSPBS para madres y recién nacidos (2025)
-            </a>. Si algo te preocupa aunque no aparezca en esta lista, consultá.
-          </p>
-        </>
-      ) : <section className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4">
-        <Bilingual
-          as="div"
-          className="text-base font-extrabold text-ink"
-          gnClassName="mt-0.5 block text-sm font-bold italic text-ink/70"
-          text={ALARM_HEADING}
-        />
-        <ul className="mt-2 space-y-2 text-sm leading-relaxed text-ink/90">
-          {ALARM_SIGNS.map((s) => (
-            <li key={s.id} className="flex gap-2">
-              <span className="text-terracotta" aria-hidden>
-                •
-              </span>
-              <Bilingual text={s.text} />
-            </li>
-          ))}
-        </ul>
-        <Bilingual
-          as="p"
-          className="mt-3 rounded-tile bg-terracotta/10 p-3 text-sm font-semibold leading-relaxed text-ink"
-          text={GO_NOW_LINE}
-        />
-        <Link
-          href="/guias/senales-de-alarma-embarazo"
-          className="mt-3 inline-block text-sm font-medium text-petrol underline"
-        >
-          {t("emergency.readFullGuide")}
-        </Link>
-      </section>}
 
       {/* Salud mental. Línea 155 is the MSPBS national mental-health line
           (free, 24 h), the same number already curated in

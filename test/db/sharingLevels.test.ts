@@ -349,6 +349,19 @@ describe("plan 2.2 — what the phone sends once the baby was born", () => {
     expect((await readSharingPreview())?.birth ?? "held").toBe("held");
   });
 
+  it("a phone that has not heard of Planeando, or cannot check, says nothing about the birth", async () => {
+    server.fields = SHARED;
+    server.pull = "down";
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(server.publishes).toEqual([]);
+    const { id, ...profile } = (await db().profile.toArray())[0]!;
+    const later = Date.now() + 60_000;
+    server.pull = [{ store: "profile", recordId: (profile as { uid?: string }).uid!, payload: { ...profile, mode: "planeando" }, updatedAt: later, deletedAt: null, serverUpdatedAt: later }];
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect((await db().profile.get(id!))?.mode).toBe("planeando");
+    expect(server.publishes).toEqual([]);
+  });
+
   it("undone: goes back to the week only after sync confirms this phone is current", async () => {
     server.fields = SHARED;
     server.holdsBirth = true;

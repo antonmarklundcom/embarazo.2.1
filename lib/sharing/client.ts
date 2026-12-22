@@ -100,9 +100,10 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
       const result = await publishOnce(link.accountId, birthChecked);
       if (result === "ok" || result === "failed" || result === "held") return result === "ok";
       if (result === "check-birth") {
-        // Plan 2.2: the family was told the baby was born, and this phone knows
-        // of no birth. Either she undid it, or this phone is behind. Sync
-        // settles which; until it has, nothing about a pregnancy is sent.
+        // Plan 2.2: about to say something about a birth, or the family was
+        // told of one this phone does not know. This phone may be behind (a
+        // birth recorded or undone, or "Planeando", on another one). Sync
+        // settles it; until it has, nothing is sent.
         if (birthChecked || (await syncNow({ waitForRunning: true })).outcome !== "ok") return false;
         birthChecked = true;
       }
@@ -140,7 +141,7 @@ async function readOwnSnapshot(): Promise<OwnSnapshot> {
 
 async function publishOnce(
   accountId: string,
-  /** Sync has just confirmed that this phone's pregnancy record is current. */
+  /** Sync has just confirmed that this phone's records are current. */
   birthChecked: boolean,
 ): Promise<"ok" | "again" | "check-birth" | "held" | "failed"> {
   {
@@ -166,6 +167,9 @@ async function publishOnce(
         return readSharingState(accountId)?.fields ? "again" : "held";
       }
       if (!choices.birth) return "held";
+      // Another phone may have undone the birth or switched to "Planeando":
+      // sync first, then read this phone's rows again. No sync, no message.
+      if (!birthChecked) return "check-birth";
     } else if (choices?.birth && !birthChecked) {
       return "check-birth";
     }

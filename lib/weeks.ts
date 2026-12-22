@@ -272,7 +272,7 @@ const RAW_WEEKS: RawWeek[] = [
     weightG: 1153,
     milestone:
       "Los músculos y los pulmones siguen madurando. Sus pataditas son cada vez más firmes.",
-    tip: "Si notás menos movimiento de lo habitual, no esperes: contactá hoy a tu médico/a, hospital o sanatorio, o andá a la guardia. Contar pataditas o escuchar latidos en casa no lo descarta.",
+    tip: "Si notás menos movimiento de lo habitual, no esperes: llamá o andá a la guardia ahora. Contar pataditas o escuchar latidos en casa no lo descarta.",
   },
   {
     week: 30,

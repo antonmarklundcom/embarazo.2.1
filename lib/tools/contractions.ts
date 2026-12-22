@@ -147,7 +147,7 @@ export const CONTRACTIONS_PRETERM_ALERT: BilingualText = {
  * the week is unknown. Pending clinician.
  */
 export const CONTRACTIONS_PRETERM_LINE =
-  "Antes de las 37 semanas: si tenés contracciones regulares, dolor de espalda o como de regla, o perdés líquido, llamá o andá a la guardia ahora.";
+  "Antes de las 37 semanas: si tenés contracciones regulares, dolor de espalda o como de regla, sangrado o pérdida de líquido, llamá o andá a la guardia ahora.";
 
 export function showPretermLine(completedWeeks: number | undefined): boolean {
   return completedWeeks === undefined || completedWeeks < MIN_WEEK_FOR_HINT;

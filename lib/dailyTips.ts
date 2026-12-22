@@ -41,12 +41,12 @@ export const DAILY_TIPS: DailyTip[] = [
 
   // --- Second trimester ---
   { id: "t-23", trimester: 2, text: "Aprovechá este trimestre, que muchas se sienten mejor, para organizar tus controles y estudios." },
-  { id: "t-24", trimester: 2, text: "Si aparece dolor de espalda, cuidá la postura y probá una almohada entre las rodillas al dormir." },
+  { id: "t-24", trimester: 2, text: "Si aparece dolor de espalda, cuidá la postura y probá una almohada entre las rodillas. Con contracciones, sangrado o pérdida de líquido, consultá ahora." },
   { id: "t-25", trimester: 2, text: "Empezá a hidratar la piel de la panza: no evita del todo las estrías, pero alivia la tirantez." },
   { id: "t-26", trimester: 2, text: "Cerca de las semanas 18 a 22 suele hacerse la eco morfológica. Coordiná tu turno con tiempo." },
 
   // --- Third trimester ---
-  { id: "t-27", trimester: 3, text: "Prestá atención a los movimientos del bebé. Si notás menos pataditas que de costumbre, consultá." },
+  { id: "t-27", trimester: 3, text: "Prestá atención a los movimientos del bebé. Si notás menos pataditas que de costumbre, no esperes: consultá ahora." },
   { id: "t-28", trimester: 3, text: "Empezá a preparar el bolso para el parto así no corrés a último momento." },
   { id: "t-29", trimester: 3, text: "Para la hinchazón de piernas, elevá los pies. Si es de golpe, en cara o manos, o en una sola pierna, consultá ahora." },
   { id: "t-30", trimester: 3, text: "Conocé las señales de trabajo de parto y tené claro a qué teléfono llamar y cómo llegar al hospital o sanatorio." },
@@ -55,7 +55,7 @@ export const DAILY_TIPS: DailyTip[] = [
   // --- Growth plan item 10 (2026-09-27): 72 more, pending medical review
   // (docs/decisions-needed.md). Same rules: es-PY voseo, concrete, no doses,
   // never "wait and see"; ranges match the week and trimester content. ---
-  { id: "t-32", trimester: 0, text: "Si notás sangrado, dolor fuerte, fiebre o pérdida de líquido, no esperes al próximo control: consultá ese mismo día." },
+  { id: "t-32", trimester: 0, text: "Si notás sangrado, dolor fuerte, fiebre o pérdida de líquido, no esperes al próximo control: consultá ahora." },
   { id: "t-33", trimester: 0, text: "Antes de tomar cualquier remedio, aunque sea de venta libre, consultá con tu médico/a o en la farmacia." },
   { id: "t-34", trimester: 0, text: "Los yuyos también son remedios: preguntá antes de sumarlos al mate o al tereré." },
   { id: "t-35", trimester: 0, text: "Preguntá en tu control qué vacunas te corresponden durante el embarazo según el calendario vigente." },
@@ -110,16 +110,16 @@ export const DAILY_TIPS: DailyTip[] = [
   { id: "t-84", trimester: 2, text: "Hablale y cantale al bebé: ya empieza a oír sonidos." },
   { id: "t-85", trimester: 2, text: "Si tu pareja o quien te acompaña quiere participar, invitá a esa persona a un control o a sentir las pataditas con vos." },
   { id: "t-86", trimester: 2, text: "Anotá en qué momentos del día el bebé se mueve más: te ayuda a conocer su ritmo." },
-  { id: "t-87", trimester: 2, text: "Si la panza se pone dura seguido o con dolor, contalo en tu control o consultá antes." },
+  { id: "t-87", trimester: 2, text: "Si la panza se pone dura seguido o con dolor, no esperes al control: consultá ahora." },
   { id: "t-88", trimester: 3, text: "No hace falta contar pataditas todo el día; lo importante es notar si cambia su ritmo habitual." },
   { id: "t-89", trimester: 3, text: "Las contracciones de práctica suelen ser irregulares. Si son regulares, duele la espalda o perdés líquido, consultá ahora." },
-  { id: "t-90", trimester: 3, text: "Si perdés líquido por la vagina, aunque sea poco y sin dolor, consultá." },
+  { id: "t-90", trimester: 3, text: "Si perdés líquido por la vagina, aunque sea poco y sin dolor, consultá ahora." },
   { id: "t-91", trimester: 3, text: "Antes de las 37 semanas, contracciones regulares, sangrado o pérdida de líquido necesitan atención enseguida." },
-  { id: "t-92", trimester: 3, text: "Un dolor de cabeza fuerte que no se va, visión borrosa o hinchazón de golpe en cara o manos: consultá ese mismo día." },
+  { id: "t-92", trimester: 3, text: "Un dolor de cabeza fuerte que no se va, visión borrosa o hinchazón de golpe en cara o manos: consultá ahora." },
   { id: "t-93", trimester: 3, text: "Tené listos los documentos para el parto: cédula, carné perinatal y los estudios que tengas." },
   { id: "t-94", trimester: 3, text: "Dejá pensado cómo llegar al hospital o sanatorio y quién te va a llevar, de día y de noche." },
-  { id: "t-95", trimester: 3, text: "En la app podés anotar tus contracciones para saber cada cuánto vienen." },
-  { id: "t-96", trimester: 3, text: "Si te falta el aire al acostarte, probá dormir un poco más reclinada con almohadas." },
+  { id: "t-95", trimester: 3, text: "En la app podés anotar tus contracciones. Antes de las 37 semanas no esperes a anotarlas: si son regulares, consultá ahora." },
+  { id: "t-96", trimester: 3, text: "Si te falta el aire, también al acostarte, no lo tomes como algo normal del embarazo: consultá ahora." },
   { id: "t-97", trimester: 3, text: "Preguntá en tu control si tu bebé está cabeza abajo y qué pasa si no lo está." },
   { id: "t-98", trimester: 3, text: "Conversá tu plan de parto con tu equipo: qué preferís y qué pasa si algo cambia." },
   { id: "t-99", trimester: 3, text: "Pensá quién te puede ayudar en casa en las primeras semanas después del parto." },

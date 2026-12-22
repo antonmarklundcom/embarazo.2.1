@@ -6,6 +6,7 @@ import { clampWeek, MIN_WEEK, MAX_WEEK } from "@/lib/pregnancy";
 import { MedicalReviewByline } from "@/components/MedicalReviewByline";
 import { WeekHeroImage } from "@/components/WeekHeroImage";
 import { ShareCard } from "@/components/ShareCard";
+import { WeekIndexLink } from "@/components/WeekIndexLink";
 import { WeekArticleFeed } from "@/components/WeekArticleFeed";
 import { EditorialPicture } from "@/components/EditorialPicture";
 import { perspectivesFor } from "@/lib/seed/perspectives";
@@ -187,12 +188,9 @@ function WeekNav({
       )}
       {/* A pill, not bare muted text: the top nav sits on whichever theme
           she picked, including the dark one. */}
-      <Link
-        href="/progreso"
-        className="flex min-h-[44px] items-center rounded-full bg-white/75 px-3 text-center text-[13px] font-bold text-ink backdrop-blur-sm underline-offset-4 hover:underline"
-      >
+      <WeekIndexLink className="flex min-h-[44px] items-center rounded-full bg-white/75 px-3 text-center text-[13px] font-bold text-ink backdrop-blur-sm underline-offset-4 hover:underline">
         {trimester}.º trimestre · ver todas
-      </Link>
+      </WeekIndexLink>
       {next ? (
         <Link href={`/semana/${next}`} className={chip}>
           {next} →

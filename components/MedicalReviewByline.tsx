@@ -32,8 +32,8 @@ export function MedicalReviewByline({
   if (!review) {
     return (
       <p className="text-xs text-muted">
-        Contenido informativo, no reemplaza la consulta con tu médico u
-        obstetra.
+        Todavía no lo revisó un profesional de la salud. Contenido informativo,
+        no reemplaza la consulta con tu médico u obstetra.
       </p>
     );
   }

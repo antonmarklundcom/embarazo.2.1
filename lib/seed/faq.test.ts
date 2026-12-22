@@ -69,7 +69,8 @@ describe("the answers match what the app does", () => {
     // Z2's rule as prose: never claim a review that has not happened. The
     // uncomfortable half of the answer is the half worth testing.
     const text = answer("faq-revisa-obstetra");
-    expect(text).toContain("todavía no terminamos esa revisión");
+    expect(text).toContain("todavía no lo revisó un profesional de la salud");
+    expect(text).not.toContain("lo revisa la profesional");
     expect(text).toContain("no reemplaza");
   });
 

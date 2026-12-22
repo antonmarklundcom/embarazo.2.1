@@ -12,7 +12,7 @@ import type { FaqTopic } from "@/lib/types";
 
 export const metadata: Metadata = {
   title: "Preguntas frecuentes",
-  description: `Quién ve tus datos, qué pasa si borrás la app, si hace falta una cuenta y quién revisa la información médica de ${APP_NAME}.`,
+  description: `Quién ve tus datos, qué pasa si borrás la app, si hace falta una cuenta y si un profesional revisó la información médica de ${APP_NAME}.`,
 };
 
 // BUILD-PLAN E6 — the FAQ page (feature map #29).

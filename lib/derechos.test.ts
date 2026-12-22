@@ -49,6 +49,14 @@ describe("benefits catalog", () => {
     expect(benefitsFor("no-trabaja").some((b) => b.id === "subsidio-ips")).toBe(false);
   });
 
+  it("never says a woman without IPS loses the maternity subsidy", () => {
+    // Ley 5508/2015 art. 12: with an unregistered worker the employer pays.
+    // The replacement wording waits for a lawyer.
+    for (const benefit of BENEFITS) {
+      expect(benefit.body, benefit.id).not.toMatch(/perdés el subsidio/i);
+    }
+  });
+
   it("free public care applies to everyone", () => {
     for (const situation of ["ips", "sin-ips", "no-trabaja"] as const) {
       expect(

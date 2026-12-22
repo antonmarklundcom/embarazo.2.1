@@ -40,7 +40,7 @@ import {
   StoredSnapshot,
   StoredTask,
 } from "./sharingBackend";
-import { buildSnapshot, type MemberRole } from "@/lib/sharing/fields";
+import { buildSnapshot, emptySnapshot, type MemberRole } from "@/lib/sharing/fields";
 import { SHARING_DEFAULTS, emptyExtras, type SharedExtras, type SharingPreferences } from "@/lib/sharing/levels";
 
 // BUILD-PLAN V2 — what family sharing decides, asserted.
@@ -444,7 +444,7 @@ describe("plan 2.9 — a field she left out is not shared, whoever publishes it"
 
   it("with no choice stored, both are shared as before", async () => {
     const { backend, pregnancyId } = await both();
-    expect(await readFieldChoices(backend, pregnancyId)).toEqual({ babyName: true, nextAppointmentAt: true });
+    expect(await readFieldChoices(backend, pregnancyId)).toEqual({ babyName: true, nextAppointmentAt: true, birth: false });
     for (const user of [PARTNER, FAMILY]) expect(await seenBy(backend, pregnancyId, user)).toEqual(SNAPSHOT);
   });
 
@@ -483,7 +483,7 @@ describe("plan 2.9 — a field she left out is not shared, whoever publishes it"
   it("sharing it again shows nothing until her phone publishes", async () => {
     const { backend, pregnancyId } = await both();
     await setFieldChoice(backend, pregnancyId, "babyName", false, NOW);
-    expect(await setFieldChoice(backend, pregnancyId, "babyName", true, NOW)).toEqual({ babyName: true, nextAppointmentAt: true });
+    expect(await setFieldChoice(backend, pregnancyId, "babyName", true, NOW)).toEqual({ babyName: true, nextAppointmentAt: true, birth: false });
     expect((await seenBy(backend, pregnancyId, PARTNER))?.babyName).toBeNull();
     await publishSnapshot(backend, pregnancyId, SNAPSHOT, 0);
     expect((await seenBy(backend, pregnancyId, PARTNER))?.babyName).toBe("Poroto");
@@ -516,6 +516,103 @@ describe("plan 2.9 — a field she left out is not shared, whoever publishes it"
     await expect(readSnapshotFor(broken, PARTNER, pregnancyId)).rejects.toThrow("connection lost");
     await expect(publishSnapshot(broken, pregnancyId, { ...SNAPSHOT, week: 25 }, 0)).rejects.toThrow("connection lost");
     expect(backend.snapshots.get(pregnancyId)?.week).toBe(24);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Plan 2.2 — the family learns the baby was born, only when she says so
+// ---------------------------------------------------------------------------
+
+describe("plan 2.2 — a birth reaches companions only with her yes", () => {
+  const BORN = buildSnapshot({ week: 40, dueDate: 1, nextAppointmentAt: 2, babyName: "Poroto", babyAgeWeeks: 3, now: NOW });
+  const NOTHING = emptySnapshot(NOW);
+  const pregnant = async () => {
+    const setup = await setUp({ partner: PARTNER, family: FAMILY });
+    await publishWithLevels(setup.backend, setup.pregnancyId, SNAPSHOT, ON, EXTRAS); // revision 1, weight and kicks on
+    return setup;
+  };
+  const told = async () => {
+    const setup = await pregnant();
+    await setFieldChoice(setup.backend, setup.pregnancyId, "birth", true, NOW);
+    await publishSnapshot(setup.backend, setup.pregnancyId, BORN, 1, EXTRAS, undefined, "born");
+    return setup;
+  };
+  const seen = async (backend: Backend, pregnancyId: string, user: string) => (await readSnapshotFor(backend, user, pregnancyId))!;
+
+  it("without her yes nothing is stored: companions keep what they had", async () => {
+    const { backend, pregnancyId } = await pregnant();
+    expect(await publishSnapshot(backend, pregnancyId, BORN, 1, EXTRAS, undefined, "born")).toMatchObject({ ok: true, kept: true });
+    for (const user of [PARTNER, FAMILY]) expect((await seen(backend, pregnancyId, user)).snapshot).toEqual(SNAPSHOT);
+  });
+
+  it("with it, both see born, the age in weeks and the nickname, and nothing about the pregnancy", async () => {
+    const { backend, pregnancyId } = await told();
+    for (const user of [PARTNER, FAMILY]) expect((await seen(backend, pregnancyId, user)).snapshot).toEqual(BORN);
+    expect(BORN).toMatchObject({ week: null, dueDate: null, nextAppointmentAt: null, born: true, babyAgeWeeks: 3 });
+    // Weight and kicks were a yes for the pregnancy; the levels are still on.
+    expect((await seen(backend, pregnancyId, PARTNER)).extras).toEqual(emptyExtras());
+    expect(backend.snapshots.get(pregnancyId)).toMatchObject({ sharePeso: true, weightGrams: null, kickCount: null, dueDate: null, nextAppointmentAt: null });
+    expect((await seen(backend, pregnancyId, FAMILY)).extras).toBeNull();
+  });
+
+  it("an old installed app, or a phone that has not synced, cannot bring the pregnancy back", async () => {
+    const { backend, pregnancyId } = await told();
+    for (const revision of [undefined, 1]) {
+      expect(await publishSnapshot(backend, pregnancyId, SNAPSHOT, revision, EXTRAS)).toMatchObject({ ok: true, kept: true });
+      expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toEqual(BORN);
+    }
+  });
+
+  it("an old app's level switch-off still works then", async () => {
+    const { backend, pregnancyId } = await told();
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined, emptyExtras(), { ...ON, peso: false });
+    expect((await readSharingAuthority(backend, pregnancyId)).levels.peso).toBe(false);
+  });
+
+  it("undone on purpose: back to the week, and a later birth asks her again", async () => {
+    const { backend, pregnancyId } = await told();
+    expect(await publishSnapshot(backend, pregnancyId, SNAPSHOT, 1, EXTRAS, undefined, "pregnancy")).toEqual({
+      ok: true, sharing: { revision: 1, levels: ON },
+    });
+    expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toEqual(SNAPSHOT);
+    expect((await readFieldChoices(backend, pregnancyId)).birth).toBe(false);
+    await publishSnapshot(backend, pregnancyId, BORN, 1, EXTRAS, undefined, "born");
+    expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toEqual(SNAPSHOT);
+  });
+
+  it("taken back: companions are served nothing at once, and an old app does not refill it", async () => {
+    const { backend, pregnancyId } = await told();
+    await setFieldChoice(backend, pregnancyId, "birth", false, NOW);
+    for (const user of [PARTNER, FAMILY]) expect((await seen(backend, pregnancyId, user)).snapshot).toEqual(NOTHING);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined);
+    expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toEqual(NOTHING);
+    // Saying yes again shows nothing until her phone publishes.
+    await setFieldChoice(backend, pregnancyId, "birth", true, NOW);
+    expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toEqual(NOTHING);
+    await publishSnapshot(backend, pregnancyId, BORN, 1, emptyExtras(), undefined, "born");
+    expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toEqual(BORN);
+  });
+
+  it("after the last companion left, an old app cannot show a new one a pregnancy week", async () => {
+    const { backend, pregnancyId } = await told();
+    await revokeMembership(backend, pregnancyId, PARTNER);
+    await revokeMembership(backend, pregnancyId, FAMILY);
+    expect(backend.snapshots.has(pregnancyId)).toBe(false);
+    const invite = await createInvite(backend, pregnancyId, OWNER, "family", NOW);
+    await acceptInvite(backend, invite.code, FAMILY, NOW);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined);
+    expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toBeNull();
+  });
+
+  it("a born row without a stored yes, or a value nobody writes, serves nothing", async () => {
+    const { backend, pregnancyId } = await told();
+    await backend.deleteTask(pregnancyId, "#share:birth");
+    expect((await seen(backend, pregnancyId, FAMILY)).snapshot).toEqual(NOTHING);
+    await setFieldChoice(backend, pregnancyId, "birth", true, NOW);
+    for (const week of [-3, 0, 46, 999, 1261, 5000]) {
+      backend.snapshots.get(pregnancyId)!.week = week;
+      expect((await seen(backend, pregnancyId, PARTNER)).snapshot, String(week)).toEqual(NOTHING);
+    }
   });
 });
 

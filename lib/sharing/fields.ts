@@ -65,6 +65,13 @@ export interface CompanionSnapshot {
   nextAppointmentAt: number | null;
   /** The baby's nickname, if the owner gave one (B2). */
   babyName: string | null;
+  /**
+   * Plan 2.2 — the baby was born, and she chose to tell her companions. The
+   * fields of a pregnancy (week, due date, control) are then null.
+   */
+  born: boolean;
+  /** Completed weeks since the birth, as of the last publish. Never the date. */
+  babyAgeWeeks: number | null;
   /** When the owner's device last published this. */
   updatedAt: number;
 }
@@ -74,6 +81,8 @@ export const COMPANION_FIELDS = [
   "dueDate",
   "nextAppointmentAt",
   "babyName",
+  "born",
+  "babyAgeWeeks",
   "updatedAt",
 ] as const satisfies readonly (keyof CompanionSnapshot)[];
 
@@ -98,7 +107,14 @@ export const FORBIDDEN_COMPANION_FIELDS = [
   "allergies",
   "clinical",
   "cycles",
+  // Plan 2.2: companions get "born" and an age in weeks, never the date.
+  "birthDate",
 ] as const;
+
+/** Nothing shared. */
+export function emptySnapshot(updatedAt: number): CompanionSnapshot {
+  return { week: null, dueDate: null, nextAppointmentAt: null, babyName: null, born: false, babyAgeWeeks: null, updatedAt };
+}
 
 /**
  * Build a snapshot from the owner's local data.
@@ -111,12 +127,18 @@ export function buildSnapshot(input: {
   dueDate: number | null;
   nextAppointmentAt: number | null;
   babyName: string | null;
+  /** Plan 2.2: completed weeks since the birth. Set only once the baby was born. */
+  babyAgeWeeks?: number;
   now: number;
 }): CompanionSnapshot {
+  const born = input.babyAgeWeeks !== undefined;
   return {
-    week: input.week,
-    dueDate: input.dueDate,
-    nextAppointmentAt: input.nextAppointmentAt,
+    // After the birth nothing about the pregnancy is sent any more.
+    week: born ? null : input.week,
+    dueDate: born ? null : input.dueDate,
+    nextAppointmentAt: born ? null : input.nextAppointmentAt,
+    born,
+    babyAgeWeeks: input.babyAgeWeeks ?? null,
     // An empty string is not a name; store null so the companion view falls
     // back to "tu bebé" rather than rendering a blank.
     babyName: input.babyName?.trim() ? input.babyName.trim() : null,

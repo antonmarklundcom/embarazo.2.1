@@ -1,7 +1,8 @@
 "use client";
 
 import { db, notDeleted } from "@/lib/db";
-import { accountHeaders, ensureAccountLink } from "@/lib/sync/client";
+import { accountHeaders, ensureAccountLink, syncNow } from "@/lib/sync/client";
+import { babyAge } from "@/lib/baby/age";
 import { getCurrentWeek } from "@/lib/pregnancy";
 import {
   buildSnapshot,
@@ -10,7 +11,8 @@ import {
   type SharedTask,
 } from "./fields";
 import type { CheerId } from "./cheers";
-import { NOTHING_OPTIONAL, applyFieldChoices, parseFieldChoices, type FieldChoices, type OptionalField } from "./choices";
+import { MAX_BABY_AGE_WEEKS, type PublishPhase } from "./birth";
+import { NOTHING_OPTIONAL, applyFieldChoices, parseFieldChoices, type ChoiceField, type FieldChoices } from "./choices";
 import {
   SHARING_DEFAULTS,
   SHARING_LEVELS,
@@ -75,7 +77,7 @@ export interface SharedView {
 /**
  * Build the snapshot from local data and send it.
  *
- * Reads only the four fields it publishes. It deliberately does not take a
+ * Reads only the fields it publishes. It deliberately does not take a
  * whole profile and pick fields out of it — the call site cannot accidentally
  * widen what gets sent, because there is nothing wider in scope.
  */
@@ -90,34 +92,59 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
     if (link.status !== "linked") return false;
     // 0.7: a switch-off the server has not confirmed goes first, always.
     await flushPendingSharing();
-    const first = await publishOnce(link.accountId);
-    if (first !== "again") return first === "ok";
     // Stale revision: the 409 carried the server's levels (now stored), so
     // republish once with what the CURRENT levels allow. Plan 2.9: the same
     // when this phone did not know her field choices and has just learned them.
-    return (await publishOnce(link.accountId)) === "ok";
+    let birthChecked = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const result = await publishOnce(link.accountId, birthChecked);
+      if (result === "ok" || result === "failed" || result === "held") return result === "ok";
+      if (result === "check-birth") {
+        // Plan 2.2: about to say something about a birth, or the family was
+        // told of one this phone does not know. This phone may be behind (a
+        // birth recorded or undone, or "Planeando", on another one). Sync
+        // settles it; until it has, nothing is sent.
+        if (birthChecked || (await syncNow({ waitForRunning: true })).outcome !== "ok") return false;
+        birthChecked = true;
+      }
+    }
+    return false;
   } catch {
     // No account, offline, or sharing not configured. All ordinary.
     return false;
   }
 }
 
+interface OwnSnapshot {
+  snapshot: CompanionSnapshot;
+  /** She recorded a birth on this phone (or it arrived through sync). */
+  born: boolean;
+  planning: boolean;
+}
+
 /** The snapshot as this phone has it, before her choices. The preview and the publish both start here. */
-async function readOwnSnapshot(): Promise<CompanionSnapshot> {
+async function readOwnSnapshot(): Promise<OwnSnapshot> {
   const profile = notDeleted(await db().profile.toArray())[0];
   const pregnancy = notDeleted(await db().pregnancy.toArray())[0];
-  return buildSnapshot({
+  const birthDate = typeof pregnancy?.birthDate === "number" ? pregnancy.birthDate : undefined;
+  const snapshot = buildSnapshot({
     week: pregnancy?.lmpDate ? getCurrentWeek(pregnancy.lmpDate) : null,
     dueDate: pregnancy?.dueDate ?? null,
     nextAppointmentAt: profile?.nextAppointment ?? null,
     babyName: firstBabyName(profile),
+    // The date itself stops here: only whole weeks go any further.
+    babyAgeWeeks: birthDate === undefined ? undefined : Math.min(MAX_BABY_AGE_WEEKS, babyAge(birthDate).weeks),
     now: Date.now(),
   });
+  return { snapshot, born: birthDate !== undefined, planning: profile?.mode === "planeando" };
 }
 
-async function publishOnce(accountId: string): Promise<"ok" | "again" | "failed"> {
+async function publishOnce(
+  accountId: string,
+  /** Sync has just confirmed that this phone's records are current. */
+  birthChecked: boolean,
+): Promise<"ok" | "again" | "check-birth" | "held" | "failed"> {
   {
-
     // K3, then 0.7. The device applies the levels too, so a value whose level
     // is off never leaves the phone. The levels it applies are the SERVER's,
     // as last confirmed, minus any switch-off still pending; with none known
@@ -126,12 +153,30 @@ async function publishOnce(accountId: string): Promise<"ok" | "again" | "failed"
     const known = readSharingState(accountId);
     const state = known && known.revision !== UNKNOWN_REVISION ? known : null;
     const preferences = state ? withPendingOff(state.levels, state.pendingOff) : { ...SHARING_DEFAULTS };
-    const extras = applyLevels(preferences, await readShareableExtras());
     // Plan 2.9: a field she left out never leaves the phone either, and one
     // whose choice this phone does not know yet counts as left out.
     const choices = known?.fields ?? null;
     const own = await readOwnSnapshot();
-    const snapshot = applyFieldChoices(choices ?? NOTHING_OPTIONAL, own);
+    if (own.born) {
+      // Plan 2.2: in "Planeando" nothing is said about a birth, or about the
+      // pregnancy before it. Companions keep what they last had.
+      if (own.planning) return "held";
+      if (!choices) {
+        // Whether she agreed to share the birth is unknown here: ask first.
+        await fetchSharedViews();
+        return readSharingState(accountId)?.fields ? "again" : "held";
+      }
+      if (!choices.birth) return "held";
+      // Another phone may have undone the birth or switched to "Planeando":
+      // sync first, then read this phone's rows again. No sync, no message.
+      if (!birthChecked) return "check-birth";
+    } else if (choices?.birth && !birthChecked) {
+      return "check-birth";
+    }
+    const phase: PublishPhase | undefined = own.born ? "born" : birthChecked && !own.planning ? "pregnancy" : undefined;
+    const snapshot = applyFieldChoices(choices ?? NOTHING_OPTIONAL, own.snapshot);
+    // Plan 2.2: her levels were a yes for the pregnancy, not for after it.
+    const extras = own.born ? emptyExtras() : applyLevels(preferences, await readShareableExtras());
 
     const res = await fetch(URL_PATH, {
       method: "POST",
@@ -139,17 +184,20 @@ async function publishOnce(accountId: string): Promise<"ok" | "again" | "failed"
       cache: "no-store",
       body: JSON.stringify({
         action: "publish",
-        ...withoutUpdatedAt(snapshot),
+        ...onTheWire(snapshot),
+        ...(phase ? { phase } : {}),
         revision: state?.revision ?? 0,
         extras,
       }),
     });
     if (res.ok) {
-      await rememberServerLevels(accountId, await res.json(), state);
+      const body = (await res.json()) as { kept?: unknown } | null;
+      await rememberServerLevels(accountId, body, state);
+      if (body?.kept === true) return own.born ? "held" : "check-birth";
       if (choices) return "ok";
       // First contact: this publish left the optional fields out. Send them
       // now if the server says she shares them and there is a value to send.
-      const learned = applyFieldChoices(readSharingState(accountId)?.fields ?? NOTHING_OPTIONAL, own);
+      const learned = applyFieldChoices(readSharingState(accountId)?.fields ?? NOTHING_OPTIONAL, own.snapshot);
       return learned.babyName !== null || learned.nextAppointmentAt !== null ? "again" : "ok";
     }
     if (res.status === 409) {
@@ -476,6 +524,12 @@ export interface SharingPreview {
   extras: SharedExtras;
   levels: SharingPreferences;
   fields: FieldChoices;
+  /**
+   * Plan 2.2. `none`: no birth recorded. `told`: companions are served the
+   * birth. `untold`: recorded, she has not agreed to share it, and nothing new
+   * is sent. `held`: recorded, but in "Planeando" nothing new is sent.
+   */
+  birth: "none" | "told" | "untold" | "held";
 }
 
 /**
@@ -487,21 +541,25 @@ export async function readSharingPreview(): Promise<SharingPreview | null> {
   const state = accountId ? readSharingState(accountId) : null;
   if (!state?.fields) return null;
   const levels = withPendingOff(state.levels, state.pendingOff);
+  const own = await readOwnSnapshot();
   return {
-    snapshot: applyFieldChoices(state.fields, await readOwnSnapshot()),
-    extras: applyLevels(levels, await readShareableExtras()),
+    snapshot: applyFieldChoices(state.fields, own.snapshot),
+    // The server serves none of these after the birth.
+    extras: own.born ? emptyExtras() : applyLevels(levels, await readShareableExtras()),
     levels,
+    birth: !own.born ? "none" : own.planning ? "held" : state.fields.birth ? "told" : "untold",
     fields: state.fields,
   };
 }
 
 /**
- * Leave a field out, or share it again. The server's answer is what counts:
+ * Leave a field out, or share it again (plan 2.2: or say yes to telling them
+ * about the birth, or take that back). The server's answer is what counts:
  * without it nothing changes, and the switch goes on showing what companions
  * still see. Nothing is queued, so an old request can never replay later.
  */
 export async function switchSharedField(
-  field: OptionalField,
+  field: ChoiceField,
   shared: boolean,
 ): Promise<"done" | "needs-connection" | "account-mismatch" | "failed"> {
   try {
@@ -575,9 +633,13 @@ export async function readSharingPreferences(): Promise<SharingPreferences> {
   }
 }
 
-/** `updatedAt` is stamped by the server; sending it would be a 400. */
-function withoutUpdatedAt(snapshot: CompanionSnapshot) {
+/**
+ * `updatedAt` is stamped by the server; sending it would be a 400. `born`
+ * travels as `phase`, and the age only with it.
+ */
+function onTheWire(snapshot: CompanionSnapshot) {
   return {
+    ...(snapshot.babyAgeWeeks === null ? {} : { babyAgeWeeks: snapshot.babyAgeWeeks }),
     week: snapshot.week,
     dueDate: snapshot.dueDate,
     nextAppointmentAt: snapshot.nextAppointmentAt,

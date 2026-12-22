@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 
 import { formatAppointment } from "@/lib/appointments";
 import { INVITATION_PREVIEW_COPY as COPY, SHARING_LEVELS_COPY } from "@/lib/i18n/es-PY/compartir";
-import { OPTIONAL_FIELDS, type OptionalField } from "@/lib/sharing/choices";
+import { babyAgeInWeeks, TELL_FAMILY_COPY } from "@/lib/i18n/es-PY/nacimiento";
+import { OPTIONAL_FIELDS, type ChoiceField, type OptionalField } from "@/lib/sharing/choices";
 import { readSharingPreview, switchSharedField, type SharingPreview } from "@/lib/sharing/client";
 import type { CompanionSnapshot } from "@/lib/sharing/fields";
 
@@ -15,13 +16,20 @@ import type { CompanionSnapshot } from "@/lib/sharing/fields";
 // key for every field of `CompanionSnapshot`, so a field added there without a
 // row here does not compile.
 
-const SHOWN: Record<keyof CompanionSnapshot, ((snapshot: CompanionSnapshot) => string | null) | "footnote"> = {
+type Show = (snapshot: CompanionSnapshot) => string | null;
+const SHOWN: Record<Exclude<keyof CompanionSnapshot, "updatedAt">, Show> & { updatedAt: "footnote" } = {
   week: (s) => (s.week ? String(s.week) : null),
   dueDate: (s) => (s.dueDate ? formatAppointment(s.dueDate) : null),
   nextAppointmentAt: (s) => (s.nextAppointmentAt ? formatAppointment(s.nextAppointmentAt) : null),
   babyName: (s) => s.babyName,
+  born: () => COPY.yes,
+  babyAgeWeeks: (s) => (s.babyAgeWeeks === null ? null : babyAgeInWeeks(s.babyAgeWeeks)),
   updatedAt: "footnote",
 };
+
+/** A pregnancy and a birth are never served together, so neither are their rows. */
+const PREGNANCY_ONLY: readonly (keyof CompanionSnapshot)[] = ["week", "dueDate", "nextAppointmentAt"];
+const BIRTH_ONLY: readonly (keyof CompanionSnapshot)[] = ["born", "babyAgeWeeks"];
 
 function isOptional(field: keyof CompanionSnapshot): field is OptionalField {
   return (OPTIONAL_FIELDS as readonly string[]).includes(field);
@@ -38,10 +46,10 @@ function Row({ label, value, muted }: { label: string; value: string; muted: boo
 
 function SnapshotRows({ preview }: { preview: SharingPreview }) {
   const { snapshot, fields } = preview;
+  const hidden = snapshot.born ? PREGNANCY_ONLY : BIRTH_ONLY;
   return (Object.keys(SHOWN) as (keyof CompanionSnapshot)[]).map((field) => {
-    const show = SHOWN[field];
-    if (show === "footnote" || field === "updatedAt") return null;
-    const value = show(snapshot);
+    if (field === "updatedAt" || hidden.includes(field)) return null;
+    const value = SHOWN[field](snapshot);
     const leftOut = isOptional(field) && !fields[field];
     return (
       <Row key={field} label={COPY[field]} value={value ?? (leftOut ? COPY.leftOut : COPY.empty)} muted={value === null} />
@@ -89,13 +97,13 @@ export function InvitationPreview({
     };
   }, [refreshKey, ready]);
 
-  async function toggle(field: OptionalField, shared: boolean) {
+  async function toggle(field: ChoiceField, shared: boolean) {
     setBusy(true);
     setMessage("");
     const result = await switchSharedField(field, shared);
     setPreview(await readSharingPreview().catch(() => null));
     setBusy(false);
-    if (result === "done") setMessage(shared ? "" : COPY.doneOff);
+    if (result === "done") setMessage(shared ? (field === "birth" ? TELL_FAMILY_COPY.done : "") : COPY.doneOff);
     else if (result === "needs-connection") setMessage(COPY.needsConnection);
     else setMessage(result === "account-mismatch" ? SHARING_LEVELS_COPY.accountMismatch : SHARING_LEVELS_COPY.failed);
   }
@@ -108,16 +116,27 @@ export function InvitationPreview({
     );
   }
 
+  // Plan 2.2: recorded but not told (or in "Planeando"): nothing new is sent,
+  // so there are no rows to preview, only what is true.
+  const quiet = preview.birth === "untold" || preview.birth === "held";
+  const switches: ChoiceField[] = preview.birth === "none"
+    ? [...OPTIONAL_FIELDS]
+    : [...(preview.birth === "untold" || preview.fields.birth ? (["birth"] as const) : []), "babyName"];
+
   return (
     <section aria-label={COPY.title} className="mt-3 rounded-tile border border-line bg-cream p-3">
       <h3 className="text-sm font-extrabold text-ink">{COPY.title}</h3>
+      {quiet ? (
+        <p className="mt-2 rounded-tile bg-white p-3 text-sm leading-relaxed text-ink">{COPY.nothingNew}</p>
+      ) : (
+      <>
       <p className="mt-0.5 text-xs leading-relaxed text-muted">{COPY.intro}</p>
 
       <section aria-label={COPY.partnerTitle} className="mt-3 rounded-tile bg-white p-3">
         <h4 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">{COPY.partnerTitle}</h4>
         <dl className="mt-2 space-y-1 text-sm">
           <SnapshotRows preview={preview} />
-          <ExtraRows preview={preview} />
+          {preview.birth === "none" && <ExtraRows preview={preview} />}
         </dl>
         <p className="mt-2 text-xs leading-relaxed text-muted">{COPY.partnerExtra}</p>
       </section>
@@ -128,10 +147,12 @@ export function InvitationPreview({
           <SnapshotRows preview={preview} />
         </dl>
       </section>
+      </>
+      )}
 
       <h4 className="mt-3 text-sm font-extrabold text-ink">{COPY.switchesTitle}</h4>
       <ul className="mt-2 space-y-2">
-        {OPTIONAL_FIELDS.map((field) => {
+        {switches.map((field) => {
           const on = preview.fields[field];
           return (
             <li key={field}>

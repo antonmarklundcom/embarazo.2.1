@@ -9,6 +9,7 @@ import {
   FoodEntrySchema,
   WeeklyLineSchema,
   FamilyLineSchema,
+  AfterBirthHelpSchema,
   ConversationCardSchema,
   DailyQuestionSchema,
   ComparisonSchema,
@@ -109,6 +110,19 @@ const checks: Check[] = [];
       Array.isArray(file.items) ? file.items : [],
       FamilyLineSchema,
       (entry) => String(entry.week),
+    ),
+  );
+}
+{
+  // Help for the family after the birth (lib/seed/py/, country-tagged file).
+  // Keyed by the first week of its band.
+  const file = readJson("lib/seed/py/afterBirthHelp.json") as { items?: unknown[] };
+  checks.push(
+    validateContentArray(
+      "lib/seed/py/afterBirthHelp.json",
+      Array.isArray(file.items) ? file.items : [],
+      AfterBirthHelpSchema,
+      (entry) => String(entry.fromWeek),
     ),
   );
 }

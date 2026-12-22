@@ -142,7 +142,7 @@ describe.skipIf(!mysqlEnabled)("sharing on a real database", () => {
   it("0.7: switching a level off clears the stored value in the same change", async () => {
     const preg = await sharing.ensurePregnancyForOwner(real(), "owner-off", Date.now());
     await sharing.changeSharingLevels(real(), preg, 0, { peso: true, pataditas: false, fotos: false });
-    await sharing.publishSnapshot(real(), preg, { week: 20, dueDate: null, nextAppointmentAt: null, babyName: null, updatedAt: 1 }, 1,
+    await sharing.publishSnapshot(real(), preg, { week: 20, dueDate: null, nextAppointmentAt: null, babyName: null, born: false, babyAgeWeeks: null, updatedAt: 1 }, 1,
       { weightGrams: 60_000, weightAt: 1, kickCount: null, kickAt: null });
     await sharing.changeSharingLevels(real(), preg, 1, { peso: false, pataditas: false, fotos: false });
     const row = await real().findSnapshot(preg);
@@ -171,7 +171,7 @@ describe.skipIf(!mysqlEnabled)("sharing on a real database", () => {
   it("fix round 1, finding 6: a legacy publish moves a level toward OFF only", async () => {
     const preg = await sharing.ensurePregnancyForOwner(real(), "owner-legacy-off", Date.now());
     await sharing.changeSharingLevels(real(), preg, 0, { peso: true, pataditas: false, fotos: false });
-    await sharing.publishSnapshot(real(), preg, { week: 20, dueDate: null, nextAppointmentAt: null, babyName: null, updatedAt: 1 }, undefined,
+    await sharing.publishSnapshot(real(), preg, { week: 20, dueDate: null, nextAppointmentAt: null, babyName: null, born: false, babyAgeWeeks: null, updatedAt: 1 }, undefined,
       undefined, { peso: false, pataditas: true, fotos: true });
     expect(await sharing.readSharingAuthority(real(), preg)).toEqual({ revision: 2, levels: { peso: false, pataditas: false, fotos: false } });
   });

@@ -2,6 +2,7 @@
 
 import { db, notDeleted } from "@/lib/db";
 import { refreshWeeklyTips } from "@/lib/push/client";
+import { publishCompanionSnapshot } from "@/lib/sharing/client";
 import { isValidBirthDate, localDay } from "./age";
 
 // Growth plan item 9 ("Ya nació") — the only writers of `Pregnancy.birthDate`.
@@ -25,6 +26,9 @@ export async function recordBirth(birthDate: number, now: number = Date.now()): 
   // G3: the queued "semana nueva" pokes become baby-age ones right away.
   // Fire and forget: without push, or offline, it does nothing.
   void refreshWeeklyTips();
+  // Plan 2.2: sends the age only if she already agreed to share the birth
+  // (a corrected date); a first recording sends nothing and asks her on Hoy.
+  void publishCompanionSnapshot();
   return true;
 }
 
@@ -34,4 +38,6 @@ export async function clearBirth(): Promise<void> {
   if (!pregnancy?.id) return;
   await db().pregnancy.update(pregnancy.id, { birthDate: undefined, birthRecordedAt: undefined });
   void refreshWeeklyTips();
+  // If companions were told, this takes it back (after sync has the change).
+  void publishCompanionSnapshot();
 }

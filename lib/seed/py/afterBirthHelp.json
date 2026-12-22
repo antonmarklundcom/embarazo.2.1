@@ -1,0 +1,13 @@
+{
+  "lang": "es-PY",
+  "items": [
+    { "fromWeek": 0, "toWeek": 0, "pareja": "Cuidá la puerta y el teléfono: avisá vos a la familia, acordá con ella quién viene y cuándo, y que las visitas sean cortas.", "familia": "Las visitas pueden esperar unos días. Una olla de comida lista en la puerta y un mensaje que no pida respuesta ayudan más." },
+    { "fromWeek": 1, "toWeek": 1, "pareja": "Encargate de la casa sin preguntar qué hace falta: platos, ropa, mandados. Que ella no tenga que organizar la ayuda.", "familia": "Antes de ir, pregunten si es buen momento. Y si van, laven los platos o tiendan la ropa antes de alzar al bebé." },
+    { "fromWeek": 2, "toWeek": 2, "pareja": "Juntá en una carpeta los papeles del bebé y mirá con ella qué trámite falta. Hacé vos las filas que se puedan hacer sin ella.", "familia": "Ofrézcanse para algo concreto: el mercado del sábado, la ropa de una tanda, llevar a un hermano a la plaza." },
+    { "fromWeek": 3, "toWeek": 3, "pareja": "Preguntale cómo está ella, no solo cómo está el bebé. Y escuchá la respuesta entera, sin buscar una solución enseguida.", "familia": "Si ella cuenta cómo lo está viviendo, escuchen sin comparar. Un «estoy con vos» vale más que un consejo." },
+    { "fromWeek": 4, "toWeek": 5, "pareja": "Armen turnos para que cada uno tenga un rato propio en el día: una ducha larga, una siesta, una vuelta a la manzana.", "familia": "Las ayudas del principio suelen terminarse justo ahora. Vuelvan a preguntar qué día les sirve que lleven comida." },
+    { "fromWeek": 6, "toWeek": 7, "pareja": "Hacé algo chico por ella que no tenga que ver con el bebé: su merienda preferida, una charla sin apuro, un rato de silencio.", "familia": "Si hay hermanos mayores, inviten a cada uno a hacer algo solo con ustedes. También para ellos cambió la casa." },
+    { "fromWeek": 8, "toWeek": 12, "pareja": "Repartan de nuevo las tareas de la casa. Lo que acordaron antes del nacimiento quizás ya no les sirve, y se puede cambiar.", "familia": "Pregúntenle cómo prefiere que ayuden ahora. Respeten su manera de hacer las cosas, aunque ustedes las harían distinto." },
+    { "fromWeek": 13, "toWeek": 260, "pareja": "Guarden un momento de la semana para ustedes dos, aunque sea media hora en el patio. Pedile a alguien de confianza que esté con el bebé.", "familia": "Sigan cerca sin esperar una ocasión especial: un mensaje, una tarde de compañía, una comida compartida cuando ella quiera." }
+  ]
+}

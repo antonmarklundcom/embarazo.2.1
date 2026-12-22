@@ -300,7 +300,11 @@ export const invites = mysqlTable(
  */
 export const companionSnapshots = mysqlTable("companionSnapshots", {
   pregnancyId: varchar("pregnancyId", { length: 64 }).primaryKey(),
-  /** Friendly 1-based week (DECISIONS.md B3), not completed weeks. */
+  /**
+   * Friendly 1-based week (DECISIONS.md B3), not completed weeks. Plan 2.2:
+   * values outside 1–45 are the server's own (born, withdrawn); read and write
+   * them only through lib/sharing/birth.ts.
+   */
   week: int("week"),
   dueDate: bigint("dueDate", { mode: "number" }),
   nextAppointmentAt: bigint("nextAppointmentAt", { mode: "number" }),
@@ -360,7 +364,11 @@ export const companionTasks = mysqlTable(
   {
     id: varchar("id", { length: 64 }).primaryKey(),
     pregnancyId: varchar("pregnancyId", { length: 64 }).notNull(),
-    /** A key from lib/checklists.ts. Never a label, never free text. */
+    /**
+     * A key from lib/checklists.ts. Never a label, never free text. Or one of
+     * the reserved `#` keys that hold her sharing choices (plans 2.9 and 2.2,
+     * lib/sharing/choices.ts), which no client can name.
+     */
     itemKey: varchar("itemKey", { length: 64 }).notNull(),
     /** Epoch ms when the pareja ticked it, or null. */
     doneAt: bigint("doneAt", { mode: "number" }),

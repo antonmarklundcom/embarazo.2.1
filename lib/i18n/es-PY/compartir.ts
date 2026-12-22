@@ -28,6 +28,13 @@ export const INVITATION_PREVIEW_COPY = {
   dueDate: "Fecha probable de parto",
   nextAppointmentAt: "Próximo control",
   babyName: "Apodo del bebé",
+  // Plan 2.2 — after the birth.
+  born: "Ya nació",
+  yes: "Sí",
+  babyAgeWeeks: "Edad del bebé",
+  birth: "Que tu bebé ya nació",
+  nothingNew:
+    "Registraste que tu bebé nació. Por ahora no les mandamos nada nuevo, ni del embarazo ni del nacimiento.",
   weight: "Tu último peso",
   kicks: "Tus últimas pataditas",
   /** The value for a field she left out. */
@@ -43,6 +50,10 @@ export const INVITATION_PREVIEW_COPY = {
     nextAppointmentAt: {
       on: "Lo ven tu pareja y tu familia, y pueden decirte que te acompañan.",
       off: "No lo ve nadie más que vos.",
+    },
+    birth: {
+      on: "Tu pareja y tu familia ven que nació y cuántas semanas tiene. La fecha no.",
+      off: "No se lo contamos a nadie.",
     },
   },
   unknown: "Todavía no pudimos comprobar qué se comparte. Con internet, volvé a abrir esta pantalla.",

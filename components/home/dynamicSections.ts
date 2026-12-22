@@ -59,6 +59,9 @@ export const MedicalReviewByline = dynamic(() =>
 export const CheersCard = dynamic(() =>
   import("@/components/CheersCard").then((m) => m.CheersCard),
 );
+export const TellFamilyCard = dynamic(() =>
+  import("@/components/baby/TellFamilyCard").then((m) => m.TellFamilyCard),
+);
 export const FamilyCard = dynamic(() =>
   import("@/components/FamilyCard").then((m) => m.FamilyCard),
 );

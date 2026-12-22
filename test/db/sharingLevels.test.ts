@@ -29,7 +29,11 @@ interface Fake {
   publishes: Record<string, unknown>[];
   online: boolean;
   /** Plan 2.9: her field choices, or undefined for a server that never mentions them. */
-  fields?: { babyName: boolean; nextAppointmentAt: boolean };
+  fields?: { babyName: boolean; nextAppointmentAt: boolean; birth?: boolean };
+  /** Plan 2.2: the server holds a birth, so a publish that says nothing about one is kept out. */
+  holdsBirth?: boolean;
+  /** What a pull returns; "down" answers 500. */
+  pull?: unknown[] | "down";
   /** Answer set-levels with an F01 account-mismatch 409. */
   mismatch: boolean;
 }
@@ -44,7 +48,11 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
   if (!server.online) throw new TypeError("offline");
   const url = new URL(String(input), "http://app.test");
   if (url.pathname === "/api/v1/auth-status") return json({ signedIn: true, accountId: ME, accountRequired: true, providers: [] });
-  if (url.pathname === "/api/v1/sync") return json({ records: [], serverTime: Date.now(), accountId: ME });
+  if (url.pathname === "/api/v1/sync") {
+    if (server.pull === "down") return json({ error: "?" }, 500);
+    const push = init?.method === "POST" ? (JSON.parse(String(init.body)) as { records: { store: string; recordId: string }[] }).records : [];
+    return json({ records: server.pull ?? [], results: push.map((r) => ({ store: r.store, recordId: r.recordId, outcome: "accepted" })), serverTime: Date.now(), accountId: ME });
+  }
   if (url.pathname !== "/api/v1/sharing") return json({ error: "?" }, 404);
   if (!init?.method || init.method === "GET") {
     return json({ views: [{ pregnancyId: PREGNANCY, role: "owner", snapshot: null, members: [], sharing: sharing(), fields: server.fields }] });
@@ -65,7 +73,8 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
   if (body.action === "publish") {
     server.publishes.push(body);
     if (body.revision !== server.revision) return json({ ok: false, reason: "revision-conflict", sharing: sharing(), fields: server.fields, pregnancyId: PREGNANCY }, 409);
-    return json({ ok: true, sharing: sharing(), fields: server.fields, pregnancyId: PREGNANCY });
+    const kept = body.phase === "born" ? !server.fields?.birth : server.holdsBirth && body.phase !== "pregnancy";
+    return json({ ok: true, sharing: sharing(), fields: server.fields, pregnancyId: PREGNANCY, ...(kept ? { kept: true } : {}) });
   }
   return json({ error: "?" }, 400);
 }
@@ -289,6 +298,117 @@ describe("plan 2.9 — the phone sends an optional field only when she shares it
     server.fields = { babyName: false, nextAppointmentAt: true };
     await publishCompanionSnapshot();
     expect(await switchSharingLevel("peso", false)).toBe("done");
-    expect((await readSharingPreview())?.fields).toEqual({ babyName: false, nextAppointmentAt: true });
+    expect((await readSharingPreview())?.fields).toEqual({ babyName: false, nextAppointmentAt: true, birth: false });
+  });
+});
+
+describe("plan 2.2 — what the phone sends once the baby was born", () => {
+  const DAY = 86_400_000;
+  const BIRTH = new Date(new Date().setHours(0, 0, 0, 0) - 23 * DAY).getTime(); // 3 weeks and 2 days
+  const LMP = BIRTH - 275 * DAY;
+  const SHARED = { babyName: true, nextAppointmentAt: true, birth: true };
+  const row = async () => (await db().pregnancy.toArray())[0]!;
+  const phases = () => server.publishes.map((p) => p.phase);
+
+  beforeEach(async () => {
+    const profile = (await db().profile.toArray())[0]!;
+    await db().profile.update(profile.id!, { nextAppointment: Date.now() + 5 * DAY, babies: [{ name: "Silvia" }] } as never);
+    await db().pregnancy.add({ lmpDate: LMP, dueDate: LMP + 280 * DAY, birthDate: BIRTH, birthRecordedAt: Date.now() } as never);
+  });
+
+  it("she has not said yes: nothing at all is sent, whether or not the phone knew that", async () => {
+    server.fields = { ...SHARED, birth: false };
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(server.publishes).toEqual([]);
+    expect(await readSharingPreview()).toMatchObject({ birth: "untold", snapshot: { born: false, week: null, babyName: null } });
+  });
+
+  it("a server that does not say: nothing is sent", async () => {
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(server.publishes).toEqual([]);
+  });
+
+  it("her yes sends the age in weeks; no date, week, control, weight or kicks leaves the phone", async () => {
+    server.fields = { ...SHARED, birth: false };
+    await publishCompanionSnapshot();
+    expect(await switchSharedField("birth", true)).toBe("done");
+    expect(server.publishes).toEqual([{
+      action: "publish", phase: "born", babyAgeWeeks: 3, babyName: "Silvia", week: null, dueDate: null, nextAppointmentAt: null,
+      revision: 3, extras: { weightGrams: null, weightAt: null, kickCount: null, kickAt: null },
+    }]);
+    expect(await readSharingPreview()).toMatchObject({ birth: "told", snapshot: { born: true, babyAgeWeeks: 3, babyName: "Silvia" } });
+  });
+
+  it("in Planeando nothing is sent, even with her earlier yes", async () => {
+    server.fields = SHARED;
+    const profile = (await db().profile.toArray())[0]!;
+    await db().profile.update(profile.id!, { mode: "planeando" } as never);
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(server.publishes).toEqual([]);
+    expect((await readSharingPreview())?.birth ?? "held").toBe("held");
+  });
+
+  it("a phone that has not heard of Planeando, or cannot check, says nothing about the birth", async () => {
+    server.fields = SHARED;
+    server.pull = "down";
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(server.publishes).toEqual([]);
+    const { id, ...profile } = (await db().profile.toArray())[0]!;
+    const later = Date.now() + 60_000;
+    server.pull = [{ store: "profile", recordId: (profile as { uid?: string }).uid!, payload: { ...profile, mode: "planeando" }, updatedAt: later, deletedAt: null, serverUpdatedAt: later }];
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect((await db().profile.get(id!))?.mode).toBe("planeando");
+    expect(server.publishes).toEqual([]);
+  });
+
+  it("undone: goes back to the week only after sync confirms this phone is current", async () => {
+    server.fields = SHARED;
+    server.holdsBirth = true;
+    await db().pregnancy.update((await row()).id!, { birthDate: undefined, birthRecordedAt: undefined });
+    server.pull = "down";
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(phases()).not.toContain("pregnancy");
+    server.pull = [];
+    expect(await publishCompanionSnapshot()).toBe(true);
+    expect(phases().at(-1)).toBe("pregnancy");
+    expect(server.publishes.at(-1)).toMatchObject({ week: expect.any(Number) });
+    expect(server.publishes.at(-1)).not.toHaveProperty("babyAgeWeeks");
+  });
+
+  it("a second phone that had not synced learns of the birth first, and sends that instead of a week", async () => {
+    server.fields = SHARED;
+    server.holdsBirth = true;
+    const current = await row();
+    const { id, ...payload } = current;
+    const uid = (current as { uid?: string }).uid!;
+    await db().pregnancy.update(id!, { birthDate: undefined, birthRecordedAt: undefined });
+    const later = Date.now() + 60_000;
+    server.pull = [{ store: "pregnancy", recordId: uid, payload, updatedAt: later, deletedAt: null, serverUpdatedAt: later }];
+    expect(await publishCompanionSnapshot()).toBe(true);
+    expect((await row()).birthDate).toBe(BIRTH);
+    // The first try says nothing about a birth, and the server refuses it.
+    expect(phases()).toEqual([undefined, "born"]);
+  });
+
+  it("Planeando without a birth on this phone never claims a pregnancy over one the family knows", async () => {
+    server.fields = SHARED;
+    server.holdsBirth = true;
+    await db().pregnancy.update((await row()).id!, { birthDate: undefined, birthRecordedAt: undefined });
+    const profile = (await db().profile.toArray())[0]!;
+    await db().profile.update(profile.id!, { mode: "planeando" } as never);
+    expect(await publishCompanionSnapshot()).toBe(false);
+    expect(phases()).not.toContain("pregnancy");
+    expect(phases()).not.toContain("born");
+  });
+
+  it("an ordinary pregnancy publish carries neither a phase nor an age", async () => {
+    server.fields = { ...SHARED, birth: false };
+    await db().pregnancy.update((await row()).id!, { birthDate: undefined, birthRecordedAt: undefined });
+    expect(await publishCompanionSnapshot()).toBe(true);
+    for (const post of server.publishes) {
+      expect(post).not.toHaveProperty("phase");
+      expect(post).not.toHaveProperty("babyAgeWeeks");
+    }
   });
 });

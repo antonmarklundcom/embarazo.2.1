@@ -107,6 +107,9 @@ export function WelcomeScreen({
           <Link href="/guias" className="flex min-h-[48px] w-full items-center justify-center rounded-full bg-white px-5 text-[15px] font-bold text-petrol shadow-soft transition hover:bg-petrol/5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-petrol motion-reduce:transition-none">
             Ver consejos
           </Link>
+          <Link href="/semana" className="flex min-h-[44px] w-full items-center justify-center rounded-full px-5 text-[15px] font-bold text-petrol underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-petrol">
+            Elegí tu semana
+          </Link>
         </div>
       </section>
 

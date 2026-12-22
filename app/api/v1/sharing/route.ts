@@ -21,6 +21,8 @@ import {
   changeSharingLevels,
   findInviteByCode,
   readSharingAuthority,
+  readFieldChoices,
+  setFieldChoice,
   revokeInviteById,
   readCheersFor,
   readSnapshotFor,
@@ -38,6 +40,7 @@ import {
   isValidInviteCode,
   SHARED_TASK_KEYS,
 } from "@/lib/sharing/fields";
+import { OPTIONAL_FIELDS } from "@/lib/sharing/choices";
 import { CHEER_IDS } from "@/lib/sharing/cheers";
 import { emptyExtras } from "@/lib/sharing/levels";
 import { clientKeyFromHeaders, isRateLimited } from "@/lib/rateLimit";
@@ -104,6 +107,15 @@ const ActionSchema = z.discriminatedUnion("action", [
       levels: z
         .object({ peso: z.boolean(), pataditas: z.boolean(), fotos: z.boolean() })
         .strict(),
+    })
+    .strict(),
+  // Plan 2.9 — leave the nickname or the control date out of what companions
+  // see, or share it again. One named field per request.
+  z
+    .object({
+      action: z.literal("set-field"),
+      field: z.enum(OPTIONAL_FIELDS),
+      shared: z.boolean(),
     })
     .strict(),
   // K2 — shared checklist items. `itemKey` is a z.enum over the app's own
@@ -263,7 +275,9 @@ async function handleGET(req: NextRequest) {
         // K8. The caller's own "yo la acompaño" marker. On an owner view this
         // is always null — she is not accompanying herself — and who else is
         // coming reaches her through `members` below, by role only.
-        accompanyingAt: membership.accompanyingAt ?? null,
+        // Plan 2.9: the marker IS the control's date, so it is only served
+        // together with one; leaving the control out hides it here too.
+        accompanyingAt: result?.snapshot?.nextAppointmentAt ? membership.accompanyingAt ?? null : null,
         snapshot: result?.snapshot ?? null,
         // K3. Null for everyone but the pareja, and null per field for every
         // level the owner has not turned on. `readSnapshotFor` decides both —
@@ -281,6 +295,12 @@ async function handleGET(req: NextRequest) {
         sharing:
           membership.role === "owner"
             ? await readSharingAuthority(ctx.sharing, membership.pregnancyId)
+            : undefined,
+        // Plan 2.9: which optional fields she shares. Owner only: a companion
+        // is never told that something was left out.
+        fields:
+          membership.role === "owner"
+            ? await readFieldChoices(ctx.sharing, membership.pregnancyId)
             : undefined,
         // K2. `readTasksFor` returns null — not [] — for a `family` member:
         // "there is nothing assigned" is itself an answer, and family is not
@@ -478,6 +498,12 @@ async function performSharingAction(
     return NextResponse.json({ ...change, pregnancyId }, { status: change.ok ? 200 : 409, headers: HEADERS });
   }
 
+  if (data.action === "set-field") {
+    const fields = await setFieldChoice(ctx.sharing, pregnancyId, data.field, data.shared, now);
+    const sharing = await readSharingAuthority(ctx.sharing, pregnancyId);
+    return NextResponse.json({ ok: true, fields, sharing, pregnancyId }, { headers: HEADERS });
+  }
+
   if (data.action === "publish") {
     const outcome = await publishSnapshot(
       ctx.sharing,
@@ -498,8 +524,10 @@ async function performSharingAction(
       data.revision === undefined ? data.sharing : undefined,
     );
     // A stale revision: 409 with the current levels, so the phone can show
-    // them and republish with what they allow.
-    return NextResponse.json({ ...outcome, pregnancyId }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
+    // them and republish with what they allow. `fields` (plan 2.9) tells a
+    // phone that did not know her choices yet what it may send.
+    const fields = await readFieldChoices(ctx.sharing, pregnancyId);
+    return NextResponse.json({ ...outcome, fields, pregnancyId }, { status: outcome.ok ? 200 : 409, headers: HEADERS });
   }
 
   if (data.action === "assign-task") {

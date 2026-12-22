@@ -6,7 +6,9 @@ import {
   fetchSharedViews,
   flushPendingSharing,
   publishCompanionSnapshot,
+  readSharingPreview,
   readSharingView,
+  switchSharedField,
   switchSharingLevel,
 } from "@/lib/sharing/client";
 import { clearSharingPendingState, SHARING_PENDING_KEY } from "@/lib/sharing/levels";
@@ -26,6 +28,8 @@ interface Fake {
   levels: { peso: boolean; pataditas: boolean; fotos: boolean };
   publishes: Record<string, unknown>[];
   online: boolean;
+  /** Plan 2.9: her field choices, or undefined for a server that never mentions them. */
+  fields?: { babyName: boolean; nextAppointmentAt: boolean };
   /** Answer set-levels with an F01 account-mismatch 409. */
   mismatch: boolean;
 }
@@ -43,7 +47,7 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
   if (url.pathname === "/api/v1/sync") return json({ records: [], serverTime: Date.now(), accountId: ME });
   if (url.pathname !== "/api/v1/sharing") return json({ error: "?" }, 404);
   if (!init?.method || init.method === "GET") {
-    return json({ views: [{ pregnancyId: PREGNANCY, role: "owner", snapshot: null, members: [], sharing: sharing() }] });
+    return json({ views: [{ pregnancyId: PREGNANCY, role: "owner", snapshot: null, members: [], sharing: sharing(), fields: server.fields }] });
   }
   const body = JSON.parse(String(init.body)) as Record<string, unknown>;
   if (body.action === "set-levels") {
@@ -53,10 +57,15 @@ async function fakeFetch(input: string | URL, init?: RequestInit): Promise<Respo
     server.revision += 1;
     return json({ ok: true, sharing: sharing(), pregnancyId: PREGNANCY });
   }
+  if (body.action === "set-field") {
+    if (server.mismatch) return json({ error: "otra cuenta", reason: "account-mismatch" }, 409);
+    server.fields = { ...server.fields!, [body.field as string]: body.shared as boolean };
+    return json({ ok: true, fields: server.fields, sharing: sharing(), pregnancyId: PREGNANCY });
+  }
   if (body.action === "publish") {
     server.publishes.push(body);
-    if (body.revision !== server.revision) return json({ ok: false, reason: "revision-conflict", sharing: sharing(), pregnancyId: PREGNANCY }, 409);
-    return json({ ok: true, sharing: sharing(), pregnancyId: PREGNANCY });
+    if (body.revision !== server.revision) return json({ ok: false, reason: "revision-conflict", sharing: sharing(), fields: server.fields, pregnancyId: PREGNANCY }, 409);
+    return json({ ok: true, sharing: sharing(), fields: server.fields, pregnancyId: PREGNANCY });
   }
   return json({ error: "?" }, 400);
 }
@@ -212,5 +221,74 @@ describe("0.7 — a sharing switch-off never waits for the network", () => {
     server.online = true;
     await flushPendingSharing();
     expect(localStorage.getItem(SHARING_PENDING_KEY)).toBeNull();
+  });
+});
+
+describe("plan 2.9 — the phone sends an optional field only when she shares it", () => {
+  const CONTROL = Date.now() + 5 * 86_400_000;
+  const sent = () => server.publishes.map((p) => [p.babyName, p.nextAppointmentAt]);
+
+  beforeEach(async () => {
+    const profile = (await db().profile.toArray())[0]!;
+    await db().profile.update(profile.id!, { nextAppointment: CONTROL, babies: [{ name: "Silvia" }] } as never);
+  });
+
+  it("does not know her choices: sends neither, and there is no preview", async () => {
+    expect(await publishCompanionSnapshot()).toBe(true);
+    expect(sent()).toEqual([[null, null]]);
+    expect(await readSharingPreview()).toBeNull();
+  });
+
+  it("learns them from the first answer and sends what she shares right after", async () => {
+    server.fields = { babyName: true, nextAppointmentAt: false };
+    expect(await publishCompanionSnapshot()).toBe(true);
+    expect(sent()).toEqual([[null, null], ["Silvia", null]]);
+    // Known from now on: one publish each time.
+    await publishCompanionSnapshot();
+    expect(sent()).toHaveLength(3);
+    expect(sent().at(-1)).toEqual(["Silvia", null]);
+  });
+
+  it("the preview is what the publish sends", async () => {
+    server.fields = { babyName: true, nextAppointmentAt: true };
+    await publishCompanionSnapshot();
+    const preview = (await readSharingPreview())!;
+    const published = server.publishes.at(-1)!;
+    for (const field of ["week", "dueDate", "nextAppointmentAt", "babyName"] as const) {
+      expect(preview.snapshot[field]).toBe(published[field]);
+    }
+    expect(preview.extras).toEqual(published.extras);
+    expect(preview.snapshot.babyName).toBe("Silvia");
+  });
+
+  it("leaving one out: confirmed by the server, gone from the preview and the next publish", async () => {
+    server.fields = { babyName: true, nextAppointmentAt: true };
+    await publishCompanionSnapshot();
+    expect(await switchSharedField("babyName", false)).toBe("done");
+    expect((await readSharingPreview())?.snapshot.babyName).toBeNull();
+    await publishCompanionSnapshot();
+    expect(sent().at(-1)).toEqual([null, CONTROL]);
+    // Shared again: the current value goes out at once.
+    expect(await switchSharedField("babyName", true)).toBe("done");
+    expect(sent().at(-1)).toEqual(["Silvia", CONTROL]);
+  });
+
+  it("offline or another account: nothing changes and the switch still says shared", async () => {
+    server.fields = { babyName: true, nextAppointmentAt: true };
+    await publishCompanionSnapshot();
+    server.mismatch = true;
+    expect(await switchSharedField("babyName", false)).toBe("account-mismatch");
+    server.mismatch = false;
+    server.online = false;
+    expect(await switchSharedField("babyName", false)).not.toBe("done");
+    expect((await readSharingPreview())?.fields.babyName).toBe(true);
+    expect(server.fields.babyName).toBe(true);
+  });
+
+  it("switching a level afterwards does not forget the choices", async () => {
+    server.fields = { babyName: false, nextAppointmentAt: true };
+    await publishCompanionSnapshot();
+    expect(await switchSharingLevel("peso", false)).toBe("done");
+    expect((await readSharingPreview())?.fields).toEqual({ babyName: false, nextAppointmentAt: true });
   });
 });

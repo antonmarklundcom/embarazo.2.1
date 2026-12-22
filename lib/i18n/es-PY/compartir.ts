@@ -17,3 +17,36 @@ export const SHARING_LEVELS_COPY = {
   /** Anything else. */
   failed: "No pudimos guardar el cambio. Probá de nuevo.",
 } as const;
+
+/** Plan 2.9 — "Lo que se comparte" (components/InvitationPreview.tsx). */
+export const INVITATION_PREVIEW_COPY = {
+  title: "Lo que van a ver",
+  intro: "Así están tus datos ahora mismo. Se actualizan cuando abrís Familia.",
+  partnerTitle: "Tu pareja",
+  familyTitle: "Tu familia o una amiga",
+  week: "Semana",
+  dueDate: "Fecha probable de parto",
+  nextAppointmentAt: "Próximo control",
+  babyName: "Apodo del bebé",
+  weight: "Tu último peso",
+  kicks: "Tus últimas pataditas",
+  /** The value for a field she left out. */
+  leftOut: "No lo ven",
+  /** The value for a field she never filled in. */
+  empty: "Sin cargar",
+  partnerExtra: "También ve la lista que le marques en «Para tu pareja».",
+  updatedAt: "También les llega la fecha de la última actualización.",
+  never: "Nunca ven tus notas, tus síntomas ni tus fotos.",
+  switchesTitle: "Elegí si compartís esto",
+  switches: {
+    babyName: { on: "Lo ven tu pareja y tu familia.", off: "No lo ve nadie más que vos." },
+    nextAppointmentAt: {
+      on: "Lo ven tu pareja y tu familia, y pueden decirte que te acompañan.",
+      off: "No lo ve nadie más que vos.",
+    },
+  },
+  unknown: "Todavía no pudimos comprobar qué se comparte. Con internet, volvé a abrir esta pantalla.",
+  loading: "Viendo qué se comparte…",
+  doneOff: "Listo. Dejan de verlo cuando se actualice su pantalla.",
+  needsConnection: "No cambiamos nada: para esto necesitás internet. Probá de nuevo cuando tengas conexión.",
+} as const;

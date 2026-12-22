@@ -81,7 +81,8 @@ export function FamilyCard({ members }: { members: FamilyMember[] }) {
             <li>Tu próximo control</li>
           </ul>
           <p className="border-t border-petrol/10 pt-4 text-xs leading-relaxed text-ink/80">
-            Eso es lo que van a ver. Tus notas, tus síntomas y tus fotos siguen siendo tuyas.
+            Eso es lo que van a ver, y el apodo del bebé si le pusiste uno. En Familia
+            podés dejar afuera el control y el apodo. Tus notas, tus síntomas y tus fotos siguen siendo tuyas.
           </p>
         </div>
       ) : (

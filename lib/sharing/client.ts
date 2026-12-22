@@ -10,6 +10,7 @@ import {
   type SharedTask,
 } from "./fields";
 import type { CheerId } from "./cheers";
+import { NOTHING_OPTIONAL, applyFieldChoices, parseFieldChoices, type FieldChoices, type OptionalField } from "./choices";
 import {
   SHARING_DEFAULTS,
   SHARING_LEVELS,
@@ -67,6 +68,8 @@ export interface SharedView {
   extras?: SharedExtras;
   /** 0.7. Owner view only: the server's levels and their revision. */
   sharing?: { revision: number; levels: SharingPreferences };
+  /** Plan 2.9. Owner view only: which optional fields she shares. */
+  fields?: FieldChoices;
 }
 
 /**
@@ -88,9 +91,10 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
     // 0.7: a switch-off the server has not confirmed goes first, always.
     await flushPendingSharing();
     const first = await publishOnce(link.accountId);
-    if (first !== "conflict") return first === "ok";
+    if (first !== "again") return first === "ok";
     // Stale revision: the 409 carried the server's levels (now stored), so
-    // republish once with what the CURRENT levels allow.
+    // republish once with what the CURRENT levels allow. Plan 2.9: the same
+    // when this phone did not know her field choices and has just learned them.
     return (await publishOnce(link.accountId)) === "ok";
   } catch {
     // No account, offline, or sharing not configured. All ordinary.
@@ -98,18 +102,21 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
   }
 }
 
-async function publishOnce(accountId: string): Promise<"ok" | "conflict" | "failed"> {
-  {
-    const profile = notDeleted(await db().profile.toArray())[0];
-    const pregnancy = notDeleted(await db().pregnancy.toArray())[0];
+/** The snapshot as this phone has it, before her choices. The preview and the publish both start here. */
+async function readOwnSnapshot(): Promise<CompanionSnapshot> {
+  const profile = notDeleted(await db().profile.toArray())[0];
+  const pregnancy = notDeleted(await db().pregnancy.toArray())[0];
+  return buildSnapshot({
+    week: pregnancy?.lmpDate ? getCurrentWeek(pregnancy.lmpDate) : null,
+    dueDate: pregnancy?.dueDate ?? null,
+    nextAppointmentAt: profile?.nextAppointment ?? null,
+    babyName: firstBabyName(profile),
+    now: Date.now(),
+  });
+}
 
-    const snapshot = buildSnapshot({
-      week: pregnancy?.lmpDate ? getCurrentWeek(pregnancy.lmpDate) : null,
-      dueDate: pregnancy?.dueDate ?? null,
-      nextAppointmentAt: profile?.nextAppointment ?? null,
-      babyName: firstBabyName(profile),
-      now: Date.now(),
-    });
+async function publishOnce(accountId: string): Promise<"ok" | "again" | "failed"> {
+  {
 
     // K3, then 0.7. The device applies the levels too, so a value whose level
     // is off never leaves the phone. The levels it applies are the SERVER's,
@@ -120,6 +127,11 @@ async function publishOnce(accountId: string): Promise<"ok" | "conflict" | "fail
     const state = known && known.revision !== UNKNOWN_REVISION ? known : null;
     const preferences = state ? withPendingOff(state.levels, state.pendingOff) : { ...SHARING_DEFAULTS };
     const extras = applyLevels(preferences, await readShareableExtras());
+    // Plan 2.9: a field she left out never leaves the phone either, and one
+    // whose choice this phone does not know yet counts as left out.
+    const choices = known?.fields ?? null;
+    const own = await readOwnSnapshot();
+    const snapshot = applyFieldChoices(choices ?? NOTHING_OPTIONAL, own);
 
     const res = await fetch(URL_PATH, {
       method: "POST",
@@ -134,13 +146,17 @@ async function publishOnce(accountId: string): Promise<"ok" | "conflict" | "fail
     });
     if (res.ok) {
       await rememberServerLevels(accountId, await res.json(), state);
-      return "ok";
+      if (choices) return "ok";
+      // First contact: this publish left the optional fields out. Send them
+      // now if the server says she shares them and there is a value to send.
+      const learned = applyFieldChoices(readSharingState(accountId)?.fields ?? NOTHING_OPTIONAL, own);
+      return learned.babyName !== null || learned.nextAppointmentAt !== null ? "again" : "ok";
     }
     if (res.status === 409) {
       const body = (await res.json().catch(() => null)) as { reason?: unknown } | null;
       if (body?.reason === "revision-conflict") {
         await rememberServerLevels(accountId, body, state);
-        return "conflict";
+        return "again";
       }
     }
     return "failed";
@@ -168,6 +184,8 @@ interface SharingState {
   revision: number;
   levels: SharingPreferences;
   pendingOff: SharingLevel[];
+  /** Plan 2.9: her field choices as the server last said, or null when it never has. */
+  fields: FieldChoices | null;
 }
 
 function readSharingState(accountId?: string): SharingState | null {
@@ -183,6 +201,7 @@ function readSharingState(accountId?: string): SharingState | null {
       pendingOff: Array.isArray(parsed.pendingOff)
         ? SHARING_LEVELS.filter((level) => parsed.pendingOff!.includes(level))
         : [],
+      fields: parseFieldChoices(parsed.fields),
     };
   } catch {
     return null;
@@ -208,14 +227,15 @@ async function stillLinkedTo(accountId: string): Promise<boolean> {
   return (await db().syncState.get("default"))?.accountId === accountId;
 }
 
-function serverSharing(body: unknown): { pregnancyId: string | null; revision: number; levels: SharingPreferences } | null {
-  const value = body as { sharing?: { revision?: unknown; levels?: unknown }; pregnancyId?: unknown } | null;
+function serverSharing(body: unknown): { pregnancyId: string | null; revision: number; levels: SharingPreferences; fields: FieldChoices | null } | null {
+  const value = body as { sharing?: { revision?: unknown; levels?: unknown }; pregnancyId?: unknown; fields?: unknown } | null;
   const sharing = value?.sharing;
   if (!sharing || typeof sharing.revision !== "number") return null;
   return {
     pregnancyId: typeof value?.pregnancyId === "string" ? value.pregnancyId : null,
     revision: sharing.revision,
     levels: parsePreferences(sharing.levels),
+    fields: parseFieldChoices(value?.fields),
   };
 }
 
@@ -234,7 +254,9 @@ async function rememberServerLevels(accountId: string, body: unknown, before: Sh
   const pregnancy = pregnancyId ?? server.pregnancyId ?? current?.pregnancyId ?? null;
   const samePregnancy = current && (current.pregnancyId === null || pregnancy === null || current.pregnancyId === pregnancy);
   const pendingOff = samePregnancy ? current.pendingOff : [];
-  writeSharingState({ accountId, pregnancyId: pregnancy, revision: server.revision, levels: server.levels, pendingOff });
+  // An answer that does not mention the field choices leaves them as known.
+  const fields = server.fields ?? (samePregnancy ? current.fields : null);
+  writeSharingState({ accountId, pregnancyId: pregnancy, revision: server.revision, levels: server.levels, pendingOff, fields });
   await writeDisplayCopy(withPendingOff(server.levels, pendingOff));
 }
 
@@ -292,7 +314,7 @@ export async function switchSharingLevel(level: SharingLevel, on: boolean): Prom
     // means "fetch them before sending anything". The synced profile copy is
     // only what the switches show; it is never sent (review finding).
     const state = readSharingState(accountId) ?? {
-      accountId, pregnancyId: null, revision: UNKNOWN_REVISION, levels: await readSharingPreferences(), pendingOff: [],
+      accountId, pregnancyId: null, revision: UNKNOWN_REVISION, levels: await readSharingPreferences(), pendingOff: [], fields: null,
     };
     const next = { ...state, pendingOff: [...new Set([...state.pendingOff, level])] };
     writeSharingState(next);
@@ -379,6 +401,7 @@ async function settleLevels(accountId: string, body: unknown, before: SharingSta
     revision: server.revision,
     levels: server.levels,
     pendingOff,
+    fields: server.fields ?? current.fields,
   });
   await writeDisplayCopy(withPendingOff(server.levels, pendingOff));
 }
@@ -440,6 +463,73 @@ export function startSharingRetry(): () => void {
     retryStarted = false;
     window.removeEventListener("online", onOnline);
   };
+}
+
+// ---------------------------------------------------------------------------
+// Plan 2.9 — what an invitation shares, and leaving a field out
+// ---------------------------------------------------------------------------
+
+export interface SharingPreview {
+  /** What every companion is served: the real snapshot, with her choices applied. */
+  snapshot: CompanionSnapshot;
+  /** What only the pareja is served on top, with her levels applied. */
+  extras: SharedExtras;
+  levels: SharingPreferences;
+  fields: FieldChoices;
+}
+
+/**
+ * The preview, built by the same functions the publish uses. Null when this
+ * phone does not know the server's choices: a guess would not be a preview.
+ */
+export async function readSharingPreview(): Promise<SharingPreview | null> {
+  const accountId = (await db().syncState.get("default").catch(() => undefined))?.accountId;
+  const state = accountId ? readSharingState(accountId) : null;
+  if (!state?.fields) return null;
+  const levels = withPendingOff(state.levels, state.pendingOff);
+  return {
+    snapshot: applyFieldChoices(state.fields, await readOwnSnapshot()),
+    extras: applyLevels(levels, await readShareableExtras()),
+    levels,
+    fields: state.fields,
+  };
+}
+
+/**
+ * Leave a field out, or share it again. The server's answer is what counts:
+ * without it nothing changes, and the switch goes on showing what companions
+ * still see. Nothing is queued, so an old request can never replay later.
+ */
+export async function switchSharedField(
+  field: OptionalField,
+  shared: boolean,
+): Promise<"done" | "needs-connection" | "account-mismatch" | "failed"> {
+  try {
+    const link = await ensureAccountLink();
+    if (link.status === "mismatch") return "account-mismatch";
+    if (link.status !== "linked") return "needs-connection";
+    const before = readSharingState(link.accountId);
+    let res: Response;
+    try {
+      res = await fetch(URL_PATH, {
+        method: "POST",
+        headers: accountHeaders(link.accountId),
+        cache: "no-store",
+        body: JSON.stringify({ action: "set-field", field, shared }),
+      });
+    } catch {
+      return "needs-connection";
+    }
+    if (res.status === 409) return "account-mismatch";
+    if (!res.ok) return "failed";
+    await rememberServerLevels(link.accountId, await res.json(), before);
+    if (readSharingState(link.accountId)?.fields?.[field] !== shared) return "failed";
+    // Shared again: the server cleared the value, so send the current one.
+    if (shared) await publishCompanionSnapshot();
+    return "done";
+  } catch {
+    return "failed";
+  }
 }
 
 /**
@@ -519,7 +609,7 @@ export async function fetchSharedViews(): Promise<SharedView[]> {
     const owner = views.find((view) => view.role === "owner");
     const accountId = (await db().syncState.get("default"))?.accountId;
     if (owner?.sharing && accountId) {
-      await rememberServerLevels(accountId, { sharing: owner.sharing }, null, owner.pregnancyId);
+      await rememberServerLevels(accountId, { sharing: owner.sharing, fields: owner.fields }, null, owner.pregnancyId);
     }
     return views;
   } catch {

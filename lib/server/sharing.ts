@@ -20,6 +20,14 @@ import {
   type SharingPreferences,
 } from "@/lib/sharing/levels";
 
+import {
+  applyFieldChoices,
+  isReservedTaskKey,
+  leftOutKey,
+  type FieldChoices,
+  type OptionalField,
+} from "@/lib/sharing/choices";
+
 // BUILD-PLAN E1 — family sharing, server half.
 //
 // The rule that shapes everything here: a non-owner can read
@@ -451,6 +459,42 @@ export async function changeSharingLevels(
   return { ok: true, sharing: { revision: expectedRevision + 1, levels: { ...levels } } };
 }
 
+// ---------------------------------------------------------------------------
+// Plan 2.9 — the fields she leaves out of every companion's view
+// ---------------------------------------------------------------------------
+
+/** Her choices, from the reserved rows. No row: shared, as every invitation did before. */
+export async function readFieldChoices(backend: SharingBackend, pregnancyId: string): Promise<FieldChoices> {
+  const keys = new Set((await backend.tasksOf(pregnancyId)).map((row) => row.itemKey));
+  return {
+    babyName: !keys.has(leftOutKey("babyName")),
+    nextAppointmentAt: !keys.has(leftOutKey("nextAppointmentAt")),
+  };
+}
+
+/**
+ * Leave one field out, or share it again. Call inside the owner's
+ * `withAccountWrite`. Leaving it out clears the stored value in the same
+ * transaction, so sharing it again shows nothing until her phone publishes.
+ * It names one field, so a phone with an old idea of the other cannot undo it.
+ */
+export async function setFieldChoice(
+  backend: SharingBackend,
+  pregnancyId: string,
+  field: OptionalField,
+  shared: boolean,
+  now: number,
+): Promise<FieldChoices> {
+  if (shared) {
+    await backend.deleteTask(pregnancyId, leftOutKey(field));
+  } else {
+    await backend.upsertTask({ id: crypto.randomUUID(), pregnancyId, itemKey: leftOutKey(field), updatedAt: now });
+    const row = await backend.findSnapshot(pregnancyId);
+    if (row) await backend.upsertSnapshot({ ...row, [field]: null });
+  }
+  return readFieldChoices(backend, pregnancyId);
+}
+
 export type PublishOutcome =
   | { ok: true; sharing: SharingAuthority }
   | { ok: false; reason: "revision-conflict"; sharing: SharingAuthority };
@@ -510,14 +554,16 @@ export async function publishSnapshot(
   // levels, so it can neither switch anything on nor add a value.
   const source = revision === undefined ? await storedExtras(backend, pregnancyId) : extras;
   const shared = applyLevels(authority.levels, source);
+  // Plan 2.9: whatever the phone sent, a field she left out is not stored.
+  const fields = applyFieldChoices(await readFieldChoices(backend, pregnancyId), snapshot);
 
   await backend.upsertSnapshot({
     pregnancyId,
-    week: snapshot.week,
-    dueDate: snapshot.dueDate,
-    nextAppointmentAt: snapshot.nextAppointmentAt,
-    babyName: snapshot.babyName,
-    updatedAt: snapshot.updatedAt,
+    week: fields.week,
+    dueDate: fields.dueDate,
+    nextAppointmentAt: fields.nextAppointmentAt,
+    babyName: fields.babyName,
+    updatedAt: fields.updatedAt,
     sharePeso: authority.levels.peso,
     sharePataditas: authority.levels.pataditas,
     shareFotos: authority.levels.fotos,
@@ -559,18 +605,22 @@ export async function readSnapshotFor(
   const membership = await liveMembership(backend, userId, pregnancyId);
   if (!membership) return null;
 
+  // Plan 2.9: read before the row, so a field left out between the two reads
+  // is already cleared in the row. If the choices cannot be read, this throws
+  // and nothing is served.
+  const choices = await readFieldChoices(backend, pregnancyId);
   const row = await backend.findSnapshot(pregnancyId);
   if (!row) return { role: membership.role, snapshot: null, extras: null };
 
   return {
     role: membership.role,
-    snapshot: {
+    snapshot: applyFieldChoices(choices, {
       week: row.week,
       dueDate: row.dueDate,
       nextAppointmentAt: row.nextAppointmentAt,
       babyName: row.babyName,
       updatedAt: row.updatedAt,
-    },
+    }),
     // K3. Two independent gates, and the order matters for what each one
     // means: the ROLE gate is the rule ("the pareja only, ever"), the FLAG gate
     // is the owner's choice. Reading the stored flags rather than trusting the
@@ -720,7 +770,9 @@ export async function readTasksFor(
   if (!membership) return null;
   if (!canSeeSharedTasks(membership.role)) return null;
 
-  const rows = await backend.tasksOf(pregnancyId);
+  // Plan 2.9: the reserved rows are her sharing choices, not tasks. Nobody is
+  // told that she left something out.
+  const rows = (await backend.tasksOf(pregnancyId)).filter((row) => !isReservedTaskKey(row.itemKey));
   return rows.map((row) => ({
     itemKey: row.itemKey,
     doneAt: row.doneAt,

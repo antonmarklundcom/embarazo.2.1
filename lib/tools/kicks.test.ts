@@ -4,10 +4,12 @@ import {
   KICK_GOAL,
   KICK_WINDOW_MS,
   KICKS_ENDED_LOW_ALERT,
+  KICKS_LATE_ALERT,
   KICKS_NUDGE_HINT,
   KICKS_WINDOW_ALERT,
   kickBaseline,
   kickEndedBelowGoal,
+  kickLateRecently,
   kickNudge,
   kickWindowMissed,
   type KickSessionSample,
@@ -124,6 +126,24 @@ describe("kickEndedBelowGoal", () => {
   it("says to seek care now", () => {
     expect(KICKS_ENDED_LOW_ALERT).toMatch(/Consultá ahora/);
     expect(KICKS_WINDOW_ALERT.es).toMatch(/ahora/);
+  });
+});
+
+describe("kickLateRecently", () => {
+  it("still warns when the tenth movement came after the 2-hour window", () => {
+    expect(kickLateRecently(session(KICK_GOAL, 180, 4), NOW)).toBe(true);
+    expect(kickLateRecently(session(KICK_GOAL, 120, 4), NOW)).toBe(false);
+    expect(kickLateRecently(session(KICK_GOAL, 180, 30), NOW)).toBe(false);
+    expect(KICKS_LATE_ALERT).toMatch(/Consultá ahora/);
+  });
+
+  it("keeps late sessions out of her usual average", () => {
+    expect(kickBaseline([session(10, 180, 4), session(10, 180, 5), session(10, 180, 6)])).toBeNull();
+  });
+
+  it("never makes the comparison with her rhythm conditional on worry", () => {
+    expect(KICKS_NUDGE_HINT.es).not.toMatch(/si te preocupa/);
+    expect(KICKS_NUDGE_HINT.es).toMatch(/ahora/);
   });
 });
 

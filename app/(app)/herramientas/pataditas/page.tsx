@@ -8,10 +8,12 @@ import { MedicalReviewByline } from "@/components/MedicalReviewByline";
 import {
   kickBaseline,
   kickEndedBelowGoal,
+  kickLateRecently,
   kickNudge,
   kickWindowMissed,
   KICK_GOAL as GOAL,
   KICKS_ENDED_LOW_ALERT,
+  KICKS_LATE_ALERT,
   KICKS_NUDGE_HINT,
   KICKS_WINDOW_ALERT,
 } from "@/lib/tools/kicks";
@@ -145,7 +147,13 @@ export default function PataditasPage() {
   const [today, ...priorSessions] = completedSessions;
   const baseline = kickBaseline(priorSessions);
   const nudge = today ? kickNudge(today, baseline) : null;
-  const endedLow = !activeId && kickEndedBelowGoal(sessions?.[0], Date.now());
+  const latest = sessions?.[0];
+  // The late one also shows while the finished count is still on screen.
+  const lowAlert = kickLateRecently(latest, Date.now())
+    ? KICKS_LATE_ALERT
+    : !activeId && kickEndedBelowGoal(latest, Date.now())
+      ? KICKS_ENDED_LOW_ALERT
+      : null;
 
   return (
     <div className="space-y-5">
@@ -161,12 +169,12 @@ export default function PataditasPage() {
         </p>
       </header>
 
-      {endedLow && (
+      {lowAlert && (
         <div
           role="alert"
           className="space-y-3 rounded-card border-2 border-terracotta bg-terracotta/15 p-4 text-sm text-ink"
         >
-          <p className="font-extrabold">{KICKS_ENDED_LOW_ALERT}</p>
+          <p className="font-extrabold">{lowAlert}</p>
           <div className="flex gap-2">
             <Link
               href="/emergencia"
@@ -241,8 +249,8 @@ export default function PataditasPage() {
       {error && <p role="alert" className="text-sm text-terracotta">{error}</p>}
 
       <div className="rounded-card border border-terracotta/20 bg-terracotta/5 p-4 text-sm text-ink">
-        Si notás menos movimiento de lo habitual, contactá a tu médico/a,
-        hospital o sanatorio.
+        Si notás menos movimiento de lo habitual, no esperes: llamá o andá a la
+        guardia ahora.
       </div>
       <MedicalReviewByline />
 

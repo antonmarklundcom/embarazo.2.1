@@ -39,3 +39,19 @@ test("danger signs come right after the call buttons, above the contact forms", 
   expect(sign).toBeGreaterThan(call);
   expect(sign).toBeLessThan(form);
 });
+
+test("ten movements that took more than 2 hours still show the call message", async ({ page }) => {
+  await completeOnboarding(page, { daysAgo: 210 });
+  await page.goto("/herramientas/pataditas");
+  await page.getByRole("button", { name: "Empezar una sesión" }).click();
+  const kick = page.getByRole("button", { name: "Registrar una patadita" });
+  for (let n = 1; n <= 9; n++) {
+    await kick.click();
+    await expect(kick).toContainText(String(n));
+  }
+  // Three hours later, on the page's own clock.
+  await page.clock.setFixedTime(Date.now() + 3 * 60 * 60 * 1000);
+  await kick.click();
+  await expect(kick).toContainText("10");
+  await expect(page.getByRole("alert").filter({ hasText: "Tardaste más de 2 horas" })).toBeVisible();
+});

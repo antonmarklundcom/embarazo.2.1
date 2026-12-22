@@ -94,7 +94,7 @@ export function CompanionReminderSettings({
       <p className="mt-2 text-xs leading-relaxed text-muted">
         {appointmentAt
           ? `El próximo es el ${formatAppointment(appointmentAt)}.`
-          : "Todavía no cargó su próximo control. Cuando lo haga, el aviso se programa solo."}
+          : "Por ahora no hay una fecha de control para avisarte. Si aparece una, el aviso se programa solo."}
       </p>
     </section>
   );

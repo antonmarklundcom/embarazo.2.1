@@ -16,6 +16,7 @@ import {
 } from "@/lib/sharing/client";
 import { CHECKLISTS } from "@/lib/checklists";
 import { SharingLevels } from "@/components/SharingLevels";
+import { InvitationPreview } from "@/components/InvitationPreview";
 import { isValidInviteCode } from "@/lib/sharing/fields";
 import {
   INVITE_CODE_MALFORMED,
@@ -159,7 +160,8 @@ export default function FamiliaPage() {
           </h2>
           <p className="mt-1 text-sm leading-relaxed text-muted">
             Es lo que conecta tu teléfono con el de ellos. Van a ver tu semana,
-            tu fecha probable de parto y tu próximo control.{" "}
+            tu fecha probable de parto y, si vos querés, tu próximo control y el
+            apodo del bebé.{" "}
             <strong>No van a ver</strong> tus notas, tus síntomas ni tus fotos.
             Tu peso y tus pataditas, solo tu pareja y solo si vos lo activás.
             Podés sacarles el acceso cuando quieras.
@@ -252,10 +254,10 @@ export default function FamiliaPage() {
           Invitar a alguien
         </h2>
         <p className="mt-1 text-sm leading-relaxed text-muted">
-          Van a ver tu semana, tu fecha probable de parto y tu próximo control.
-          <strong> No van a ver</strong> tus notas, tus síntomas ni tus fotos.
-          Tu peso y tus pataditas, solo tu pareja y solo si vos lo activás.
+          Antes de invitar, mirá exactamente qué va a ver cada uno.
         </p>
+
+        <InvitationPreview refreshKey={views} ready={views !== null} />
 
         <div className="mt-3 flex gap-2">
           <button

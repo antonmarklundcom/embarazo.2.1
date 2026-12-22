@@ -10,6 +10,8 @@ import {
   type InviteRole,
 } from "@/lib/sharing/inviteLink";
 
+import { InvitationPreview } from "@/components/InvitationPreview";
+
 import { BackButton, PrimaryButton } from "./controls";
 
 const INVITE_ROLE_LABELS: Record<InviteRole, string> = {
@@ -41,13 +43,15 @@ export function InviteStep({
   const [message, setMessage] = useState("");
   const [copied, setCopied] = useState(false);
   const published = useRef(false);
+  // Plan 2.9: the publish is also what tells this phone her choices.
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     // The owner's device is the only thing that can publish the snapshot
     // (E1). Doing it here means the invitee's first open shows the week.
     if (published.current) return;
     published.current = true;
-    void publishCompanionSnapshot();
+    void publishCompanionSnapshot().finally(() => setReady(true));
   }, []);
 
   const payload = code && role ? familyInvitePayload(APP_URL, code, role) : null;
@@ -85,10 +89,10 @@ export function InviteStep({
         Invitá a quien te acompaña
       </h2>
       <p className="mt-2 text-sm leading-relaxed text-muted">
-        Van a ver tu semana, tu fecha probable de parto y tu próximo control
-        desde su propio teléfono. <strong>No van a ver</strong> tus notas, tus
-        síntomas, tu peso ni tus fotos.
+        Van a seguir tu embarazo desde su propio teléfono. Esto es exactamente
+        lo que va a ver cada uno.
       </p>
+      <InvitationPreview ready={ready} />
 
       <div className="mt-4 flex gap-2">
         {(Object.keys(INVITE_ROLE_LABELS) as InviteRole[]).map((r) => (

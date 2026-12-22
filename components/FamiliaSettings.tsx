@@ -29,7 +29,7 @@ export function FamiliaSettings() {
           ? "Viendo quién sigue tu embarazo…"
           : owner
             ? companions.length === 0
-              ? "Todavía no invitaste a nadie. Van a ver tu semana, tu fecha probable de parto y tu próximo control — nada más."
+              ? "Todavía no invitaste a nadie. Van a ver tu semana, tu fecha probable de parto y, si vos querés, tu próximo control y el apodo del bebé."
               : `${companions.length} ${companions.length === 1 ? "persona sigue" : "personas siguen"} tu embarazo. Podés sacarle el acceso a cualquiera cuando quieras.`
             : partnerPrompt("familiaNeedsAccount")}
       </p>

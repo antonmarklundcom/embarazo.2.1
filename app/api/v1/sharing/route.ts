@@ -40,7 +40,8 @@ import {
   isValidInviteCode,
   SHARED_TASK_KEYS,
 } from "@/lib/sharing/fields";
-import { OPTIONAL_FIELDS } from "@/lib/sharing/choices";
+import { MAX_BABY_AGE_WEEKS, PUBLISH_PHASES } from "@/lib/sharing/birth";
+import { CHOICE_FIELDS } from "@/lib/sharing/choices";
 import { CHEER_IDS } from "@/lib/sharing/cheers";
 import { emptyExtras } from "@/lib/sharing/levels";
 import { clientKeyFromHeaders, isRateLimited } from "@/lib/rateLimit";
@@ -110,11 +111,12 @@ const ActionSchema = z.discriminatedUnion("action", [
     })
     .strict(),
   // Plan 2.9 — leave the nickname or the control date out of what companions
-  // see, or share it again. One named field per request.
+  // see, or share it again. Plan 2.2 — say yes (or take back the yes) to
+  // telling them the baby was born. One named field per request.
   z
     .object({
       action: z.literal("set-field"),
-      field: z.enum(OPTIONAL_FIELDS),
+      field: z.enum(CHOICE_FIELDS),
       shared: z.boolean(),
     })
     .strict(),
@@ -173,6 +175,10 @@ const ActionSchema = z.discriminatedUnion("action", [
       dueDate: z.number().int().positive().nullable(),
       nextAppointmentAt: z.number().int().positive().nullable(),
       babyName: z.string().max(64).nullable(),
+      // Plan 2.2: absent from an app that predates it. The age in weeks is all
+      // the server ever learns about when the baby was born.
+      phase: z.enum(PUBLISH_PHASES).optional(),
+      babyAgeWeeks: z.number().int().min(0).max(MAX_BABY_AGE_WEEKS).optional(),
       // 0.7: the levels revision this phone holds. Without it (a client that
       // predates 0.7) the snapshot fields are accepted, `extras` is ignored and
       // `sharing` may only switch levels off. With a stale one the publish is
@@ -505,6 +511,11 @@ async function performSharingAction(
   }
 
   if (data.action === "publish") {
+    // "Born" without an age, or an age without "born", is a broken request.
+    const born = data.phase === "born";
+    if (born !== (data.babyAgeWeeks !== undefined)) {
+      return NextResponse.json({ error: "pedido inválido" }, { status: 400, headers: HEADERS });
+    }
     const outcome = await publishSnapshot(
       ctx.sharing,
       pregnancyId,
@@ -513,6 +524,8 @@ async function performSharingAction(
         dueDate: data.dueDate,
         nextAppointmentAt: data.nextAppointmentAt,
         babyName: data.babyName?.trim() ? data.babyName.trim() : null,
+        born,
+        babyAgeWeeks: data.babyAgeWeeks ?? null,
         updatedAt: now,
       },
       // 0.7: the revision, never the levels; the server's levels decide the
@@ -522,6 +535,7 @@ async function performSharingAction(
       data.revision,
       data.extras ?? emptyExtras(),
       data.revision === undefined ? data.sharing : undefined,
+      data.phase,
     );
     // A stale revision: 409 with the current levels, so the phone can show
     // them and republish with what they allow. `fields` (plan 2.9) tells a

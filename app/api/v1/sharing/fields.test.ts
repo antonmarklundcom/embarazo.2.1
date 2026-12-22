@@ -67,11 +67,11 @@ beforeEach(() => {
 
 describe("plan 2.9 — the sharing route", () => {
   it("tells the owner her choices, on her view and on every publish; never a companion", async () => {
-    expect((await post("owner", { ...PUBLISH, revision: 0 })).body.fields).toEqual({ babyName: true, nextAppointmentAt: true });
+    expect((await post("owner", { ...PUBLISH, revision: 0 })).body.fields).toEqual({ babyName: true, nextAppointmentAt: true, birth: false });
     // Also on a refused publish, so a new phone learns them at once.
     const refused = await post("owner", { ...PUBLISH, revision: 7 });
     expect(refused.status).toBe(409);
-    expect(refused.body.fields).toEqual({ babyName: true, nextAppointmentAt: true });
+    expect(refused.body.fields).toEqual({ babyName: true, nextAppointmentAt: true, birth: false });
     expect(await view("owner")).toHaveProperty("fields");
     await post("owner", { action: "set-field", field: "babyName", shared: false });
     for (const user of ["partner", "family"]) expect(await view(user)).not.toHaveProperty("fields");
@@ -81,7 +81,7 @@ describe("plan 2.9 — the sharing route", () => {
     await post("owner", { ...PUBLISH, revision: 0 });
     expect(await view("partner")).toMatchObject({ accompanyingAt: CONTROL, snapshot: { nextAppointmentAt: CONTROL } });
     const answer = await post("owner", { action: "set-field", field: "nextAppointmentAt", shared: false });
-    expect(answer).toMatchObject({ status: 200, body: { ok: true, fields: { babyName: true, nextAppointmentAt: false } } });
+    expect(answer).toMatchObject({ status: 200, body: { ok: true, fields: { babyName: true, nextAppointmentAt: false, birth: false } } });
     // An old installed app publishes the date again.
     expect((await post("owner", PUBLISH)).status).toBe(200);
     for (const user of ["partner", "family"]) {
@@ -100,5 +100,39 @@ describe("plan 2.9 — the sharing route", () => {
       { action: "assign-task", itemKey: leftOutKey("babyName") },
       { action: "unassign-task", itemKey: leftOutKey("babyName") },
     ]) expect((await post("owner", body)).status).toBe(400);
+  });
+});
+
+describe("plan 2.2 — the birth on the wire", () => {
+  const BORN = { action: "publish", revision: 0, phase: "born", babyAgeWeeks: 5, week: null, dueDate: null, nextAppointmentAt: null, babyName: "Silvia" };
+
+  it("needs her yes first; then companions get born and an age, never a date", async () => {
+    await post("owner", { ...PUBLISH, revision: 0 });
+    expect((await post("owner", BORN)).body).toMatchObject({ ok: true, kept: true });
+    expect((await view("family")).snapshot).toMatchObject({ week: 24, born: false });
+    await post("owner", { action: "set-field", field: "birth", shared: true });
+    await post("owner", BORN);
+    for (const user of ["partner", "family"]) {
+      const seen = await view(user);
+      expect(seen.snapshot).toEqual({
+        week: null, dueDate: null, nextAppointmentAt: null, babyName: "Silvia", born: true, babyAgeWeeks: 5, updatedAt: expect.any(Number),
+      });
+      expect(seen.accompanyingAt).toBeNull();
+    }
+  });
+
+  it("refuses a birth date, an age without a birth, a birth without an age, and stored values sent as a week", async () => {
+    for (const change of [
+      { birthDate: CONTROL },
+      { phase: undefined },
+      { phase: "pregnancy" },
+      { babyAgeWeeks: undefined },
+      { babyAgeWeeks: 261 },
+      { babyAgeWeeks: -1 },
+      { babyAgeWeeks: 5.5 },
+      { phase: "withdrawn" },
+      { week: 1005 },
+      { week: 0 },
+    ]) expect((await post("owner", { ...BORN, ...change })).status, JSON.stringify(change)).toBe(400);
   });
 });

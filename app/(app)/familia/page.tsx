@@ -26,6 +26,7 @@ import { inviteCodeFromSearch } from "@/lib/sharing/inviteLink";
 import { fetchAuthStatus, type AuthStatus } from "@/lib/auth/status";
 import { SignInCard } from "@/components/SignInCard";
 import { EditorialPicture } from "@/components/EditorialPicture";
+import { AFTER_BIRTH_COPY } from "@/lib/i18n/es-PY/nacimiento";
 import { CONVERSAR_COPY } from "@/lib/i18n/es-PY/conversar";
 
 // BUILD-PLAN E1 — one screen, both sides of sharing.
@@ -202,7 +203,22 @@ export default function FamiliaPage() {
         />
       )}
 
-      {shared.map((view) => (
+      {shared.map((view) => view.snapshot?.born === true ? (
+        <section key={view.pregnancyId} className="rounded-card bg-white p-4 shadow-soft">
+          <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
+            Estás acompañando
+          </p>
+          <h2 className="mt-1 text-xl font-black text-ink">
+            {AFTER_BIRTH_COPY.bornTitle(view.snapshot.babyName)}
+          </h2>
+          {view.snapshot.babyAgeWeeks !== null && (
+            <p className="text-sm font-bold text-terracotta">
+              {AFTER_BIRTH_COPY.age(view.snapshot.babyAgeWeeks)}
+            </p>
+          )}
+          <p className="mt-3 text-xs leading-relaxed text-muted">{AFTER_BIRTH_COPY.sharedNote}</p>
+        </section>
+      ) : (
         <section
           key={view.pregnancyId}
           className="rounded-card bg-white p-4 shadow-soft"

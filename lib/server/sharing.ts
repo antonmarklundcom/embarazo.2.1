@@ -21,11 +21,19 @@ import {
 } from "@/lib/sharing/levels";
 
 import {
+  WITHDRAWN_COLUMNS,
+  bornColumns,
+  snapshotFromRow,
+  storedPhase,
+  type PublishPhase,
+} from "@/lib/sharing/birth";
+import {
+  BIRTH_SHARED_KEY,
   applyFieldChoices,
   isReservedTaskKey,
   leftOutKey,
+  type ChoiceField,
   type FieldChoices,
-  type OptionalField,
 } from "@/lib/sharing/choices";
 
 // BUILD-PLAN E1 — family sharing, server half.
@@ -469,6 +477,8 @@ export async function readFieldChoices(backend: SharingBackend, pregnancyId: str
   return {
     babyName: !keys.has(leftOutKey("babyName")),
     nextAppointmentAt: !keys.has(leftOutKey("nextAppointmentAt")),
+    // Plan 2.2: the other way round. Shared only when she said yes.
+    birth: keys.has(BIRTH_SHARED_KEY),
   };
 }
 
@@ -481,11 +491,22 @@ export async function readFieldChoices(backend: SharingBackend, pregnancyId: str
 export async function setFieldChoice(
   backend: SharingBackend,
   pregnancyId: string,
-  field: OptionalField,
+  field: ChoiceField,
   shared: boolean,
   now: number,
 ): Promise<FieldChoices> {
-  if (shared) {
+  if (field === "birth") {
+    if (shared) await backend.upsertTask({ id: crypto.randomUUID(), pregnancyId, itemKey: BIRTH_SHARED_KEY, updatedAt: now });
+    else {
+      await backend.deleteTask(pregnancyId, BIRTH_SHARED_KEY);
+      // Withdrawn: nothing is served, and an old app that still publishes a
+      // pregnancy week cannot put one back (`publishSnapshot`).
+      const row = await backend.findSnapshot(pregnancyId);
+      if (row && storedPhase(row.week) === "born") {
+        await backend.upsertSnapshot({ ...row, ...WITHDRAWN_COLUMNS, babyName: null, ...emptyExtras() });
+      }
+    }
+  } else if (shared) {
     await backend.deleteTask(pregnancyId, leftOutKey(field));
   } else {
     await backend.upsertTask({ id: crypto.randomUUID(), pregnancyId, itemKey: leftOutKey(field), updatedAt: now });
@@ -496,7 +517,12 @@ export async function setFieldChoice(
 }
 
 export type PublishOutcome =
-  | { ok: true; sharing: SharingAuthority }
+  /**
+   * `kept` (plan 2.2): the publish was accepted but not stored, because the
+   * server holds a birth this phone did not mention, or because she has not
+   * agreed to share the one it did.
+   */
+  | { ok: true; sharing: SharingAuthority; kept?: true }
   | { ok: false; reason: "revision-conflict"; sharing: SharingAuthority };
 
 // ---------------------------------------------------------------------------
@@ -531,6 +557,12 @@ export async function publishSnapshot(
    * a level it says on is never switched on by it.
    */
   legacyLevels?: SharingPreferences,
+  /**
+   * Plan 2.2: what the phone says it publishes. Undefined for an app that
+   * predates it, and for a phone that has not checked with sync that the birth
+   * was really undone.
+   */
+  phase?: PublishPhase,
 ): Promise<PublishOutcome> {
   let authority = await readSharingAuthority(backend, pregnancyId);
   if (revision !== undefined && revision !== authority.revision) {
@@ -555,19 +587,39 @@ export async function publishSnapshot(
   const source = revision === undefined ? await storedExtras(backend, pregnancyId) : extras;
   const shared = applyLevels(authority.levels, source);
   // Plan 2.9: whatever the phone sent, a field she left out is not stored.
-  const fields = applyFieldChoices(await readFieldChoices(backend, pregnancyId), snapshot);
+  const choices = await readFieldChoices(backend, pregnancyId);
+  const fields = applyFieldChoices(choices, snapshot);
+
+  // Plan 2.2. A birth reaches companions only with her yes.
+  if (phase === "born" && !choices.birth) return { ok: true, sharing: authority, kept: true };
+  if (phase !== "born") {
+    const before = await backend.findSnapshot(pregnancyId);
+    // Once the family was told, only a phone that says "pregnancy" on purpose
+    // (the birth was undone) goes back to a week. An old app, or a second
+    // phone that has not synced yet, does not.
+    // Her yes counts too: the row itself is gone after the last companion left.
+    if (phase === undefined && (choices.birth || (before && storedPhase(before.week) !== "pregnancy"))) {
+      return { ok: true, sharing: authority, kept: true };
+    }
+    // Undone: a birth recorded later asks her again.
+    if (phase === "pregnancy" && choices.birth) await setFieldChoice(backend, pregnancyId, "birth", false, snapshot.updatedAt);
+  }
+  const born = phase === "born";
+  const columns = born
+    ? bornColumns(fields.babyAgeWeeks ?? 0)
+    : { week: fields.week, dueDate: fields.dueDate, nextAppointmentAt: fields.nextAppointmentAt };
 
   await backend.upsertSnapshot({
     pregnancyId,
-    week: fields.week,
-    dueDate: fields.dueDate,
-    nextAppointmentAt: fields.nextAppointmentAt,
+    ...columns,
     babyName: fields.babyName,
     updatedAt: fields.updatedAt,
     sharePeso: authority.levels.peso,
     sharePataditas: authority.levels.pataditas,
     shareFotos: authority.levels.fotos,
-    ...shared,
+    // The levels were a yes to sharing pregnancy weight and kicks. They are not
+    // carried over to after the birth.
+    ...(born ? emptyExtras() : shared),
   });
   return { ok: true, sharing: authority };
 }
@@ -614,13 +666,7 @@ export async function readSnapshotFor(
 
   return {
     role: membership.role,
-    snapshot: applyFieldChoices(choices, {
-      week: row.week,
-      dueDate: row.dueDate,
-      nextAppointmentAt: row.nextAppointmentAt,
-      babyName: row.babyName,
-      updatedAt: row.updatedAt,
-    }),
+    snapshot: applyFieldChoices(choices, snapshotFromRow(row)),
     // K3. Two independent gates, and the order matters for what each one
     // means: the ROLE gate is the rule ("the pareja only, ever"), the FLAG gate
     // is the owner's choice. Reading the stored flags rather than trusting the
@@ -630,8 +676,11 @@ export async function readSnapshotFor(
     // pregnancy) and the snapshot's projection say so. A row an older build
     // wrote during the rollout cannot switch anything on, and a stale
     // projection cannot either.
-    extras: canSeeSharingLevels(membership.role)
-      ? applyLevels(
+    extras: !canSeeSharingLevels(membership.role)
+      ? null
+      : storedPhase(row.week) !== "pregnancy"
+      ? emptyExtras()
+      : applyLevels(
           await bothOn(backend, pregnancyId, {
             peso: row.sharePeso,
             pataditas: row.sharePataditas,
@@ -643,8 +692,7 @@ export async function readSnapshotFor(
             kickCount: row.kickCount,
             kickAt: row.kickAt,
           },
-        )
-      : null,
+        ),
   };
 }
 

@@ -13,7 +13,7 @@ const CONTROL = Date.now() + 5 * 86_400_000;
 function fake() {
   return {
     posts: [] as Record<string, unknown>[],
-    fields: { babyName: true, nextAppointmentAt: true } as Record<string, boolean>,
+    fields: { babyName: true, nextAppointmentAt: true, birth: false } as Record<string, boolean>,
     online: true,
   };
 }

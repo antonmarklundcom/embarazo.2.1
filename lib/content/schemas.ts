@@ -204,6 +204,21 @@ export const FamilyLineSchema = z.object({
 export type FamilyLine = z.infer<typeof FamilyLineSchema>;
 
 /**
+ * "Cómo ayudar esta semana" after the birth (lib/seed/py/afterBirthHelp.json),
+ * by weeks since the birth. One paragraph for the pareja, one for the family.
+ */
+export const AfterBirthHelpSchema = z
+  .object({
+    fromWeek: z.number().int().min(0),
+    toWeek: z.number().int().min(0),
+    pareja: z.string().min(90).max(160),
+    familia: z.string().min(90).max(160),
+  })
+  .strict()
+  .refine((band) => band.toWeek >= band.fromWeek, "la semana final no puede ser anterior a la inicial");
+export type AfterBirthHelp = z.infer<typeof AfterBirthHelpSchema>;
+
+/**
  * "Para conversar" (lib/seed/shared/conversationCards.json): one open question
  * for her and whoever accompanies her (a pareja, her mother, a sister, a
  * friend) to talk about before the baby arrives. Conversation starters only;

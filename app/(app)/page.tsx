@@ -9,6 +9,7 @@ import { useProfile } from "@/lib/useProfile";
 // top of this file (K11/G3) live in `components/home/dynamicSections`, with the
 // reasoning for each group.
 import {
+  CheersCard,
   CompanionHome,
   DailyQuestionCard,
   InstallCard,
@@ -22,6 +23,7 @@ import {
   ShareCard,
   QueEsperarCard,
   PerspectiveSwitcher,
+  TellFamilyCard,
 } from "@/components/home/dynamicSections";
 
 import {
@@ -255,6 +257,10 @@ export default function InicioPage() {
     return (
       <div className="space-y-8 sm:space-y-10">
         <BabyHome birthDate={profile.birthDate} />
+        {/* Plan 2.2: asks before the family is told. The ánimos stay on Hoy
+            too: companions can still send them, and are told she sees them here. */}
+        <TellFamilyCard ownerView={ownerView} onTold={() => void shared.reload()} />
+        <CheersCard cheers={ownerView?.cheers ?? []} />
         <MoodCheckIn role={profile.role} week={week} afterBirth />
         <HomeToolsGrid baby />
         <HomeFooter department={department} />

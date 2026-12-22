@@ -14,6 +14,9 @@ import {
 import { formatAppointment, isAccompanying } from "@/lib/appointments";
 import { perspectivesFor } from "@/lib/seed/perspectives";
 import { CHECKLISTS } from "@/lib/checklists";
+import { AFTER_BIRTH_COPY } from "@/lib/i18n/es-PY/nacimiento";
+import { afterBirthHelp } from "@/lib/seed/py/afterBirthHelp";
+import { PAPERWORK_GUIDE } from "@/lib/baby/content";
 import { FamilyLine } from "@/components/PerspectiveSwitcher";
 
 // BUILD-PLAN K2 — the companion's home screen (docs/archive/FABLE-PLAN-2026-08.md §3).
@@ -58,6 +61,10 @@ export function CompanionHome({
   const bands = week ? perspectivesFor(week) : null;
   const isPartner = view.role === "partner";
   const babyName = snapshot?.babyName;
+
+  // Plan 2.2: she told them the baby was born. The server sends no week, no due
+  // date, no control and no weight or kicks with it.
+  if (snapshot?.born === true) return <AfterBirth view={view} snapshot={snapshot} onChanged={onChanged} />;
 
   return (
     <div className="space-y-4">
@@ -147,6 +154,92 @@ export function CompanionHome({
           >
             Guías
           </Link>
+          <Link
+            href="/emergencia"
+            className="flex min-h-[44px] flex-1 items-center justify-center rounded-tile bg-cream px-3 text-sm font-extrabold text-petrol"
+          >
+            Emergencia
+          </Link>
+          <Link
+            href="/familia"
+            className="flex min-h-[44px] flex-1 items-center justify-center rounded-tile bg-cream px-3 text-sm font-extrabold text-petrol"
+          >
+            Familia
+          </Link>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * Plan 2.2 — the companion's home once the baby was born.
+ *
+ * "How to help this week" is household and emotional help from the seed in his
+ * own bundle (lib/seed/py/afterBirthHelp.json), keyed on the age in weeks. No
+ * health advice here: that part waits for a clinician, and this screen only
+ * points to Emergencia.
+ */
+function AfterBirth({
+  view,
+  snapshot,
+  onChanged,
+}: {
+  view: SharedView;
+  snapshot: NonNullable<SharedView["snapshot"]>;
+  onChanged: () => void;
+}) {
+  const isPartner = view.role === "partner";
+  const help = snapshot.babyAgeWeeks === null ? null : afterBirthHelp(snapshot.babyAgeWeeks);
+
+  return (
+    <div className="space-y-4">
+      <header className="px-1">
+        <p className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
+          Estás acompañando
+        </p>
+        <h1 className="mt-1 text-2xl font-black tracking-tight text-ink">
+          {AFTER_BIRTH_COPY.bornTitle(snapshot.babyName)}
+        </h1>
+        {snapshot.babyAgeWeeks !== null && (
+          <p className="text-sm font-extrabold text-terracotta">
+            {AFTER_BIRTH_COPY.age(snapshot.babyAgeWeeks)}
+          </p>
+        )}
+        <p className="mt-2 text-xs leading-relaxed text-muted">{AFTER_BIRTH_COPY.sharedNote}</p>
+      </header>
+
+      {help && (
+        <section
+          aria-label={isPartner ? AFTER_BIRTH_COPY.helpPartner : AFTER_BIRTH_COPY.helpFamily}
+          className="rounded-card border border-line bg-white p-4"
+        >
+          <h2 className="text-xs font-extrabold uppercase tracking-[1.6px] text-petrol">
+            {isPartner ? AFTER_BIRTH_COPY.helpPartner : AFTER_BIRTH_COPY.helpFamily}
+          </h2>
+          <p className="mt-2 text-[15px] font-semibold leading-relaxed text-ink">
+            {isPartner ? help.pareja : help.familia}
+          </p>
+        </section>
+      )}
+
+      <CheerButtons pregnancyId={view.pregnancyId} />
+
+      {canSeeSharedTasks(view.role) && (view.tasks ?? []).length > 0 && (
+        <SharedTasks view={view} onChanged={onChanged} />
+      )}
+
+      <section className="rounded-card border border-line bg-pastel-celeste p-4">
+        <h2 className="text-base font-extrabold text-ink">{AFTER_BIRTH_COPY.paperworkTitle}</h2>
+        <p className="mt-1 text-sm font-semibold leading-relaxed text-ink">{AFTER_BIRTH_COPY.paperworkBody}</p>
+        <Link href={PAPERWORK_GUIDE} className="mt-1 inline-flex min-h-[44px] items-center text-sm font-extrabold text-petrol">
+          {AFTER_BIRTH_COPY.paperworkLink} →
+        </Link>
+      </section>
+
+      <section className="rounded-card border border-line bg-white p-4">
+        <p className="text-sm font-semibold leading-relaxed text-ink">{AFTER_BIRTH_COPY.emergencyBody}</p>
+        <div className="mt-3 flex gap-2">
           <Link
             href="/emergencia"
             className="flex min-h-[44px] flex-1 items-center justify-center rounded-tile bg-cream px-3 text-sm font-extrabold text-petrol"

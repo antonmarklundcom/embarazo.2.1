@@ -97,9 +97,11 @@ describe("K2 — shared checklist items", () => {
 });
 
 describe("what a companion can see", () => {
-  it("is week, due date, next appointment and the baby's name", () => {
+  // CHANGED ON PURPOSE by plan 2.2: `born` and `babyAgeWeeks` were added. The
+  // birth date itself joined FORBIDDEN_COMPANION_FIELDS in the same change.
+  it("is week, due date, next appointment, the baby's name, and born with an age in weeks", () => {
     expect([...COMPANION_FIELDS].sort()).toEqual(
-      ["babyName", "dueDate", "nextAppointmentAt", "updatedAt", "week"].sort(),
+      ["babyAgeWeeks", "babyName", "born", "dueDate", "nextAppointmentAt", "updatedAt", "week"].sort(),
     );
   });
 

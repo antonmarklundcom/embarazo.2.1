@@ -181,7 +181,9 @@ describe("the table holds exactly what the whitelists claim", () => {
     expect(columns.sort()).toEqual(
       [
         "pregnancyId",
-        ...COMPANION_FIELDS,
+        // Plan 2.2: these two are read out of `week` (lib/sharing/birth.ts);
+        // they have no column of their own.
+        ...COMPANION_FIELDS.filter((field) => field !== "born" && field !== "babyAgeWeeks"),
         "sharePeso",
         "sharePataditas",
         "shareFotos",

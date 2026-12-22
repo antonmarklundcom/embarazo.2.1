@@ -1,5 +1,7 @@
 "use client";
 
+import { liveQuery } from "dexie";
+
 import { db, notDeleted } from "@/lib/db";
 import { appointmentReminderTimes } from "@/lib/appointments";
 import { ACCOUNT_HEADER, ensureAccountLink } from "@/lib/sync/client";
@@ -314,6 +316,7 @@ export async function endPushForSignOut(waitMs: number = SIGN_OUT_PUSH_WAIT_MS):
   // The next account can choose its categories through an explicit action.
   writeLocalCategories([]);
   markResync(null);
+  markPaused(false);
 }
 
 export async function setCategories(
@@ -377,7 +380,8 @@ async function inPlanningMode(): Promise<boolean> {
   try {
     return notDeleted(await db().profile.toArray())[0]?.mode === "planeando";
   } catch {
-    return false;
+    // The mode cannot be read: keep whatever the server was last told.
+    return pausedMarker();
   }
 }
 
@@ -399,15 +403,41 @@ function markPaused(on: boolean): void {
 }
 
 /**
- * Call after the mode changed in Ajustes. Her category choices stay on the
+ * Call after the mode changed, by whatever route (`watchModeChange`). Her category choices stay on the
  * phone; while she is planning the server is sent none of them and an empty
  * queue. Offline, the marker makes the next start or reconnect send it.
  */
 export async function applyModeChange(): Promise<void> {
   if (await inPlanningMode()) await closeShownNotices();
-  if (!readLocalCategories([]).length) return;
-  markResync(resyncMode() ?? "1");
+  // No saved choice is not "no notices": a subscription can outlive a cleared
+  // localStorage, and the refresh below still reaches it.
+  if (readLocalCategories([]).length) markResync(resyncMode() ?? "1");
   await refreshWeeklyTips();
+}
+
+/**
+ * Ajustes is not the only writer of the mode: sync brings it from her other
+ * phone, a restore or a second onboarding replaces it, another tab changes it.
+ * Watching the row covers all of them. The first read is only the starting
+ * point; the start-up refresh already publishes for it.
+ */
+export function watchModeChange(): () => void {
+  let known = false;
+  let planning = false;
+  const watcher = liveQuery(async () =>
+    notDeleted(await db().profile.toArray())[0]?.mode,
+  ).subscribe({
+    next: (mode) => {
+      const next = mode === "planeando";
+      const changed = known && next !== planning;
+      known = true;
+      planning = next;
+      if (changed) void applyModeChange().catch(() => undefined);
+    },
+    // Storage refused or being deleted: the next start reads the mode again.
+    error: () => undefined,
+  });
+  return () => watcher.unsubscribe();
 }
 
 /** Take down what is already on the lock screen. Best effort. */
@@ -502,6 +532,13 @@ async function postSubscription(body: Record<string, unknown>, optedIn: boolean)
     ok = false;
   }
   if (ok && resyncMode() === mode) markResync(null);
+  // The mode changed while this was on its way, so the server may now hold the
+  // wrong answer, whichever request it stored last.
+  if (paused !== await inPlanningMode()) {
+    if (!paused) return postSubscription(body, false);
+    markPaused(true);
+    markResync("1");
+  }
   return ok;
 }
 

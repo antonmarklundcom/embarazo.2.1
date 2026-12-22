@@ -72,6 +72,22 @@ describe("weekly notification consent", () => {
     expect(pushResyncPending()).toBe(false);
   });
 
+  it("corrects the server when she switches while an older publish is on its way", async () => {
+    const { refreshReminders } = await import("./client");
+    existing = subscription;
+    vi.stubGlobal("Notification", { permission: "granted" });
+    storage.set("mibebe.push.categories", JSON.stringify(["consejos", "mimos"]));
+    const send = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementationOnce(async (input, init) => {
+      profile.mode = "planeando";
+      return send(input, init);
+    });
+    await refreshReminders();
+    expect(saved).toHaveLength(2);
+    expect(saved[0]?.categories).toEqual(["consejos", "mimos"]);
+    expect(saved[1]).toMatchObject({ categories: [], reminders: [], consejos: [] });
+  });
+
   it("replaces moved and cleared slots while keeping companion times out of the preview", async () => {
     const { refreshReminders } = await import("./client");
     const at = (day: number, hour = 0) => new Date(2026, 7, day, hour).getTime();

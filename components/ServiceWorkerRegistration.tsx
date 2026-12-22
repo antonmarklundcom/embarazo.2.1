@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 
-import { pushResyncPending, refreshWeeklyTips } from "@/lib/push/client";
+import { pushResyncPending, refreshWeeklyTips, watchModeChange } from "@/lib/push/client";
 
 /** Fallback delay where `requestIdleCallback` is missing (Safari before 18). */
 export const IDLE_FALLBACK_MS = 1_000;
@@ -84,7 +84,11 @@ export function ServiceWorkerRegistration() {
     // must reach the server as soon as the phone is back, not at next start.
     const retry = () => { if (pushResyncPending()) void refreshWeeklyTips(); };
     window.addEventListener("online", retry);
-    return () => window.removeEventListener("online", retry);
+    const unwatch = watchModeChange();
+    return () => {
+      window.removeEventListener("online", retry);
+      unwatch();
+    };
   }, []);
 
   return null;

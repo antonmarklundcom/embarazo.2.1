@@ -457,7 +457,8 @@ async function readLocalReminderState(): Promise<LocalReminderState> {
       companionReminder: false,
       week: null,
       birthDate: null,
-      planning: false,
+      // Unreadable is not "pregnant": without the mode, only the generic line.
+      planning: true,
     };
     const done = (value: LocalReminderState) => {
       if (!settled) {

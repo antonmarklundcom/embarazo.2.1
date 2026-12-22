@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { db, type AppMode } from "@/lib/db";
-import { applyModeChange } from "@/lib/push/client";
 
 // W4: "Modo de uso" (build spec §3), moved verbatim out of AjustesClient with
 // the one piece of state and the one writer that only this card uses.
@@ -27,8 +26,7 @@ export function ModeSettings({
     const first = rows[0];
     if (!first?.id) return;
     await db().profile.update(first.id, { mode: next });
-    // Not awaited: offline it retries later, and the switch must not wait.
-    void applyModeChange().catch(() => undefined);
+    // The notices follow by themselves: `watchModeChange` (lib/push/client.ts).
     setModeMsg(
       next === "planeando"
         ? "Estás en modo Planeando. Tus datos se conservan."

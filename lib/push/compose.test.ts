@@ -39,6 +39,8 @@ describe("notification composition respects device category consent", () => {
   it("the service worker reads the mode from the phone, so it holds offline", () => {
     const worker = readFileSync(join(process.cwd(), "app", "sw.ts"), "utf8");
     expect(worker).toContain('planning: live?.mode === "planeando"');
+    // An unreadable database must not fall back to a pregnancy notice.
+    expect(worker).toMatch(/const NOTHING[^}]*planning: true/);
   });
 
   it("weekly-only never fetches a fresh cheer or companion health data", async () => {

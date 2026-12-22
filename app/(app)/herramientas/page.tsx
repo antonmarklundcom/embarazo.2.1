@@ -179,7 +179,7 @@ const TOOLS: Tool[] = [
   {
     href: "/guias",
     title: "Guías",
-    desc: "Artículos sobre el embarazo, revisados y pensados para Paraguay.",
+    desc: "Artículos sobre el embarazo, pensados para Paraguay.",
     icon: "guides",
     tone: "bg-pastel-celeste",
   },
@@ -192,7 +192,7 @@ const TOOLS: Tool[] = [
   {
     href: "/preguntas",
     title: "Preguntas",
-    desc: "Quién ve tus datos, si hace falta una cuenta y quién revisa lo médico.",
+    desc: "Quién ve tus datos, si hace falta una cuenta y si un profesional revisó lo médico.",
     icon: "faq",
     tone: "bg-pastel-arena",
   },

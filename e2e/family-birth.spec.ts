@@ -100,7 +100,10 @@ test("recording the birth tells nobody; her yes sends an age in weeks and no dat
     expect(post).toMatchObject({ phase: "born", babyAgeWeeks: 1, babyName: "Silvia", week: null, dueDate: null, nextAppointmentAt: null });
   }
 
+  const opened = publishes(server).length;
   await page.goto("/familia");
+  // Opening Familia publishes too, after a sync. Let it land before counting.
+  await expect.poll(() => publishes(server).length).toBeGreaterThan(opened);
   const preview = page.getByRole("region", { name: "Lo que van a ver" });
   await expect(preview.getByRole("region", { name: "Tu familia o una amiga" })).toContainText("Edad del bebé1 semana");
   await expect(preview).not.toContainText("Fecha probable de parto");
@@ -108,5 +111,7 @@ test("recording the birth tells nobody; her yes sends an age in weeks and no dat
   await preview.getByRole("switch", { name: /Que tu bebé ya nació/ }).click();
   await expect(preview.getByText(/Por ahora no les mandamos nada nuevo/)).toBeVisible();
   expect(server.fields.birth).toBe(false);
+  await page.reload();
+  await expect(preview.getByText(/Por ahora no les mandamos nada nuevo/)).toBeVisible();
   expect(publishes(server)).toHaveLength(before);
 });

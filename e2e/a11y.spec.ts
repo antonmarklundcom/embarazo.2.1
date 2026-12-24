@@ -99,11 +99,18 @@ for (const path of PUBLIC_ROUTES) {
 }
 
 test("the first onboarding questions have no serious accessibility violations", async ({ page }) => {
+  // Plan 2.1: the first screen is the account (the local preview's "Seguir
+  // sin cuenta" here), then the date, with its "No sé" and its role "Cambiar".
   await page.goto("/");
-  await expect(page.getByRole("button", { name: /^Estoy embarazada/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Seguir sin cuenta", exact: true })).toBeVisible();
   await audit(page, "onboarding start");
-  await page.getByRole("button", { name: /^Estoy embarazada/ }).click();
+  await page.getByRole("button", { name: "Seguir sin cuenta", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Tu fecha" })).toBeVisible();
   await expect(page.getByRole("progressbar")).toBeVisible();
+  await audit(page, "onboarding date");
+  await page.getByRole("button", { name: "No sé" }).click();
+  await audit(page, "onboarding date, other methods");
+  await page.getByRole("button", { name: "Cambiar cómo te describís" }).click();
   await audit(page, "onboarding role");
 });
 

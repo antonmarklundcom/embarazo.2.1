@@ -30,9 +30,11 @@ async function calculatorText(page: Page, method: "lmp" | "ecografia", value: st
 }
 
 async function onboardingPreview(page: Page, method: "lmp" | "ecografia", value: string): Promise<string> {
+  // Plan 2.1: past the account screen (this preview's "Seguir sin cuenta"),
+  // the date screen offers the due date as a button.
   await page.goto("/");
-  await page.getByRole("button", { name: /^Estoy embarazada\b/ }).click();
-  if (method === "ecografia") await page.locator("#method").selectOption("ecografia");
+  await page.getByRole("button", { name: "Seguir sin cuenta", exact: true }).click();
+  if (method === "ecografia") await page.getByRole("button", { name: "Fecha probable de parto" }).click();
   await page.locator(method === "lmp" ? "#lmp" : "#due").fill(value);
   const preview = page.getByText(/^Estás de /);
   await expect(preview).toBeVisible();

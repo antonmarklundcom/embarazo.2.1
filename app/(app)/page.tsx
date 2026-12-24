@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { chooseOptionalCard, type Availability } from "@/lib/home/optionalCard";
 import { useProfile } from "@/lib/useProfile";
 
 // W4 — this route is now the data loading, the branch between the four home
@@ -23,6 +24,7 @@ import {
   ShareCard,
   QueEsperarCard,
   PerspectiveSwitcher,
+  SetupCards,
 } from "@/components/home/dynamicSections";
 
 import {
@@ -156,6 +158,18 @@ export default function InicioPage() {
   // localStorage is what makes a user who is mid-flow — including one who is
   // coming back from Google's redirect — resume instead of starting over.
   const [flow, setFlow] = useState<"unknown" | "active" | "done">("unknown");
+  // Plan 2.1 follow-up: Hoy shows at most one optional card (setup question,
+  // "Para hacer", the photo of the week). Each card reports whether it has
+  // something; `chooseOptionalCard` picks one (lib/home/optionalCard.ts).
+  const [optional, setOptional] = useState<Availability>({ setup: null, todo: null, photo: null });
+  const report = useCallback(
+    (card: keyof Availability) => (has: boolean) =>
+      setOptional((current) => (current[card] === has ? current : { ...current, [card]: has })),
+    [],
+  );
+  const [reportSetup] = useState(() => report("setup"));
+  const [reportTodo] = useState(() => report("todo"));
+  const [reportPhoto] = useState(() => report("photo"));
   // K2. A signed-out or local-only user gets `views: []` from a fetch that
   // fails, which is the right answer for them: no memberships, nothing to
   // render. Nothing here blocks the page — the owner's own screen is built from
@@ -248,7 +262,8 @@ export default function InicioPage() {
 
   const week = profile.week!;
   const trimester = profile.trimester!;
-  const department = profile.department!;
+  // Plan 2.1: optional since onboarding stopped asking for it.
+  const department = profile.department;
 
   // Growth plan item 9 (G2): once she has said the baby was born, Hoy is about
   // the baby. The mood check-in (and its Línea 155 card), the tools and the
@@ -276,6 +291,11 @@ export default function InicioPage() {
   const weekPlusDay = profile.completed ? formatWeekPlusDay(profile.completed) : String(week);
 
   const companionAppointmentAt = companionViewOf(shared.views)?.snapshot?.nextAppointmentAt ?? null;
+  // "Para hacer" is hers alone, so for anyone else it has nothing to offer.
+  const shownOptional = chooseOptionalCard({
+    ...optional,
+    todo: isSelfCentered(profile.role) ? optional.todo : false,
+  });
   const lmpDate = profile.lmpDate!;
   const gestationDays = profile.gestationDays;
   const daysElapsed = getDaysSinceLMP(lmpDate, profile.now);
@@ -308,6 +328,8 @@ export default function InicioPage() {
               appointmentAt={profile.nextAppointment}
               guests={ownerView?.members ?? []}
               companionAppointmentAt={companionAppointmentAt}
+              photoVisible={shownOptional === "photo"}
+              onPhotoAvailable={reportPhoto}
             />
           }
         />
@@ -337,12 +359,21 @@ export default function InicioPage() {
             companionAppointmentAt={companionAppointmentAt}
           />
         )}
+        {/* Plan 2.1: what onboarding no longer asks, one card at a time. */}
+        <SetupCards profile={profile} visible={shownOptional === "setup"} onAvailable={reportSetup} />
         <DailyTipCard text={tip.text} tipId={tip.id} />
         {/* Asked of her, so not of a partner or family member who set up
             the app with her dates. */}
         {isSelfCentered(profile.role) && <DailyQuestionCard week={week} trimester={trimester} />}
         {/* Wave 3 item 3.5: her own to-do list, so hers alone, like the question. */}
-        {isSelfCentered(profile.role) && <TrimesterToDoCard trimester={trimester} week={week} />}
+        {isSelfCentered(profile.role) && (
+          <TrimesterToDoCard
+            trimester={trimester}
+            week={week}
+            visible={shownOptional === "todo"}
+            onAvailable={reportTodo}
+          />
+        )}
         <MoodCheckIn role={profile.role} week={week} />
       </section>
 

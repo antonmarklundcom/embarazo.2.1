@@ -101,3 +101,8 @@ export const CreateAccountNudge = dynamic(() =>
 export const InviteFriend = dynamic(() =>
   import("@/components/InviteFriend").then((m) => m.InviteFriend),
 );
+// Plan 2.1: the setup cards on Hoy carry five onboarding screens; they load
+// after the page, never in its first-load script budget.
+export const SetupCards = dynamic(() =>
+  import("@/components/home/SetupCards").then((m) => m.SetupCards),
+);

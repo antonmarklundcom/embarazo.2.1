@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { localDateInput } from "./helpers/dates";
-import { completeOnboarding } from "./helpers/onboarding";
+import { completeOnboarding, dismissSetupCards } from "./helpers/onboarding";
 
 // Plan 2.11 — Hoy answers "what today". The rule is lib/home/todayAction.ts;
 // this checks where its answer lands on the real screen.
@@ -73,7 +73,20 @@ test("with a far control and a photo from an earlier week, the next action is th
     database.close();
   });
 
+  // Hoy shows one optional card (lib/home/optionalCard.ts): the photo comes
+  // after the setup questions and this trimester's to-dos, so clear both.
+  await page.goto("/herramientas/checklist");
+  const section = page.locator("section", { has: page.getByRole("heading", { name: "Por trimestre" }) });
+  await expect(section.getByRole("button", { name: /^Hecha: semana/ }).first()).toBeVisible();
+  const open = section.getByRole("button", { name: /^Hecha: semana/, pressed: false });
+  while ((await open.count()) > 0) {
+    const before = await open.count();
+    await open.first().click();
+    await expect(open).toHaveCount(before - 1);
+  }
   await page.goto("/");
+  await dismissSetupCards(page);
+  await expect(page.getByRole("region", { name: "Para hacer" })).toHaveCount(0);
   const action = hero(page).getByRole("region", { name: "Para hoy" });
   await expect(action).toContainText("¿Sacás la foto de tu semana 21?");
   await action.getByRole("link", { name: "Ir a Fotos" }).click();

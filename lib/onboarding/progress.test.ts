@@ -20,6 +20,7 @@ import {
   nextStep,
   previousStep,
   resumeStep,
+  shownStep,
   skipsAccountStep,
   skipsRoleStep,
   stepProgress,
@@ -51,18 +52,26 @@ function ctx(
 }
 
 describe("stepsFor", () => {
-  it("walks an embarazada with an account through every step", () => {
-    expect(stepsFor(ctx({ mode: "embarazada", signedIn: true }))).toEqual([
-      "mode",
-      "role",
-      "lmp",
-      "perfil",
-      "department",
-      "cuenta",
-      "bebe",
-      "invitar",
-      "avisos",
-    ]);
+  it("walks an embarazada through three screens: account, date, Hoy (plan 2.1)", () => {
+    // `role` stays in the flow only as the date screen's "Cambiar".
+    expect(stepsFor(ctx({ mode: "embarazada", signedIn: true }))).toEqual(["cuenta", "role", "lmp"]);
+    expect(walkedSteps(ctx({ mode: "embarazada", signedIn: false }))).toEqual(["cuenta", "lmp"]);
+    expect(walkedSteps(ctx({ mode: "embarazada", signedIn: true }))).toEqual(["lmp"]);
+  });
+
+  it("asks none of the retired questions on any path; they are Hoy cards now", () => {
+    for (const mode of ["embarazada", "planeando"] as const) {
+      for (const signedIn of [true, false]) {
+        for (const invited of [true, false]) {
+          for (const role of ROLE_ORDER) {
+            const steps = stepsFor(ctx({ mode, signedIn, invited, role }));
+            for (const retired of ["mode", "perfil", "department", "bebe", "invitar", "avisos"] as const) {
+              expect(steps).not.toContain(retired);
+            }
+          }
+        }
+      }
+    }
   });
 
   it("does not offer an invite step to somebody with no account", () => {
@@ -75,7 +84,7 @@ describe("stepsFor", () => {
 
   it("skips the pregnancy-only steps in planeando mode", () => {
     const steps = stepsFor(ctx({ mode: "planeando", signedIn: true }));
-    expect(steps).toEqual(["mode", "role", "department", "cuenta"]);
+    expect(steps).toEqual(["cuenta", "role"]);
   });
 
   it("always offers the account step, in both modes and both states", () => {
@@ -90,47 +99,32 @@ describe("stepsFor", () => {
 describe("nextStep / previousStep", () => {
   const context = ctx({ mode: "embarazada", signedIn: false });
 
-  it("ends the flow after the last step", () => {
-    // Growth plan item 8: the weekly-notice question closes the flow.
-    expect(nextStep("bebe", context)).toBe("avisos");
-    expect(isLastStep("bebe", context)).toBe(false);
-    expect(nextStep("avisos", context)).toBeNull();
-    expect(isLastStep("avisos", context)).toBe(true);
+  it("ends the flow after the date (plan 2.1)", () => {
+    expect(nextStep("lmp", context)).toBeNull();
+    expect(isLastStep("lmp", context)).toBe(true);
+    expect(isLastStep("cuenta", context)).toBe(false);
   });
 
-  it("asks about the weekly notice only for her own pregnancy", () => {
-    expect(stepsFor(ctx({ mode: "embarazada", signedIn: false }))).toContain("avisos");
-    expect(stepsFor(ctx({ mode: "planeando", signedIn: true }))).not.toContain("avisos");
-    expect(stepsFor(ctx({ mode: "embarazada", signedIn: true, invited: true }))).not.toContain("avisos");
-  });
-
-  it("moves the account step's successor when an account appears", () => {
-    expect(nextStep("bebe", ctx({ mode: "embarazada", signedIn: true }))).toBe(
-      "invitar",
-    );
-    expect(isLastStep("bebe", ctx({ mode: "embarazada", signedIn: true }))).toBe(false);
+  it("ends planning after the role, and the invited path after the code", () => {
+    expect(nextStep("role", ctx({ mode: "planeando", signedIn: true }))).toBeNull();
+    expect(nextStep("role", ctx({ mode: "embarazada", signedIn: true, invited: true }))).toBe("codigo");
+    expect(nextStep("codigo", ctx({ mode: "embarazada", signedIn: true, invited: true }))).toBeNull();
   });
 
   it("returns null before the first step rather than wrapping around", () => {
-    expect(previousStep("mode", context)).toBeNull();
+    expect(previousStep("cuenta", context)).toBeNull();
   });
 
-  it("steps back over a skipped step", () => {
-    // "planeando" has no lmp step, so going back from department reaches role.
-    expect(previousStep("department", ctx({ mode: "planeando", signedIn: false }))).toBe(
-      "role",
-    );
-    expect(previousStep("department", context)).toBe("perfil");
-    // ...and over `perfil` too, for a papá, who is never asked it.
-    expect(
-      previousStep("department", ctx({ mode: "embarazada", signedIn: false, role: "papa" })),
-    ).toBe("lmp");
+  it("steps back from the date to the account", () => {
+    // The role sits between them, but is stepped over by the component.
+    expect(previousStep("lmp", context)).toBe("role");
+    expect(previousStep("role", context)).toBe("cuenta");
   });
 
   it("walks the whole flow forwards and back to the start", () => {
     const context = ctx({ mode: "embarazada", signedIn: true });
     const walked: string[] = [];
-    let step: ReturnType<typeof nextStep> = "mode";
+    let step: ReturnType<typeof nextStep> = "cuenta";
     while (step) {
       walked.push(step);
       step = nextStep(step, context);
@@ -147,12 +141,18 @@ describe("resumeStep", () => {
   });
 
   it("falls back to the nearest earlier step when the flow changed", () => {
-    // Recorded on a pregnancy flow, resumed after switching to planeando: there
-    // is no `bebe` step any more, and `cuenta` is the last one before it.
-    expect(resumeStep("bebe", ctx({ mode: "planeando", signedIn: false }))).toBe(
-      "cuenta",
-    );
+    // Recorded on a pregnancy flow, resumed after switching to planeando.
     expect(resumeStep("lmp", ctx({ mode: "planeando", signedIn: false }))).toBe("role");
+  });
+
+  it("resumes a draft from before plan 2.1 on the date, never on a retired step", () => {
+    const own = ctx({ mode: "embarazada", signedIn: true });
+    for (const retired of ["perfil", "department", "bebe", "invitar", "avisos"] as const) {
+      expect(resumeStep(retired, own)).toBe("lmp");
+    }
+    // The old first question resumes on the first screen.
+    expect(resumeStep("mode", own)).toBe("cuenta");
+    expect(shownStep(resumeStep("mode", own), own)).toBe("lmp");
   });
 
   it("never returns a step outside the flow", () => {
@@ -297,7 +297,7 @@ describe("the invited flow", () => {
   it("asks a companion nothing about a body he does not have", () => {
     // The bug this fixes: a papá following the link his pareja sent him was
     // asked for the first day of his last menstruation.
-    expect(stepsFor(invited)).toEqual(["mode", "role", "cuenta", "codigo"]);
+    expect(stepsFor(invited)).toEqual(["cuenta", "role", "codigo"]);
   });
 
   it("puts the code step after the account step, never before", () => {
@@ -325,8 +325,8 @@ describe("the invited flow", () => {
 });
 
 describe("the perfil step", () => {
-  it("is asked of the pregnant woman herself", () => {
-    expect(stepsFor(ctx({ mode: "embarazada", signedIn: false }))).toContain(
+  it("is no longer a step for anybody (plan 2.1: a card on Hoy, lib/home/setupCards.ts)", () => {
+    expect(stepsFor(ctx({ mode: "embarazada", signedIn: false }))).not.toContain(
       "perfil",
     );
   });
@@ -392,41 +392,38 @@ describe("stepProgress — 'Paso N de M'", () => {
     expect(stepProgress("mode", ctx({ mode: "embarazada", signedIn: true }))).toBeNull();
   });
 
-  it("counts the mamá's own steps after the first question", () => {
-    const context = ctx({ mode: "embarazada", signedIn: true });
-    // Minus the role question "Estoy embarazada" steps over and the account
-    // step a signed-in person steps over; the first question is a screen.
-    const total = stepsFor(context).length - 2;
-    expect(stepProgress("lmp", context)).toEqual({ current: 2, total });
-    expect(stepProgress("avisos", context)).toEqual({ current: total, total });
+  it("counts the mamá's two screens when she still has to sign in (plan 2.1)", () => {
+    const context = ctx({ mode: "embarazada", signedIn: false });
+    expect(stepProgress("cuenta", context)).toEqual({ current: 1, total: 2 });
+    expect(stepProgress("lmp", context)).toEqual({ current: 2, total: 2 });
+  });
+
+  it("shows no count when the date is her only screen", () => {
+    expect(stepProgress("lmp", ctx({ mode: "embarazada", signedIn: true }))).toBeNull();
   });
 
   it("counts the role question where it is still asked", () => {
     const planeando = ctx({ mode: "planeando", signedIn: false });
-    expect(stepProgress("role", planeando)).toEqual({
-      current: 2,
-      total: stepsFor(planeando).length,
-    });
+    expect(stepProgress("role", planeando)).toEqual({ current: 2, total: 2 });
     const invited = ctx({ mode: "embarazada", signedIn: false, invited: true });
-    expect(stepProgress("role", invited)).toEqual({ current: 2, total: 4 });
+    expect(stepProgress("role", invited)).toEqual({ current: 2, total: 3 });
   });
 
   it("never counts a step this person will not see", () => {
-    const papa = ctx({ mode: "embarazada", signedIn: true, role: "papa" });
-    const mama = ctx({ mode: "embarazada", signedIn: true });
-    expect(stepProgress("lmp", papa)!.total).toBe(stepProgress("lmp", mama)!.total - 1);
+    const papa = ctx({ mode: "embarazada", signedIn: false, role: "papa" });
     expect(stepProgress("perfil", papa)).toBeNull();
+    expect(stepProgress("avisos", papa)).toBeNull();
   });
 });
 
 /**
- * The screens she sees, tapping "Continuar" from the first question to the end,
+ * The screens she sees, tapping "Continuar" from the first screen to the end,
  * stepping over the account and role steps exactly as components/Onboarding.tsx
- * does (`goBack`, `chooseMode`, `continueFromDepartment`).
+ * does (`shownStep`, `afterAccount`).
  */
 function walk(context: OnboardingContext): OnboardingStep[] {
-  const screens: OnboardingStep[] = ["mode"];
-  let step: OnboardingStep | null = nextStep("mode", context);
+  const screens: OnboardingStep[] = [];
+  let step: OnboardingStep | null = "cuenta";
   while (step !== null) {
     if (step === "role" && skipsRoleStep(context)) step = nextStep("role", context);
     else if (step === "cuenta" && skipsAccountStep(context)) step = nextStep("cuenta", context);
@@ -458,29 +455,33 @@ describe("stepProgress — the stated total is the number of screens walked", ()
       const screens = walk(context);
       const label = JSON.stringify(context);
       expect(walkedSteps(context), label).toEqual(screens);
-      expect(stepProgress("mode", context), label).toBeNull();
-      screens.slice(1).forEach((screen, i) => {
-        expect(stepProgress(screen, context), `${label} ${screen}`).toEqual({
-          current: i + 2,
-          total: screens.length,
-        });
+      screens.forEach((screen, i) => {
+        expect(stepProgress(screen, context), `${label} ${screen}`).toEqual(
+          screens.length < 2 ? null : { current: i + 1, total: screens.length },
+        );
       });
     }
   });
 
-  it("ends on 'N de N', the last screen", () => {
+  it("ends on 'N de N', the last screen, whenever there is a count", () => {
     for (const context of contexts) {
       const screens = walk(context);
       const last = screens[screens.length - 1]!;
-      const progress = stepProgress(last, context)!;
-      expect(progress.current, JSON.stringify(context)).toBe(progress.total);
+      const progress = stepProgress(last, context);
+      if (progress) expect(progress.current, JSON.stringify(context)).toBe(progress.total);
     }
   });
 
-  it("says 7 for the mamá's own pregnancy with no account", () => {
-    // Pregnancy question, date, perfil, departamento, cuenta, bebé, avisos.
-    const context = ctx({ mode: "embarazada", signedIn: false });
-    expect(stepProgress("lmp", context)).toEqual({ current: 2, total: 7 });
+  it("never walks more than three screens (plan 2.1)", () => {
+    for (const context of contexts) {
+      expect(walk(context).length, JSON.stringify(context)).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it("starts on the screen `shownStep` puts first", () => {
+    for (const context of contexts) {
+      expect(shownStep("cuenta", context), JSON.stringify(context)).toBe(walk(context)[0]);
+    }
   });
 });
 
@@ -501,7 +502,7 @@ describe("the role question on the embarazada path (night run item 10)", () => {
       expect(resumeStep("role", context)).toBe("role");
       expect(nextStep("role", context)).toBe("lmp");
       expect(previousStep("lmp", context)).toBe("role");
-      expect(previousStep("role", context)).toBe("mode");
+      expect(previousStep("role", context)).toBe("cuenta");
     }
   });
 
@@ -524,7 +525,7 @@ describe("stepProgress — the account step", () => {
   it("is not counted for somebody already signed in", () => {
     const context = ctx({ mode: "embarazada", signedIn: true });
     expect(stepProgress("cuenta", context)).toBeNull();
-    expect(stepProgress("bebe", context)!.current).toBe(stepProgress("department", context)!.current + 1);
+    expect(walkedSteps(context)).not.toContain("cuenta");
   });
 
   it("is still counted on an invite, where it explains the code", () => {

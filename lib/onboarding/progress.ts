@@ -19,20 +19,30 @@ import type { CareSetting } from "./personalisation";
 // Nothing in this module touches `window`; `lib/onboarding/draftStorage.ts` is
 // the only place that reads or writes localStorage.
 
+// Plan 2.1 (December 2026) — onboarding in three screens: sign in, her date,
+// then Hoy. `cuenta` moved to the front; `mode` is no longer walked (the date
+// screen carries the planning and invitation entrances); `perfil`,
+// `department`, `bebe`, `invitar` and `avisos` are no longer steps at all but
+// cards on Hoy she can answer or dismiss (components/home/SetupCards.tsx).
+// The names all stay in this list: stored drafts and the `/admin/metricas`
+// funnel (`onb_step` events) carry them, and a draft that names a retired step
+// resumes onto the date (`resumeStep`).
 export const ONBOARDING_STEPS = [
+  "cuenta",
   "mode",
   "role",
   "lmp",
+  "codigo",
+  // Retired as steps (plan 2.1); kept for drafts and the funnel's history.
   "perfil",
   "department",
-  "cuenta",
-  "codigo",
   "bebe",
   "invitar",
-  // Growth plan item 8 — last, so the question comes once she has seen the app
-  // is hers, and never on a page load.
   "avisos",
 ] as const;
+
+/** Plan 2.1: steps that are now Hoy cards and are never walked. */
+export const RETIRED_STEPS = ["mode", "perfil", "department", "bebe", "invitar", "avisos"] as const;
 
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 
@@ -86,18 +96,29 @@ export interface OnboardingContext {
 export function stepsFor(context: OnboardingContext): OnboardingStep[] {
   const pregnant = context.mode === "embarazada";
   const own = pregnant && !context.invited;
+  // Plan 2.1: her own pregnancy is cuenta → (role, stepped over) → lmp; the
+  // invited path is cuenta → role → código; planning is cuenta → role. What
+  // the retired steps asked is now a card on Hoy.
   return ONBOARDING_STEPS.filter((step) => {
+    if ((RETIRED_STEPS as readonly string[]).includes(step)) return false;
     if (step === "codigo") return context.invited;
     if (step === "lmp") return own;
-    if (step === "perfil") return own && context.role === "mama";
-    if (step === "department") return !context.invited;
-    if (step === "bebe") return own;
-    if (step === "invitar") return own && context.signedIn;
-    // "Tu semana nueva" is a pregnancy's weeks: nothing to announce while
-    // planning, and a companion gets the owner's news through her.
-    if (step === "avisos") return own;
     return true;
   });
+}
+
+/**
+ * Plan 2.1 — the step the first screen shows. A blank flow stores `cuenta`
+ * (so rendering it never writes a draft); a signed-in person steps over it to
+ * the next screen without the stored step changing.
+ */
+export function shownStep(step: OnboardingStep, context: OnboardingContext): OnboardingStep {
+  if (step === "cuenta" && skipsAccountStep(context)) {
+    const next = nextStep("cuenta", context);
+    if (next === "role" && skipsRoleStep(context)) return nextStep("role", context) ?? step;
+    return next ?? step;
+  }
+  return step;
 }
 
 /**
@@ -185,6 +206,8 @@ export function stepProgress(
   const steps = walkedSteps(context);
   const index = steps.indexOf(step);
   if (index === -1) return null;
+  // Plan 2.1: a one-screen walk (signed in, her own pregnancy) needs no count.
+  if (steps.length < 2) return null;
   return { current: index + 1, total: steps.length };
 }
 
@@ -317,7 +340,8 @@ export type OnboardingAnswers = Omit<OnboardingDraft, "version" | "updatedAt">;
 
 export function emptyAnswers(): OnboardingAnswers {
   return {
-    step: "mode",
+    // Plan 2.1: the first screen is the account (stepped over when signed in).
+    step: "cuenta",
     mode: "embarazada",
     role: "mama",
     method: "lmp",

@@ -47,7 +47,8 @@ test("same-build repair keeps offline pages and local data, then reopens the app
   await page.goto("/reparar");
   await expect(page).toHaveURL(/\/$/, { timeout: 15_000 });
   // The repair redirect must finish mounting before a later navigation can race it.
-  await expect(page.getByRole("button", { name: /^Estoy embarazada/ })).toBeVisible();
+  // Plan 2.1: onboarding's first screen is the account step.
+  await expect(page.getByRole("button", { name: "Seguir sin cuenta", exact: true })).toBeVisible();
   const after = await page.evaluate(async () => ({
     stale: Boolean(await (await caches.open("pages")).match("/stale-page")),
     emergency: Boolean(await caches.match("/emergencia", { ignoreSearch: true })),

@@ -38,6 +38,25 @@ export interface OnboardOptions {
   stopBeforeAvisos?: boolean;
 }
 
+/**
+ * Plan 2.1 — answer "Ahora no" to every setup card on Hoy, so a spec about
+ * another optional card (Hoy shows one at a time) can reach it.
+ */
+export async function dismissSetupCards(page: Page): Promise<void> {
+  const cards = page.getByRole("region", { name: "Para completar cuando quieras" });
+  const title = cards.getByRole("heading", { level: 3 });
+  for (let i = 0; i < 6; i += 1) {
+    // The cards load after Hoy (next/dynamic) and the next one after the
+    // last tap: give each one time to appear before deciding none is left.
+    await cards.waitFor({ timeout: 3_000 }).catch(() => undefined);
+    if ((await cards.count()) === 0) return;
+    const current = await title.textContent();
+    await cards.getByRole("button", { name: "Ahora no" }).click();
+    await expect(title.filter({ hasText: current ?? "" })).toHaveCount(0);
+  }
+  await expect(cards).toHaveCount(0);
+}
+
 export async function completeOnboarding(
   page: Page,
   options: OnboardOptions = {},
@@ -53,83 +72,75 @@ export async function completeOnboarding(
   } = options;
 
   await page.goto("/");
-  await page
-    .getByRole("button", {
-      name: mode === "embarazada" ? "Estoy embarazada" : "Estoy planeando / buscando",
-    })
-    .click();
-  // Night run item 10 — "Estoy embarazada" lands on the date with mamá
-  // preselected; any other role goes through the date step's "Cambiar".
-  if (mode === "embarazada" && role !== "Mamá") {
-    await page.getByRole("button", { name: "Cambiar cómo te describís" }).click();
-  }
-  if (mode !== "embarazada" || role !== "Mamá") {
+  // Plan 2.1 — three screens: the account (here, the local preview's "Seguir
+  // sin cuenta"; stepped over by somebody already signed in), the date, Hoy.
+  const previewSkip = page.getByRole("button", { name: "Seguir sin cuenta", exact: true });
+  const dateScreen = page.getByRole("heading", { name: "Tu fecha" });
+  // The first screen depends on /api/v1/auth-status (signed in or not), which
+  // a loaded test server can take a few seconds to answer.
+  await expect(previewSkip.or(dateScreen)).toBeVisible({ timeout: 15_000 });
+  if (await previewSkip.isVisible()) await previewSkip.click();
+  await expect(dateScreen).toBeVisible();
+
+  // The planning entrance lives on the date screen; planning then asks the
+  // role and lands on its own home.
+  if (mode === "planeando") {
+    await page.getByRole("button", { name: "Estoy planeando / buscando" }).click();
     await page.getByRole("button", { name: role }).click();
+    await expect(page.getByRole("heading", { name: "Estás planeando tu embarazo" })).toBeVisible();
+    return;
   }
 
-  if (mode === "embarazada") {
-    if (method !== "lmp") await page.locator("#method").selectOption(method);
-    if (method === "lmp") {
-      await page
-        .locator("#lmp")
-        .fill(localDateInput(-daysAgo));
-    } else if (method === "ecografia") {
-      await page.locator("#due").fill(localDateInput(150));
-    } else {
-      await page.locator("#fivDate").fill(localDateInput(-30));
-    }
-    await page.getByRole("button", { name: "Continuar" }).click();
+  // Night run item 10 — mamá is preselected; any other role goes through the
+  // date screen's "Cambiar".
+  if (role !== "Mamá") {
+    await page.getByRole("button", { name: "Cambiar cómo te describís" }).click();
+    await page.getByRole("button", { name: role }).click();
+    await expect(dateScreen).toBeVisible();
+  }
 
-    // K9-F5 — "Contanos un poco más", between the date and the department, and
-    // only for the mamá. Every answer on it is optional, so the shared
-    // walk-through skips straight through: specs that care about what the
-    // answers *do* set them explicitly (see onboarding.spec.ts).
-    if (role === "Mamá") {
+  if (method === "lmp") {
+    await page.locator("#lmp").fill(localDateInput(-daysAgo));
+  } else if (method === "ecografia") {
+    await page.getByRole("button", { name: "Fecha probable de parto" }).click();
+    await page.locator("#due").fill(localDateInput(150));
+  } else {
+    // "No sé" opens the other ways to work the date out.
+    await page.getByRole("button", { name: "No sé" }).click();
+    await page.locator("#method").selectOption(method);
+    await page.locator("#fivDate").fill(localDateInput(-30));
+  }
+  await page.getByRole("button", { name: "Empezar", exact: true }).click();
+
+  if (!landsOnHome) {
+    await expect(dateScreen).toHaveCount(0);
+    return;
+  }
+  await expect(page.getByText("Tip de hoy")).toBeVisible();
+
+  // Plan 2.1 — what onboarding no longer asks is a card on Hoy, one at a
+  // time. A spec that needs one of them steps past the others with "Ahora no".
+  if (babyName || stopBeforeAvisos) {
+    const cards = page.getByRole("region", { name: "Para completar cuando quieras" });
+    const target = babyName ? "¿Cómo le decís a tu bebé?" : "¿Querés recibir avisos?";
+    for (let i = 0; i < 5; i += 1) {
+      const title = cards.getByRole("heading", { level: 3 });
+      await expect(title).toBeVisible();
+      const current = await title.textContent();
+      if (current === target) break;
+      await cards.getByRole("button", { name: "Ahora no" }).click();
+      await expect(title.filter({ hasText: current ?? "" })).toHaveCount(0);
+    }
+    await cards.getByRole("button", { name: "Responder" }).click();
+    if (babyName) {
+      await page.locator("#babyName").fill(babyName);
+      await page.getByRole("button", { name: "Continuar", exact: true }).click();
+      await expect(page.locator("#babyName")).toHaveCount(0);
+    }
+    if (stopBeforeAvisos) {
       await expect(
-        page.getByRole("heading", { name: "Contanos un poco más" }),
+        page.getByRole("heading", { name: "¿Te aviso cuando empieza tu semana nueva?" }),
       ).toBeVisible();
-      await page.getByRole("button", { name: "Continuar" }).click();
-    }
-  }
-
-  await page.locator("#dep").selectOption({ index: 1 });
-  await page.getByRole("button", { name: "Continuar" }).click();
-
-  // The account step. Secondary, but never hidden — except for somebody
-  // already signed in (not on an invite), who steps straight over it
-  // (components/Onboarding.tsx `skipsAccountStep`): then the next screen, or
-  // Hoy for planeando, is what appears.
-  const accountHeading = page.getByRole("heading", {name:/Vista de prueba|Listo, ya entraste|Guardá tu embarazo y compartilo|Tu embarazo, organizado en un solo lugar/});
-  const skippedTo = mode === "embarazada" ? page.locator("#babyName") : page.getByRole("heading", { name: "Estás planeando tu embarazo" });
-  await expect(accountHeading.or(skippedTo)).toBeVisible();
-  if (await accountHeading.isVisible()) {
-    const previewContinue = page.getByRole("button", { name: "Seguir sin cuenta", exact: true });
-    if (await previewContinue.count()) await previewContinue.click();
-    else await page.getByRole("button", { name: mode === "embarazada" ? "Continuar" : "Empezar", exact: true }).click();
-  }
-
-  if (mode === "embarazada") {
-    await expect(page.locator("#babyName")).toBeVisible();
-    if (babyName) await page.locator("#babyName").fill(babyName);
-    await page.getByRole("button", { name: "Continuar" }).click();
-    // Signed-in mothers can invite family before answering the weekly notice.
-    // Wait for a distinct screen before tapping another shared button label.
-    const weeklyNotice = page.getByRole("heading", { name: "¿Te aviso cuando empieza tu semana nueva?" });
-    const finishInvite = page.getByRole("button", { name: "Empezar", exact: true });
-    await expect(weeklyNotice.or(finishInvite)).toBeVisible();
-    if (await finishInvite.isVisible()) await finishInvite.click();
-    // Growth plan item 8 — the weekly-notice question is last. The shared
-    // walk-through declines it; install-push specs answer it themselves.
-    await expect(
-      page.getByRole("heading", { name: "¿Te aviso cuando empieza tu semana nueva?" }),
-    ).toBeVisible();
-    if (stopBeforeAvisos) return;
-    await page.getByRole("button", { name: "Ahora no" }).click();
-    if (landsOnHome) await expect(page.getByText("Tip de hoy")).toBeVisible();
-    else {
-      await expect(
-        page.getByRole("heading", { name: "Bienvenida a Mi Bebé" }),
-      ).toHaveCount(0);
     }
   }
 }

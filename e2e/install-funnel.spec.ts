@@ -86,8 +86,13 @@ test("each onboarding step reached is counted once (night run item 3)", async ({
   await page.goto("/");
   await expect.poll(() => all.some((e) => e.metric === "onboarded")).toBe(true);
   const steps = all.filter((e) => e.metric === "onb_step").map((e) => e.key);
-  expect(steps[0]).toBe("mode");
+  // Plan 2.1: the account screen is first, then the date; the retired steps
+  // (now Hoy cards) are never counted.
+  expect(steps[0]).toBe("cuenta");
   expect(steps).toContain("lmp");
+  for (const retired of ["mode", "perfil", "department", "bebe", "invitar", "avisos"]) {
+    expect(steps).not.toContain(retired);
+  }
   expect(new Set(steps).size).toBe(steps.length);
 });
 

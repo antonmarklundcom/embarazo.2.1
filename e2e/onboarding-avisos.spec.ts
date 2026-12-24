@@ -41,19 +41,27 @@ async function countPermissionAsks(page: Page): Promise<void> {
 
 const asks = (page: Page) => page.evaluate(() => Number(sessionStorage.getItem("asks") ?? "0"));
 
+// Plan 2.1: the question is a card on Hoy now, not onboarding's last screen,
+// so its messages are read inside that card (Hoy has other live regions).
+const setupCard = (page: Page) => page.getByRole("region", { name: "Para completar cuando quieras" });
+const avisosStatus = (page: Page) => setupCard(page).getByRole("status");
+
 test("'Ahora no' finishes onboarding without asking the browser", async ({ page }) => {
   await countPermissionAsks(page);
   await completeOnboarding(page); // the shared walk-through answers "Ahora no"
   expect(await asks(page)).toBe(0);
 });
 
-test("'Ahora no' is on screen and tappable at 360x740 without scrolling", async ({ page }) => {
+test("'Ahora no' is tappable at 360x740, clear of the bottom bar", async ({ page }) => {
+  await countPermissionAsks(page);
   await page.setViewportSize({ width: 360, height: 740 });
   await completeOnboarding(page, { stopBeforeAvisos: true });
   await expect(page.getByRole("heading", { name: "¿Te aviso cuando empieza tu semana nueva?" })).toBeVisible();
-  const later = page.getByRole("button", { name: "Ahora no" });
-  await expect(later).toBeVisible();
-  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  // Plan 2.1: on Hoy, inside the card, so it is scrolled to rather than
+  // being on the first screen.
+  const later = setupCard(page).getByRole("button", { name: "Ahora no" });
+  await later.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await expect(later).toBeInViewport();
 
   const box = (await later.boundingBox())!;
   // Fully inside the viewport...
@@ -80,7 +88,7 @@ test("'Sí' asks once and explains denial before she chooses to continue", async
   expect(await asks(page)).toBe(0);
 
   await page.getByRole("button", { name: "Sí, avisame" }).click();
-  await expect(page.getByRole("status")).toContainText("Tu navegador bloqueó");
+  await expect(avisosStatus(page)).toContainText("Tu navegador bloqueó");
   await expect(heading).toBeVisible();
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await expect(page.getByText("Tip de hoy")).toBeVisible({ timeout: 15_000 });
@@ -127,22 +135,25 @@ test("'Tu semana nueva' is pre-selected, unticking is respected, and nothing ask
 
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
   await page.getByRole("button", { name: "Sí, avisame" }).click();
-  await expect(page.getByRole("status")).toContainText("Listo: activaste", { timeout: 15_000 });
+  await expect(avisosStatus(page)).toContainText("Listo: activaste", { timeout: 15_000 });
   expect(await asks(page)).toBe(1);
   expect(await page.evaluate(() => sessionStorage.getItem("onboardingCategories"))).toBe('["recordatorios","consejos"]');
 });
 
-test("an unconfigured service never claims activation or asks permission", async ({ page }) => {
+test("an unconfigured service never offers the avisos card, and never asks permission", async ({ page }) => {
   await page.addInitScript(() => {
     const original = window.fetch.bind(window);
     window.fetch = (input, init) => String(input).endsWith("/api/v1/push")
       ? Promise.resolve(new Response("{}", { status: 404 })) : original(input, init);
     Notification.requestPermission = async () => { throw new Error("Must not ask without configuration"); };
   });
-  await completeOnboarding(page, { stopBeforeAvisos: true });
-  await page.getByRole("button", { name: "Sí, avisame" }).click();
-  await expect(page.getByRole("status")).toContainText("todavía no están disponibles");
-  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await completeOnboarding(page);
+  // Plan 2.1: step past the other cards; no avisos card follows them.
+  for (const title of ["Contanos un poco más", "¿En qué departamento vivís?", "¿Cómo le decís a tu bebé?"]) {
+    await expect(setupCard(page).getByRole("heading", { name: title })).toBeVisible();
+    await setupCard(page).getByRole("button", { name: "Ahora no" }).click();
+  }
+  await expect(setupCard(page)).toHaveCount(0);
   await expect(page.getByText("Tip de hoy")).toBeVisible();
 });
 
@@ -173,7 +184,7 @@ for (const saved of [true, false]) {
     // is 25 s and has separate unit coverage.
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
     await page.getByRole("button", { name: "Sí, avisame" }).click();
-    await expect(page.getByRole("status")).toContainText(saved ? "Listo: activaste" : "Todavía no pudimos confirmar", { timeout: 15_000 });
+    await expect(avisosStatus(page)).toContainText(saved ? "Listo: activaste" : "Todavía no pudimos confirmar", { timeout: 15_000 });
     // "Tu semana nueva" is pre-selected here next to the two Ajustes defaults;
     // "Sí" sends exactly what was left ticked.
     expect(await page.evaluate(() => sessionStorage.getItem("weeklyCategories"))).toBe('["recordatorios","consejos","mimos"]');

@@ -11,7 +11,10 @@ vi.mock("@/lib/server/auth", () => ({ isAuthAvailable: () => true,
   getSession: async () => ({ user: { id: fixture.actor } }),
 }));
 vi.mock("@/lib/server/db", () => ({ dbOrNull: () => fixture.database }));
-vi.mock("@/lib/rateLimit", () => ({ clientKeyFromHeaders: () => "synthetic", isRateLimited: () => false }));
+vi.mock("@/lib/rateLimit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rateLimit")>()),
+  clientKeyFromHeaders: () => "synthetic", isRateLimited: () => false,
+}));
 vi.mock("@/lib/server/sync", () => ({ drizzleBackend: (transaction: unknown) => ({ transaction }),
   pushRecords: (...args: unknown[]) => fixture.writes(...args), pullRecords: vi.fn(),
 }));

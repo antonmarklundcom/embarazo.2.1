@@ -1,6 +1,27 @@
-import type { SyncOutcome } from "./client";
+import type { RejectedRecords, SyncOutcome } from "./client";
+import { SYNC_REJECTED_COPY } from "@/lib/i18n/es-PY/sync";
+
+/**
+ * 0.9 (A15): the one line about records the account copy is missing, or
+ * nothing. Shown alongside whatever `syncStatusView` says; the card's existing
+ * "Volver a intentar" is the retry.
+ */
+export function rejectedLine(rejected: RejectedRecords | undefined): string | undefined {
+  if (!rejected || rejected.count <= 0) return undefined;
+  const line = SYNC_REJECTED_COPY.rejected(rejected.count);
+  return rejected.byKind.clock ? `${line} ${SYNC_REJECTED_COPY.clock}` : line;
+}
 
 export function syncStatusView(input: {
+  running: boolean; offline?: boolean; pending: number | undefined; lastError?: string; lastSyncAt?: number;
+  rejected?: RejectedRecords;
+}): { title: string; description: string; retry: boolean; rejected?: string } {
+  const view = baseStatusView(input);
+  const rejected = input.running ? undefined : rejectedLine(input.rejected);
+  return rejected ? { ...view, rejected, retry: true } : view;
+}
+
+function baseStatusView(input: {
   running: boolean; offline?: boolean; pending: number | undefined; lastError?: string; lastSyncAt?: number;
 }): { title: string; description: string; retry: boolean } {
   if (input.running) return { title: "Sincronizando tus registros…", description: "Estamos comprobando la copia en tu cuenta.", retry: false };
@@ -24,9 +45,17 @@ export function syncStatusView(input: {
   return { title: "Última sincronización completada", description: "No hay registros locales pendientes de subir.", retry: false };
 }
 
-/** A non-throwing sync outcome must never imply a complete cross-device export. */
-export function exportCompleteness(outcome: SyncOutcome): "complete" | "local-only" | "refused" {
+/**
+ * A non-throwing sync outcome must never imply a complete cross-device export.
+ *
+ * `partial` (0.9) is not complete, but it is not "local-only" either: the pull
+ * finished, so this phone holds every other device's records, and the refused
+ * ones are here too. Making a backup never refuses her own data, so a caller
+ * treats `partial` as "export, and say the account copy is missing some".
+ */
+export function exportCompleteness(outcome: SyncOutcome): "complete" | "partial" | "local-only" | "refused" {
   if (outcome === "ok") return "complete";
+  if (outcome === "partial") return "partial";
   if (outcome === "account-mismatch") return "refused";
   return "local-only";
 }

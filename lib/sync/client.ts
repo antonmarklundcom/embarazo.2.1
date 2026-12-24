@@ -9,16 +9,24 @@
 
 import { db, syncBookkeeping, type ConflictRow, type SyncStateRow } from "@/lib/db";
 import {
+  expiredDeletion,
+  localBodyOf,
   mergeIncoming,
+  minimalTombstone,
   toPayload,
+  WITHHELD_NOTE,
   type LocalRow,
   type SyncEnvelope,
 } from "./merge";
+import { discardSupersededConflicts, laterDeletion, pruneRecoveryData } from "./pruning";
 import {
   MAX_PUSH_RECORDS,
+  payloadTooLarge,
   pullSince,
+  rejectionKind,
   type PullResponse,
   type PushResponse,
+  type RejectReasonKind,
   type SyncRecordInput,
 } from "./protocol";
 import { ACCOUNT_MISMATCH_MESSAGE, decideAccountLink } from "./link";
@@ -36,6 +44,13 @@ const DEBOUNCE_MS = 3_000;
 
 export type SyncOutcome =
   | "ok"
+  /**
+   * 0.9 (A15): push and pull finished, but the server would not take some
+   * records (or this phone did not send them: too large). They stay dirty and
+   * on this phone; `SyncSummary.rejected` and `syncState.rejected` say how many
+   * and why. The account copy is not complete.
+   */
+  | "partial"
   | "unavailable"
   | "offline"
   | "busy"
@@ -43,11 +58,25 @@ export type SyncOutcome =
   /** A6: this phone's data belongs to a different account. Nothing was sent. */
   | "account-mismatch";
 
+/** Records the account copy is missing after a finished sync (0.9). */
+export interface RejectedRecords {
+  count: number;
+  byKind: Partial<Record<RejectReasonKind, number>>;
+}
+
+/**
+ * `syncState` plus the 0.9 count. Not an indexed field, so no Dexie schema
+ * version is needed; a row written before 0.9 simply has none.
+ */
+export type SyncStateWithRejected = SyncStateRow & { rejected?: RejectedRecords };
+
 export interface SyncSummary {
   outcome: SyncOutcome;
   pushed: number;
   pulled: number;
   conflicts: number;
+  /** Present when `outcome` is `partial`. */
+  rejected?: RejectedRecords;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,14 +135,15 @@ async function readSyncState(): Promise<SyncStateRow | undefined> {
 }
 
 async function writeSyncState(
-  patch: Partial<Omit<SyncStateRow, "key">>,
+  patch: Partial<Omit<SyncStateWithRejected, "key">>,
   expectedAccountId: string | undefined,
 ): Promise<void> {
   const instance = db();
   await instance.transaction("rw", instance.syncState, async () => {
-    const current = await instance.syncState.get("default");
+    const current = await instance.syncState.get("default") as SyncStateWithRejected | undefined;
     if (current?.accountId !== expectedAccountId) throw new LocalAccountChanged();
-    await instance.syncState.put({
+    const next: SyncStateWithRejected = {
+      ...current,
       key: "default",
       lastPulledAt: patch.lastPulledAt ?? current?.lastPulledAt ?? 0,
       lastSyncAt: patch.lastSyncAt ?? current?.lastSyncAt,
@@ -121,7 +151,13 @@ async function writeSyncState(
       linkedAt: patch.linkedAt ?? current?.linkedAt,
       epoch: patch.epoch ?? current?.epoch,
       lastError: patch.lastError,
-    });
+    };
+    // 0.9: only a finished sync knows the count; every other write keeps it.
+    if ("rejected" in patch) {
+      if (patch.rejected) next.rejected = patch.rejected;
+      else delete next.rejected;
+    }
+    await instance.syncState.put(next);
   });
 }
 
@@ -146,11 +182,13 @@ async function claimAccountLink(accountId: string, observedOwner: string | undef
 // Push
 // ---------------------------------------------------------------------------
 
-async function collectDirty(accountId: string): Promise<{store:SyncedStore; row:LocalRow}[]> {
+type DirtyRecord = { store: SyncedStore; row: LocalRow };
+
+async function collectDirty(accountId: string): Promise<DirtyRecord[]> {
   const instance = db();
   return instance.transaction("r", [...SYNCED_STORES, "syncState"], async () => {
     await assertLocalAccountOwner(instance, accountId);
-    const out: {store:SyncedStore; row:LocalRow}[] = [];
+    const out: DirtyRecord[] = [];
     for (const store of SYNCED_STORES) {
       const rows = await instance.table(store).where("dirty").equals(1).toArray() as LocalRow[];
       for (const row of rows) out.push({store,row});
@@ -196,24 +234,50 @@ async function markClean(
       | undefined;
     if (!row || row.id === undefined) return;
     if (row.updatedAt !== pushedUpdatedAt) return;
-    await table.update(row.id, { dirty: 0 });
+    await table.update(row.id, { dirty: 0, ...(row.pinConversion ? { pinConversion: undefined } : {}) });
   });
 }
 
-async function push(accountId: string, signal: AbortSignal): Promise<number> {
-  const dirty = await collectDirty(accountId);
-  if (dirty.length === 0) return 0;
+type StaleNote = { recordId: string; updatedAt: number };
+
+function pendingConversion(row: LocalRow) {
+  // A subsequent user edit or delete has its own stamp and follows ordinary LWW.
+  const stamp = row.pinConversion;
+  if (!stamp || row.deletedAt || row.dirty !== 1) return;
+  if (row.updatedAt === Math.max(stamp.at, stamp.previousUpdatedAt + 1)) return stamp;
+}
+
+/** A record the account copy does not have after this pass (0.9). */
+type Rejection = { kind: RejectReasonKind };
+
+async function push(
+  accountId: string,
+  signal: AbortSignal,
+  staleNotes: StaleNote[],
+  dirty: DirtyRecord[],
+  rejections: Rejection[],
+): Promise<number> {
+  // 0.9: a payload over the byte limit would be refused by the server on every
+  // sync, so it is not sent. It stays on this phone, dirty, untouched; an edit
+  // that brings it under the limit sends it as usual.
+  const sendable: { store: SyncedStore; row: LocalRow; envelope: SyncRecordInput }[] = [];
+  for (const { store, row } of dirty) {
+    const envelope = toEnvelope(store, row);
+    if (payloadTooLarge(envelope.payload)) rejections.push({ kind: "too_large" });
+    else sendable.push({ store, row, envelope });
+  }
+  if (sendable.length === 0) return 0;
 
   let pushed = 0;
-  for (let i = 0; i < dirty.length; i += MAX_PUSH_RECORDS) {
-    const batch = dirty.slice(i, i + MAX_PUSH_RECORDS);
+  for (let i = 0; i < sendable.length; i += MAX_PUSH_RECORDS) {
+    const batch = sendable.slice(i, i + MAX_PUSH_RECORDS);
     signal.throwIfAborted();
     const res = await fetch(SYNC_URL, {
       method: "POST",
       headers: accountHeaders(accountId),
       signal,
       body: JSON.stringify({
-        records: batch.map(({ store, row }) => toEnvelope(store, row)),
+        records: batch.map(({ envelope }) => envelope),
       }),
     });
     if (!res.ok) throw httpError(res.status);
@@ -228,13 +292,20 @@ async function push(accountId: string, signal: AbortSignal): Promise<number> {
 
     for (const result of body.results) {
       signal.throwIfAborted();
-      // `stale` clears the flag too: the server holds something newer, the
-      // pull below brings it, and re-pushing a loser forever is how a sync
-      // engine burns a phone's battery.
-      if (result.outcome === "rejected") continue;
+      if (result.outcome === "rejected") {
+        // A15: it stays dirty and on this phone; the outcome says so.
+        rejections.push({ kind: rejectionKind(result) });
+        continue;
+      }
       const updatedAt = sent.get(`${result.store} ${result.recordId}`);
       if (updatedAt === undefined) continue;
-      await markClean(result.store as SyncedStore, result.recordId, updatedAt, accountId);
+      // A stale journal edit never reached the server. Keep it dirty until
+      // pull can distinguish it from a clean note removed on another phone.
+      if (result.outcome === "stale" && result.store === "journalEntries") {
+        staleNotes.push({ recordId: result.recordId, updatedAt });
+      } else {
+        await markClean(result.store as SyncedStore, result.recordId, updatedAt, accountId);
+      }
       pushed += 1;
     }
   }
@@ -285,6 +356,7 @@ async function observeEpoch(epoch: number | undefined, accountId: string): Promi
 async function applyIncoming(
   incoming: SyncEnvelope,
   accountId: string,
+  recoveryTime: number,
 ): Promise<{ applied: boolean; conflict: boolean }> {
   const store = incoming.store;
 
@@ -300,25 +372,44 @@ async function applyIncoming(
       | LocalRow
       | undefined;
 
-    const merged = mergeIncoming(store, incoming, local);
+    const conversion = store === "journalEntries" && local && pendingConversion(local);
+    // PIN removal is not an edit. A delete that beat the original note
+    // must still win, and only a genuine unsent edit merits a conflict.
+    const compared = conversion && local
+      ? { ...local, updatedAt: conversion.previousUpdatedAt, dirty: conversion.wasDirty ? 1 : 0 }
+      : local;
+    const merged = mergeIncoming(store, incoming, compared);
     if (!merged.apply || !merged.row) {
       return { applied: false, conflict: false };
     }
 
     if (merged.conflict) {
-      const conflict: ConflictRow = {
+      const conflict: ConflictRow & { remoteDeleted?: boolean } = {
         store: merged.conflict.store,
         recordId: merged.conflict.recordId,
         detectedAt: Date.now(),
         localUpdatedAt: merged.conflict.localUpdatedAt,
         remoteUpdatedAt: merged.conflict.remoteUpdatedAt,
         localPayload: merged.conflict.localPayload,
+        ...(incoming.deletedAt ? { remoteDeleted: true } : {}),
         resolved: 0,
       };
       await db().conflicts.add(conflict);
     }
 
-    await table.put(merged.row as never);
+    // A withheld update or a support restore supplies no replacement text.
+    // Keep the new metadata AND queue the surviving text for this pull's push.
+    if (conversion && !incoming.deletedAt &&
+        (incoming.payload === null || incoming.payload[WITHHELD_NOTE] === true)) {
+      merged.row.updatedAt = Math.max(conversion.at, incoming.updatedAt + 1);
+      merged.row.dirty = 1;
+      merged.row.pinConversion = { ...conversion, previousUpdatedAt: incoming.updatedAt };
+    }
+    // A long-offline phone may first see this delete after the daily sweep.
+    const discarded = store === "journalEntries" && await discardSupersededConflicts(merged.row);
+    const row = discarded || expiredDeletion(merged.row, recoveryTime)
+      ? minimalTombstone(store, merged.row) : merged.row;
+    await table.put(row as never);
 
     return { applied: true, conflict: merged.conflict !== null };
   });
@@ -371,6 +462,10 @@ async function pull(accountId: string, signal: AbortSignal): Promise<{ pulled: n
       continue;
     }
 
+    // The server's wall clock advances even if the account has no new rows.
+    // It bounds retention only. Never advance the pull cursor from serverTime.
+    const recoveryTime = Math.min(Date.now(), body.serverTime ?? (stored || Date.now()));
+    if (!cursor && body.serverTime) await pruneRecoveryData(recoveryTime, accountId).catch(() => {});
     for (const record of body.records) {
       signal.throwIfAborted();
       highWater = Math.max(highWater, record.serverUpdatedAt);
@@ -380,7 +475,7 @@ async function pull(accountId: string, signal: AbortSignal): Promise<{ pulled: n
         updatedAt: record.updatedAt,
         deletedAt: record.deletedAt ?? null,
         payload: record.payload ?? null,
-      }, accountId);
+      }, accountId, recoveryTime);
       if (result.applied) pulled += 1;
       if (result.conflict) conflicts += 1;
     }
@@ -527,12 +622,54 @@ export function accountHeaders(accountId: string): Record<string, string> {
 /** Explicit exports may join an active operation instead of treating busy as success. */
 export function syncNow(options: { waitForRunning?: boolean } = {}): Promise<SyncSummary> {
   if (inFlight) return options.waitForRunning ? inFlight : Promise.resolve({ outcome: "busy", pushed: 0, pulled: 0, conflicts: 0 });
-  const task = performSync().finally(() => { if (inFlight === task) inFlight = null; });
+  const task = syncUntilSettled().finally(() => { if (inFlight === task) inFlight = null; });
   inFlight = task;
   return task;
 }
 
-async function performSync(): Promise<SyncSummary> {
+/**
+ * 0.9 (A14): an edit made while a pass runs used to wait for a later trigger.
+ * Its debounced `scheduleSync` landed on `busy` (or on the session gate's
+ * running task) and nothing queued another pass. Every pass now checks, once it
+ * has finished, whether a dirty row appeared or changed while it ran; if so,
+ * exactly one more pass runs inside the same call, so a caller that waits
+ * (backup export) waits for it too. A row that was merely refused again (same
+ * `updatedAt`) is not a change, so rejected records cannot loop. Should she
+ * still be editing during that extra pass, the ordinary debounce takes over.
+ */
+async function syncUntilSettled(): Promise<SyncSummary> {
+  const first = await performSync();
+  if (!first.changedDuringRun) return first.summary;
+  const second = await performSync();
+  if (second.changedDuringRun) scheduleSync();
+  return {
+    ...second.summary,
+    pushed: first.summary.pushed + second.summary.pushed,
+    pulled: first.summary.pulled + second.summary.pulled,
+    conflicts: first.summary.conflicts + second.summary.conflicts,
+  };
+}
+
+function rowKey(store: string, uid: string): string {
+  return `${store} ${uid}`;
+}
+
+function summarizeRejections(rejections: Rejection[]): RejectedRecords | undefined {
+  if (rejections.length === 0) return undefined;
+  const byKind: RejectedRecords["byKind"] = {};
+  for (const { kind } of rejections) byKind[kind] = (byKind[kind] ?? 0) + 1;
+  return { count: rejections.length, byKind };
+}
+
+type Pass = { summary: SyncSummary; changedDuringRun: boolean };
+
+async function performSync(): Promise<Pass> {
+  const observed = { changedDuringRun: false };
+  const summary = await runPass(observed);
+  return { summary, changedDuringRun: observed.changedDuringRun };
+}
+
+async function runPass(observed: { changedDuringRun: boolean }): Promise<SyncSummary> {
   const idle: SyncSummary = {
     outcome: "ok",
     pushed: 0,
@@ -552,6 +689,7 @@ async function performSync(): Promise<SyncSummary> {
   let accountId: string | undefined;
   let observedOwner: string | undefined;
   try {
+    await pruneRecoveryData().catch(() => {});
     observedOwner = (await readSyncState())?.accountId;
     accountId = await fetchAccountId(operation.signal);
     const decision = await claimAccountLink(accountId, observedOwner);
@@ -573,8 +711,21 @@ async function performSync(): Promise<SyncSummary> {
     // then report the push failure.
     let pushed = 0;
     let pushError: unknown = null;
+    const staleNotes: StaleNote[] = [];
+    const rejections: Rejection[] = [];
+    const conversions = new Map<string, number>();
+    // What was dirty when this pass started, by `updatedAt` (A14, see below).
+    const seen = new Map<string, number>();
     try {
-      pushed = await push(accountId, operation.signal);
+      const dirty = await collectDirty(accountId);
+      for (const { store, row } of dirty) seen.set(rowKey(store, row.uid), row.updatedAt);
+      const ordinary = dirty.filter(({ store, row }) => {
+        const conversion = store === "journalEntries" && pendingConversion(row);
+        if (!conversion) return true;
+        conversions.set(row.uid, conversion.at);
+        return false;
+      });
+      pushed = await push(accountId, operation.signal, staleNotes, ordinary, rejections);
     } catch (err) {
       if (err instanceof LocalAccountChanged || operation.signal.aborted || (err instanceof SyncHttpError && (err.status === 401 || err.status === 404 || err.status === 409))) {
         throw err;
@@ -582,12 +733,36 @@ async function performSync(): Promise<SyncSummary> {
       pushError = err;
     }
     const { pulled, conflicts } = await pull(accountId, operation.signal);
+    for (const note of staleNotes) {
+      await markClean("journalEntries", note.recordId, note.updatedAt, accountId);
+    }
+    // Never send the pre-pull snapshot. Recheck ownership and only send
+    // unchanged conversions covered by this complete, successful pull.
+    if (conversions.size) {
+      const surviving = (await collectDirty(accountId)).filter(({ store, row }) => {
+        const conversion = store === "journalEntries" && pendingConversion(row);
+        return conversion && conversions.get(row.uid) === conversion.at;
+      });
+      pushed += await push(accountId, operation.signal, [], surviving, rejections);
+    }
+    // A failed ordinary batch must not starve conversions after a successful pull.
     if (pushError) throw pushError;
 
     if (decision === "adopt") {
       await writeSyncState({ accountId, linkedAt: Date.now() }, accountId);
     }
-    return { outcome: "ok", pushed, pulled, conflicts };
+    // A15: a refused record is no longer a silent "ok". The count replaces the
+    // previous one, because this pass offered every dirty row again.
+    const rejected = summarizeRejections(rejections);
+    await writeSyncState({ rejected }, accountId);
+    // A14: a row that is dirty now but was not, or carried another
+    // `updatedAt`, when this pass collected was written while it ran.
+    observed.changedDuringRun = (await collectDirty(accountId)).some(
+      ({ store, row }) => seen.get(rowKey(store, row.uid)) !== row.updatedAt,
+    );
+    return rejected
+      ? { outcome: "partial", pushed, pulled, conflicts, rejected }
+      : { outcome: "ok", pushed, pulled, conflicts };
   } catch (err) {
     if (operation.signal.aborted) return { ...idle, outcome: "unavailable" };
     if (err instanceof LocalAccountChanged) return { ...idle, outcome: "account-mismatch" };
@@ -698,6 +873,8 @@ export function startSync(): () => void {
   if (typeof window === "undefined") return () => {};
   if (started) return () => {};
   started = true;
+  // Local retention also applies to offline and signed-out phones.
+  void pruneRecoveryData().catch(() => {});
 
   const onOnline = () => void syncWhenSignedIn(true);
   // Focus is only a sign-in signal: with a confirmed session it does nothing.
@@ -742,12 +919,35 @@ export function startSync(): () => void {
 // ---------------------------------------------------------------------------
 
 export async function unresolvedConflicts(): Promise<ConflictRow[]> {
-  return db().conflicts.where("resolved").equals(0).toArray();
+  const instance = db();
+  const journal = instance.table<LocalRow, number>("journalEntries");
+  return instance.transaction("r", journal, instance.conflicts, async () => {
+    const pending = await instance.conflicts.where("resolved").equals(0).toArray();
+    if (!pending.length) return [];
+    const rows = await journal.where("uid").anyOf(pending.map((item) => item.recordId)).toArray();
+    const current = new Map(rows.map((row) => [row.uid, row]));
+    return pending.filter((item) => !laterDeletion(item, current.get(item.recordId)));
+  });
 }
 
-/** Dismiss a conflict, keeping the version that won. */
+/** Discard both copies atomically. Support must not revive the discarded text. */
 export async function discardConflict(id: number): Promise<void> {
-  await db().conflicts.update(id, { resolved: 1 });
+  await syncBookkeeping(["journalEntries", "conflicts"], async () => {
+    const conflict = await db().conflicts.get(id);
+    if (!conflict || conflict.resolved !== 0 || conflict.store !== "journalEntries") return;
+    const journal = db().table<LocalRow, number>("journalEntries");
+    const current = await journal.where("uid").equals(conflict.recordId).first();
+    if (current?.deletedAt) await journal.put(minimalTombstone("journalEntries", current));
+    await db().conflicts.update(id, { resolved: 1, localPayload: null });
+  });
+}
+
+/** Older devices saved a withheld marker or null. Only explicit dismissal is safe there. */
+export function canRestoreConflict(conflict: ConflictRow): conflict is ConflictRow & {
+  localPayload: { note: string };
+} {
+  return conflict.store === "journalEntries" && conflict.resolved === 0 &&
+    typeof conflict.localPayload?.note === "string" && conflict.localPayload.note.length > 0;
 }
 
 /**
@@ -757,18 +957,37 @@ export async function discardConflict(id: number): Promise<void> {
  * restore itself wins the next comparison and propagates to the other device.
  */
 export async function restoreConflict(id: number): Promise<void> {
-  const conflict = await db().conflicts.get(id);
-  if (!conflict || !conflict.localPayload) return;
-
-  const table = db().table(conflict.store);
-  const row = (await table.where("uid").equals(conflict.recordId).first()) as
-    | LocalRow
-    | undefined;
-  if (row?.id !== undefined) {
-    await table.update(row.id, { ...conflict.localPayload });
-  }
-  await db().conflicts.update(id, { resolved: 1 });
-  scheduleSync(0);
+  const instance = db();
+  const journal = instance.table<LocalRow, number>("journalEntries");
+  const restored = await instance.transaction("rw", journal, instance.conflicts, async () => {
+    const conflict = await instance.conflicts.get(id);
+    if (!conflict || conflict.resolved !== 0 || conflict.store !== "journalEntries") return false;
+    const current = await journal.where("uid").equals(conflict.recordId).first();
+    // The banner may have been open in another tab when the deletion arrived.
+    // Equality is the deletion that caused the conflict and remains recoverable.
+    if (laterDeletion(conflict, current)) {
+      await discardConflict(id);
+      return false;
+    }
+    if (!canRestoreConflict(conflict)) return false;
+    // A remote clock may be ahead, and the winner may have changed again
+    // since the banner appeared. An exact tie would lose on the server.
+    const updatedAt = Math.max(Date.now(), conflict.remoteUpdatedAt + 1, (current?.updatedAt ?? 0) + 1);
+    // Replace the entire body so fields belonging only to the winner (e.g.
+    // noteEncrypted) cannot leak into the restored version. Without an id
+    // Dexie allocates a new primary key while preserving the cross-device uid.
+    await journal.put({
+      ...localBodyOf(conflict.localPayload),
+      id: current?.id,
+      uid: conflict.recordId,
+      updatedAt,
+      deletedAt: null,
+      dirty: 1,
+    });
+    await instance.conflicts.update(id, { resolved: 1 });
+    return true;
+  });
+  if (restored) scheduleSync(0);
 }
 
 /** Test seam: forget that the server said "not for you". */

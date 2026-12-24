@@ -14,8 +14,39 @@ export const MAX_PUSH_RECORDS = 200;
 /** Records returned by a single pull page. */
 export const DEFAULT_PULL_LIMIT = 500;
 export const MAX_PULL_LIMIT = 1000;
-/** Serialised payload cap, per record. Generous for text, hostile to blobs. */
+/**
+ * Serialised payload cap, per record. Generous for text, hostile to blobs.
+ *
+ * Counted in UTF-8 BYTES of `JSON.stringify(payload)` (0.9), on both the phone
+ * and the server, with `payloadBytes` below. It used to be the string length,
+ * which counts "é" as one and an emoji as two while the request carries two
+ * and four bytes. Bytes are never fewer than string length, so a phone that
+ * checks bytes never sends what an older server (checking length) refuses.
+ */
 export const MAX_PAYLOAD_BYTES = 64 * 1024;
+
+const utf8 = new TextEncoder();
+
+/** UTF-8 size of a payload as it travels. A missing payload is 0 bytes. */
+export function payloadBytes(payload: unknown): number {
+  if (payload == null) return 0;
+  return utf8.encode(JSON.stringify(payload)).byteLength;
+}
+
+export function payloadTooLarge(payload: unknown): boolean {
+  return payloadBytes(payload) > MAX_PAYLOAD_BYTES;
+}
+
+/**
+ * Why the server would not take a record (0.9). Optional on the wire: a server
+ * built before 0.9 sends none, and the phone then reads the record as
+ * `invalid` (or `clock` for that server's own clock message).
+ * - `too_large`: the payload is over MAX_PAYLOAD_BYTES. Not sent again until edited.
+ * - `clock`: `updatedAt` is more than MAX_CLOCK_SKEW_MS ahead of the server.
+ * - `invalid`: anything else the schema refuses.
+ */
+export const REJECT_REASON_KINDS = ["too_large", "clock", "invalid"] as const;
+export type RejectReasonKind = (typeof REJECT_REASON_KINDS)[number];
 
 /**
  * How far into the future a client-authored `updatedAt` may be.
@@ -33,7 +64,8 @@ const timestampSchema = z
   .positive()
   .max(Number.MAX_SAFE_INTEGER);
 
-export const SyncRecordSchema = z
+/** The record's shape, before the size rule. */
+const SyncRecordShape = z
   .object({
     store: z.enum(SYNCED_STORES),
     recordId: z.string().min(1).max(128),
@@ -49,13 +81,12 @@ export const SyncRecordSchema = z
     // not change the wire format; the A3 client always leaves it unset.
     pregnancyId: z.string().min(1).max(64).nullable().optional(),
   })
-  .strict()
-  .refine(
-    (r) =>
-      r.payload == null ||
-      JSON.stringify(r.payload).length <= MAX_PAYLOAD_BYTES,
-    { message: "payload demasiado grande" },
-  );
+  .strict();
+
+export const SyncRecordSchema = SyncRecordShape.refine(
+  (r) => !payloadTooLarge(r.payload),
+  { message: "payload demasiado grande" },
+);
 
 export type SyncRecordInput = z.infer<typeof SyncRecordSchema>;
 
@@ -91,8 +122,9 @@ export function partitionRecords(records: unknown[]): {
   const valid: SyncRecordInput[] = [];
   const rejected: PushResult[] = [];
   for (const record of records) {
-    const parsed = SyncRecordSchema.safeParse(record);
-    if (parsed.success) {
+    const parsed = SyncRecordShape.safeParse(record);
+    const tooLarge = parsed.success && payloadTooLarge(parsed.data.payload);
+    if (parsed.success && !tooLarge) {
       valid.push(parsed.data);
       continue;
     }
@@ -101,7 +133,8 @@ export function partitionRecords(records: unknown[]): {
       store: typeof raw.store === "string" ? raw.store : "",
       recordId: typeof raw.recordId === "string" ? raw.recordId : "",
       outcome: "rejected",
-      reason: "registro inválido",
+      reason: tooLarge ? "registro demasiado grande" : "registro inválido",
+      reasonKind: tooLarge ? "too_large" : "invalid",
     });
   }
   return { valid, rejected };
@@ -123,6 +156,19 @@ export interface PushResult {
   outcome: PushOutcome;
   /** Present when `rejected`, in plain Spanish. */
   reason?: string;
+  /** Present when `rejected` on a server built after 0.9. See REJECT_REASON_KINDS. */
+  reasonKind?: RejectReasonKind;
+}
+
+/** Old message from a server built before 0.9 (lib/server/sync.ts). */
+const LEGACY_CLOCK_REASON = "la fecha del dispositivo está muy adelantada";
+
+/** The reason kind of a rejected result, also from a server that sends none. */
+export function rejectionKind(result: Pick<PushResult, "reason" | "reasonKind">): RejectReasonKind {
+  if (result.reasonKind && (REJECT_REASON_KINDS as readonly string[]).includes(result.reasonKind)) {
+    return result.reasonKind;
+  }
+  return result.reason === LEGACY_CLOCK_REASON ? "clock" : "invalid";
 }
 
 export interface PushResponse {

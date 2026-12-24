@@ -13,6 +13,16 @@ export default defineConfig({
   reporter: "list",
   use: {
     baseURL: "http://127.0.0.1:3000",
+    // Each worker is its own "phone" for the server's per-address rate limit
+    // (lib/rateLimit.ts, keyed on the rightmost X-Forwarded-For). Without this
+    // every worker shares 127.0.0.1 and one bucket of 300 auth-status reads a
+    // minute; under load the suite crossed it, the entry gate got a 429 and
+    // showed "No pudimos comprobar tu cuenta" (measured: 390 page reads in the
+    // 60 s before the first 429, slowest answer 327 ms — never the 10 s
+    // timeout). Addresses are from TEST-NET-2 (RFC 5737). The worker index is
+    // set in each worker process before this file is loaded there; a spec
+    // that needs its own bucket still sets its own header (install-funnel).
+    extraHTTPHeaders: { "x-forwarded-for": `198.51.100.${(Number(process.env.TEST_WORKER_INDEX ?? 0) % 250) + 1}` },
     trace: "on-first-retry",
   },
   projects: [

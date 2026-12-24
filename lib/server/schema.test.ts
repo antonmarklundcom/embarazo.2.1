@@ -12,6 +12,7 @@ import {
   contentStats,
   funnelStats,
   photoBlobs,
+  photoBackupConsent,
   placementClicks,
   schema,
   syncRecords,
@@ -226,6 +227,12 @@ describe("photoBlobs keeps the photo's own metadata opaque (§4.3, §4.4 amended
   });
 });
 
+describe("0.6 — photoBackupConsent holds a switch and a number, nothing else", () => {
+  it("has exactly these columns, every new one defaulted, and no payload", () => {
+    expect(columnNames(photoBackupConsent).sort()).toEqual(["enabled", "generation", "updatedAt", "userId"]);
+  });
+});
+
 describe("schema export", () => {
   it("includes every table the adapter and app need", () => {
     expect(Object.keys(schema).sort()).toEqual(
@@ -243,6 +250,8 @@ describe("schema export", () => {
         // Growth plan 16–18 — the third aggregate counter.
         "funnelStats",
         "photoBlobs",
+        // Wave 0 item 0.6 — photo backup on/off and its generation, per account.
+        "photoBackupConsent",
         "placementClicks",
         "invites",
         "pregnancies",

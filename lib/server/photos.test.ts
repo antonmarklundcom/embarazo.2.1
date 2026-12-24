@@ -5,12 +5,22 @@ import { join } from "node:path";
 import {
   allObjectKeys,
   deleteAllPhotoRows,
+  deletePhoto,
+  DELETION_MARKER_CONTENT_TYPE,
+  ensurePhotoConsent,
+  isMissingTableError,
+  isRetiredKey,
   listPhotos,
   markPhotoDeleted,
+  readPhotoConsent,
   recordPhoto,
+  switchPhotoBackupOff,
+  switchPhotoBackupOn,
+  uploadAllowed,
 } from "./photos";
-import type { PhotosBackend, StoredPhotoRow } from "./photosBackend";
+import { DELETION_MARKER_CONTENT_TYPE as INTENTS_MARKER_TYPE } from "./photoUploadIntents";
 import type { PhotoStore } from "@/lib/photos/keys";
+import { memoryPhotosBackend } from "@/test/support/memoryPhotosBackend";
 
 // K4, W5 — what the photo backup index decides, asserted.
 //
@@ -20,72 +30,10 @@ import type { PhotoStore } from "@/lib/photos/keys";
 // routeContract.test.ts` still watches the route's own properties (the key
 // built from the session, the whitelist, the TTLs).
 
-function memoryBackend(): PhotosBackend & {
-  rows: Map<string, StoredPhotoRow & { userId: string }>;
-} {
-  const rows = new Map<string, StoredPhotoRow & { userId: string }>();
-  const key = (userId: string, store: string, recordId: string) =>
-    `${userId}|${store}|${recordId}`;
-
-  return {
-    rows,
-
-    async upsert(row) {
-      const existing = rows.get(key(row.userId, row.store, row.recordId));
-      // Mirrors the ON DUPLICATE KEY UPDATE: the primary key is (userId,
-      // store, recordId), so a second upsert for the same photo replaces it
-      // rather than adding a row — while it is live, or when the write is
-      // newer than its tombstone (F03).
-      if (existing) {
-        if (existing.deletedAt === null || row.updatedAt > existing.deletedAt) {
-          Object.assign(existing, row);
-        }
-        return;
-      }
-      rows.set(key(row.userId, row.store, row.recordId), { ...row });
-    },
-
-    async findRow(userId, store, recordId) {
-      const row = rows.get(key(userId, store, recordId));
-      return row ? { objectKey: row.objectKey, deletedAt: row.deletedAt } : null;
-    },
-
-    async deleteRow(userId, store, recordId) {
-      rows.delete(key(userId, store, recordId));
-    },
-
-    async findObjectKey(userId, store, recordId) {
-      return rows.get(key(userId, store, recordId))?.objectKey ?? null;
-    },
-
-    async markDeleted(userId, store, recordId, fields) {
-      const row = rows.get(key(userId, store, recordId));
-      if (row) Object.assign(row, fields);
-    },
-
-    async listSince(userId, since) {
-      return [...rows.values()]
-        .filter((row) => row.userId === userId && row.serverUpdatedAt > since)
-        .map((row): StoredPhotoRow => {
-          const { userId: _omit, ...rest } = row;
-          void _omit;
-          return rest;
-        });
-    },
-
-    async allKeys(userId) {
-      return [...rows.values()]
-        .filter((row) => row.userId === userId)
-        .map(({ store, recordId, objectKey }) => ({ store, recordId, objectKey }));
-    },
-
-    async deleteAllRows(userId) {
-      for (const [k, row] of rows) {
-        if (row.userId === userId) rows.delete(k);
-      }
-    },
-  };
-}
+// 0.6: the shared Map backend (test/support/memoryPhotosBackend.ts), which
+// mirrors the ON DUPLICATE KEY UPDATE: the primary key is (userId, store,
+// recordId), and a row is replaced only while it is live.
+const memoryBackend = memoryPhotosBackend;
 
 const OWNER = "user-owner";
 const STRANGER = "user-stranger";
@@ -145,7 +93,13 @@ describe("recording a photo", () => {
     expect(backend.rows.get(`${OWNER}|${STORE}|r1`)?.objectKey).toBe("new.jpg");
   });
 
-  it("clears a previous tombstone when the same photo is re-uploaded", async () => {
+  // 0.6 (A06, correction 9) — CHANGED ON PURPOSE. This test used to be
+  // "clears a previous tombstone when the same photo is re-uploaded": a
+  // confirm whose client `updatedAt` was newer than the deletion revived the
+  // row, so a phone with a wrong clock (or any confirm after a deletion made
+  // with an older clock) resurrected a photo she had deleted. Record ids are
+  // never reused for a new photo, so a tombstone is now final.
+  it("never clears a tombstone, even for a confirm with a newer client time", async () => {
     const backend = memoryBackend();
     backend.rows.set(`${OWNER}|${STORE}|r1`, {
       userId: OWNER, store: STORE, recordId: "r1", objectKey: "old.jpg", contentType: "image/jpeg", bytes: 0, payload: null, updatedAt: NOW, deletedAt: NOW, serverUpdatedAt: NOW,
@@ -158,7 +112,7 @@ describe("recording a photo", () => {
       NOW + 1000,
     );
 
-    expect(backend.rows.get(`${OWNER}|${STORE}|r1`)?.deletedAt).toBeNull();
+    expect(backend.rows.get(`${OWNER}|${STORE}|r1`)).toMatchObject({ deletedAt: NOW, payload: null, objectKey: "old.jpg" });
   });
 });
 
@@ -267,7 +221,8 @@ describe("the opt-out", () => {
 
     const keys = await allObjectKeys(backend, OWNER);
 
-    expect(keys).toEqual([{ store: STORE, recordId: "r1", objectKey: "mine.jpg" }]);
+    // 0.6: with deletedAt, so a switch-off keeps tombstones while deleting their objects.
+    expect(keys).toEqual([{ store: STORE, recordId: "r1", objectKey: "mine.jpg", deletedAt: null }]);
   });
 
   it("drops every row for the account, and none of another's", async () => {
@@ -279,6 +234,118 @@ describe("the opt-out", () => {
 
     expect(await listPhotos(backend, OWNER, 0)).toEqual([]);
     expect(await listPhotos(backend, STRANGER, 0)).toHaveLength(1);
+  });
+});
+
+describe("0.6 — the server holds whether backup is on, and its generation", () => {
+  const live = (backend: ReturnType<typeof memoryBackend>) => backend.rows.set(`${OWNER}|${STORE}|old`, {
+    userId: OWNER, store: STORE, recordId: "old", objectKey: `fotos/${OWNER}/${STORE}/old`, contentType: "image/jpeg",
+    bytes: 1, payload: null, updatedAt: NOW, deletedAt: null, serverUpdatedAt: NOW,
+  });
+
+  it("defaults an existing account with a live photo to ON at generation 0, and keeps its photos", async () => {
+    const backend = memoryBackend();
+    live(backend);
+    expect(await ensurePhotoConsent(backend, OWNER, NOW)).toEqual({ enabled: true, generation: 0 });
+    expect(backend.consent.get(OWNER)).toMatchObject({ enabled: true, generation: 0 });
+    expect(await listPhotos(backend, OWNER)).toHaveLength(1);
+    expect(isRetiredKey(`fotos/${OWNER}/${STORE}/old`, { enabled: true, generation: 0 })).toBe(false);
+  });
+
+  it("defaults an account with no live photo to OFF, and does not flip once written", async () => {
+    const backend = memoryBackend();
+    expect(await ensurePhotoConsent(backend, OWNER, NOW)).toEqual({ enabled: false, generation: 0 });
+    live(backend);
+    expect(await ensurePhotoConsent(backend, OWNER, NOW)).toEqual({ enabled: false, generation: 0 });
+  });
+
+  it("refuses an upload unless backup is on AND the request names the current generation", () => {
+    expect(uploadAllowed({ enabled: true, generation: 2 }, 2)).toBe(true);
+    expect(uploadAllowed({ enabled: true, generation: 2 }, 1)).toBe(false);
+    expect(uploadAllowed({ enabled: true, generation: 2 }, undefined)).toBe(false); // pre-0.6 client
+    expect(uploadAllowed({ enabled: false, generation: 2 }, 2)).toBe(false);
+  });
+
+  it("switching off bumps the generation once; a delayed retry of it changes nothing", async () => {
+    const backend = memoryBackend();
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
+    expect(await switchPhotoBackupOff(backend, OWNER, 0, NOW)).toEqual({ consent: { enabled: false, generation: 1 }, cutoff: 0 });
+    await switchPhotoBackupOn(backend, OWNER, 1, NOW + 1);
+    expect(await readPhotoConsent(backend, OWNER)).toEqual({ enabled: true, generation: 1 });
+    // The first switch-off's retry arrives after the switch back on.
+    expect(await switchPhotoBackupOff(backend, OWNER, 0, NOW + 2)).toEqual({ consent: { enabled: true, generation: 1 }, cutoff: 0 });
+    expect(await switchPhotoBackupOff(backend, OWNER, 7, NOW + 2)).toBeNull();
+  });
+
+  it("a switch-off with no generation (pre-0.6 client) switches off the current one", async () => {
+    const backend = memoryBackend();
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
+    expect(await switchPhotoBackupOff(backend, OWNER, undefined, NOW)).toEqual({ consent: { enabled: false, generation: 1 }, cutoff: 0 });
+  });
+
+  it("switching on again does not bring back an old generation", async () => {
+    const backend = memoryBackend();
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
+    await switchPhotoBackupOff(backend, OWNER, 0, NOW);
+    const on = (await switchPhotoBackupOn(backend, OWNER, 1, NOW)).consent;
+    expect(uploadAllowed(on, 0)).toBe(false);
+    expect(uploadAllowed(on, 1)).toBe(true);
+  });
+
+  it("fix round 1, finding 1: a switch-on naming an older generation changes nothing and reports the current state", async () => {
+    const backend = memoryBackend();
+    await switchPhotoBackupOn(backend, OWNER, 0, NOW);
+    await switchPhotoBackupOff(backend, OWNER, 0, NOW + 1);
+    expect(await switchPhotoBackupOn(backend, OWNER, 0, NOW + 2)).toEqual({ ok: false, consent: { enabled: false, generation: 1 } });
+    expect(await readPhotoConsent(backend, OWNER)).toEqual({ enabled: false, generation: 1 });
+    // A generation the server never issued is refused the same way.
+    expect((await switchPhotoBackupOn(backend, OWNER, 9, NOW + 3)).ok).toBe(false);
+  });
+
+  it("without the consent table, reading answers null and writing throws (signing refuses)", async () => {
+    const backend = memoryBackend();
+    backend.consentMissing = true;
+    expect(await readPhotoConsent(backend, OWNER)).toBeNull();
+    await expect(ensurePhotoConsent(backend, OWNER, NOW)).rejects.toThrow("photoBackupConsent");
+  });
+
+  it("recognises MySQL's missing-table error raw and wrapped by Drizzle", () => {
+    expect(isMissingTableError({ code: "ER_NO_SUCH_TABLE" })).toBe(true);
+    expect(isMissingTableError(Object.assign(new Error("Failed query"), { cause: { errno: 1146 } }))).toBe(true);
+    expect(isMissingTableError(new Error("ER_LOCK_DEADLOCK"))).toBe(false);
+  });
+});
+
+describe("0.6 (A06) — a deletion before the first confirm", () => {
+  it("leaves a payload-free marker when an upload was signed, and returns every key to delete", async () => {
+    const backend = memoryBackend();
+    await backend.rememberIntent(OWNER, STORE, "r9", `fotos/${OWNER}/${STORE}/r9.g2`, 2, NOW);
+    const keys = await deletePhoto(backend, OWNER, STORE, "r9", `fotos/${OWNER}/${STORE}/r9`, NOW + 1);
+    expect(keys).toEqual([`fotos/${OWNER}/${STORE}/r9.g2`]);
+    expect(backend.rows.get(`${OWNER}|${STORE}|r9`)).toMatchObject({
+      deletedAt: NOW + 1, payload: null, bytes: 0, contentType: DELETION_MARKER_CONTENT_TYPE,
+    });
+    // The late confirm cannot overwrite it.
+    await recordPhoto(backend, OWNER, { store: STORE, recordId: "r9", objectKey: "k", contentType: "image/jpeg", bytes: 1, payload: { week: 9 }, updatedAt: NOW + 9 }, NOW + 9);
+    expect(backend.rows.get(`${OWNER}|${STORE}|r9`)?.deletedAt).toBe(NOW + 1);
+  });
+
+  it("writes nothing for a record no upload was ever signed for (opposite failure)", async () => {
+    const backend = memoryBackend();
+    expect(await deletePhoto(backend, OWNER, STORE, "never", `fotos/${OWNER}/${STORE}/never`, NOW)).toEqual([]);
+    expect(backend.rows.size).toBe(0);
+  });
+
+  it("still tombstones a live photo as before, and deletes its in-flight uploads too", async () => {
+    const backend = memoryBackend();
+    await recordPhoto(backend, OWNER, { store: STORE, recordId: "r1", objectKey: "a", contentType: "image/jpeg", bytes: 1, payload: { week: 1 }, updatedAt: NOW }, NOW);
+    await backend.rememberIntent(OWNER, STORE, "r1", "b", 1, NOW);
+    expect((await deletePhoto(backend, OWNER, STORE, "r1", "m", NOW + 1)).sort()).toEqual(["a", "b"]);
+    expect(backend.rows.get(`${OWNER}|${STORE}|r1`)).toMatchObject({ deletedAt: NOW + 1, payload: null });
+  });
+
+  it("keeps one marker content type for photos.ts and the maintenance queue", () => {
+    expect(INTENTS_MARKER_TYPE).toBe(DELETION_MARKER_CONTENT_TYPE);
   });
 });
 

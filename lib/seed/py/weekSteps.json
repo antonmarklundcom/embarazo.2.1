@@ -1,0 +1,72 @@
+{
+  "lang": "es-PY",
+  "items": [
+    {
+      "week": 8,
+      "action": {
+        "text": "Si todavía no tenés turno para tu primer control, esta semana puede ser un buen momento para pedirlo, en el puesto de salud, en IPS o donde te atiendas.",
+        "sources": [
+          {
+            "claim": "Se recomienda que el primer control prenatal sea en las primeras 12 semanas.",
+            "pending": "[COMPLETAR: source]"
+          }
+        ]
+      },
+      "question": {
+        "text": "Para llevar al control: «¿Qué puedo probar en casa si las náuseas no me dejan comer bien, y cuándo es mejor volver a consultar?»",
+        "sources": []
+      },
+      "help": {
+        "text": "Alguien de confianza puede hacerse cargo de una comida al día o de las compras de esta semana, para que ella tenga un rato sin tareas.",
+        "sources": []
+      }
+    },
+    {
+      "week": 20,
+      "action": {
+        "text": "Cuando sientas un movimiento, si te dan ganas, anotalo en el diario de la app con la fecha. Más adelante es lindo releer cuándo fue la primera vez.",
+        "sources": []
+      },
+      "question": {
+        "text": "Para llevar al control: «¿Cómo me conviene ir prestando atención a los movimientos del bebé de acá en adelante, y qué cambios son para avisar?»",
+        "sources": []
+      },
+      "help": {
+        "text": "Si ella quiere, puede avisar cuando el bebé se mueve, para que su pareja o alguien cercano ponga la mano en la panza y compartan ese momento.",
+        "sources": []
+      }
+    },
+    {
+      "week": 34,
+      "action": {
+        "text": "Esta semana podés pensar con calma quién te gustaría que te acompañe el día del parto, y hablarlo con esa persona.",
+        "sources": [
+          {
+            "claim": "Se recomienda que la mujer pueda estar acompañada por una persona de su elección durante el trabajo de parto y el parto.",
+            "pending": "[COMPLETAR: source]"
+          },
+          {
+            "claim": "En Paraguay la mujer tiene derecho a un acompañante durante el parto, en servicios públicos, de IPS y privados.",
+            "pending": "[COMPLETAR: source]"
+          }
+        ]
+      },
+      "question": {
+        "text": "Para llevar al control: «Si siento que el bebé se mueve menos que de costumbre, ¿a dónde voy, a cualquier hora, y a qué número llamo?»",
+        "sources": [
+          {
+            "claim": "Si el bebé se mueve menos que de costumbre hay que consultar enseguida, sin esperar al día siguiente.",
+            "document": "Your baby's movements",
+            "publisher": "NHS (Servicio Nacional de Salud del Reino Unido)",
+            "url": "https://www.nhs.uk/pregnancy/keeping-well/your-babys-movements/",
+            "readOn": "2026-12-19"
+          }
+        ]
+      },
+      "help": {
+        "text": "Alguien de confianza puede tener el celular con saldo y saber cómo llegar al lugar del parto a cualquier hora, para que ella no tenga que pensar en eso.",
+        "sources": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "lang": "es-PY",
+  "items": [
+    {
+      "week": 8,
+      "observation": {
+        "text": "Muchas mujeres sienten náuseas en estas primeras semanas. Es algo muy común, y en general se va calmando entre las semanas 16 y 20.",
+        "sources": [
+          {
+            "claim": "Las náuseas y los vómitos son muy comunes al principio del embarazo.",
+            "document": "Vomiting and morning sickness",
+            "publisher": "NHS (Servicio Nacional de Salud del Reino Unido)",
+            "url": "https://www.nhs.uk/pregnancy/related-conditions/common-symptoms/vomiting-and-morning-sickness/",
+            "readOn": "2026-12-19"
+          },
+          {
+            "claim": "En general se van entre las semanas 16 y 20 del embarazo.",
+            "document": "Vomiting and morning sickness",
+            "publisher": "NHS (Servicio Nacional de Salud del Reino Unido)",
+            "url": "https://www.nhs.uk/pregnancy/related-conditions/common-symptoms/vomiting-and-morning-sickness/",
+            "readOn": "2026-12-19"
+          }
+        ]
+      }
+    },
+    {
+      "week": 20,
+      "observation": {
+        "text": "Entre las semanas 16 y 24 muchas mujeres empiezan a sentir que el bebé se mueve. Si es tu primer embarazo, puede que lo notes un poco después de la semana 20.",
+        "sources": [
+          {
+            "claim": "Los movimientos del bebé se empiezan a sentir entre las semanas 16 y 24.",
+            "document": "Your baby's movements",
+            "publisher": "NHS (Servicio Nacional de Salud del Reino Unido)",
+            "url": "https://www.nhs.uk/pregnancy/keeping-well/your-babys-movements/",
+            "readOn": "2026-12-19"
+          },
+          {
+            "claim": "En un primer embarazo puede que no se sientan hasta después de la semana 20.",
+            "document": "Your baby's movements",
+            "publisher": "NHS (Servicio Nacional de Salud del Reino Unido)",
+            "url": "https://www.nhs.uk/pregnancy/keeping-well/your-babys-movements/",
+            "readOn": "2026-12-19"
+          }
+        ]
+      }
+    },
+    {
+      "week": 34,
+      "observation": {
+        "text": "Ya falta poco, y está bueno conocer las señales de que el parto empezó: contracciones que vuelven una y otra vez, o que se rompa la bolsa.",
+        "sources": [
+          {
+            "claim": "Entre las señales de que el parto empezó están las contracciones y la rotura de la bolsa.",
+            "document": "Signs that labour has begun",
+            "publisher": "NHS (Servicio Nacional de Salud del Reino Unido)",
+            "url": "https://www.nhs.uk/pregnancy/labour-and-birth/signs-of-labour/signs-that-labour-has-begun/",
+            "readOn": "2026-12-19"
+          }
+        ]
+      }
+    }
+  ]
+}

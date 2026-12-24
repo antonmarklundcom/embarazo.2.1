@@ -184,6 +184,70 @@ export const WeeklyLineSchema = z.object({
 export type WeeklyLine = z.infer<typeof WeeklyLineSchema>;
 
 /**
+ * Wave 3 item 3.1 — "una semana distinta cada semana", sample weeks.
+ *
+ * Every factual or health claim in a part carries its source: the document's
+ * name, its publisher, its URL, and the day it was opened and read. A claim
+ * whose source could not be opened carries the literal pending marker
+ * instead, never an invented reference, and such a week can never render
+ * (lib/seed/py/weekSamples.ts). A part with no factual claim has `sources: []`.
+ */
+export const WEEK_SOURCE_PENDING = "[COMPLETAR: source]" as const;
+
+export const WeekSourceSchema = z.union([
+  z
+    .object({
+      claim: z.string().min(10, "la afirmación está vacía o es muy corta"),
+      document: z.string().min(3, "falta el nombre del documento"),
+      publisher: z.string().min(2, "falta quién publica la fuente"),
+      url: z.url("la fuente necesita una URL válida"),
+      readOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "readOn tiene que ser una fecha AAAA-MM-DD"),
+    })
+    .strict(),
+  z
+    .object({
+      claim: z.string().min(10, "la afirmación está vacía o es muy corta"),
+      pending: z.literal(WEEK_SOURCE_PENDING),
+    })
+    .strict(),
+]);
+export type WeekSource = z.infer<typeof WeekSourceSchema>;
+
+export const WeekPartSchema = z
+  .object({
+    text: z
+      .string()
+      .min(30, "el texto es muy corto (mínimo 30 caracteres)")
+      .max(240, "el texto es muy largo (máximo 240 caracteres)"),
+    sources: z.array(WeekSourceSchema),
+  })
+  .strict();
+export type WeekPart = z.infer<typeof WeekPartSchema>;
+
+const weekNumber = z
+  .number()
+  .int()
+  .min(1, "la semana tiene que estar entre 1 y 42")
+  .max(42, "la semana tiene que estar entre 1 y 42");
+
+/** lib/seed/shared/weekObservations.json — what she may notice; true anywhere. */
+export const WeekObservationSchema = z
+  .object({ week: weekNumber, observation: WeekPartSchema })
+  .strict();
+export type WeekObservation = z.infer<typeof WeekObservationSchema>;
+
+/** lib/seed/py/weekSteps.json — an action, a question for her control, a way to help. */
+export const WeekStepsSchema = z
+  .object({
+    week: weekNumber,
+    action: WeekPartSchema,
+    question: WeekPartSchema,
+    help: WeekPartSchema,
+  })
+  .strict();
+export type WeekSteps = z.infer<typeof WeekStepsSchema>;
+
+/**
  * The wider family's line for the week (lib/seed/py/familyLines.json): one
  * concrete, kind thing la abuela, la tía or la madrina can do or say. Shown
  * under the "Para la familia" band. Practical and emotional support only; the

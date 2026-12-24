@@ -11,6 +11,8 @@ import {
   FamilyLineSchema,
   ConversationCardSchema,
   DailyQuestionSchema,
+  WeekObservationSchema,
+  WeekStepsSchema,
   ComparisonSchema,
   LimbSizeSchema,
   PerspectiveBandSchema,
@@ -33,6 +35,8 @@ import {
   insightClinicalText,
   insightContentId,
   obstetraContentId,
+  weekSampleClinicalText,
+  weekSampleContentId,
   type ReviewableItem,
 } from "../lib/content/approvals.ts";
 import { seedLayoutProblems } from "../lib/content/seedLayout.ts";
@@ -122,6 +126,31 @@ const checks: Check[] = [];
       "lib/seed/shared/conversationCards.json",
       Array.isArray(file.items) ? file.items : [],
       ConversationCardSchema,
+    ),
+  );
+}
+{
+  // Wave 3 item 3.1 — sample weeks, split by the country rule: what she may
+  // notice (lib/seed/shared/) and the action, question and help
+  // (lib/seed/py/). Keyed by week. Every claim carries a source or the
+  // "[COMPLETAR: source]" marker (checked by the schema); the weeks are
+  // hidden until approved (lib/seed/py/weekSamples.ts).
+  const observations = readJson("lib/seed/shared/weekObservations.json") as { items?: unknown[] };
+  checks.push(
+    validateContentArray(
+      "lib/seed/shared/weekObservations.json",
+      Array.isArray(observations.items) ? observations.items : [],
+      WeekObservationSchema,
+      (entry) => String(entry.week),
+    ),
+  );
+  const steps = readJson("lib/seed/py/weekSteps.json") as { items?: unknown[] };
+  checks.push(
+    validateContentArray(
+      "lib/seed/py/weekSteps.json",
+      Array.isArray(steps.items) ? steps.items : [],
+      WeekStepsSchema,
+      (entry) => String(entry.week),
     ),
   );
 }
@@ -356,7 +385,32 @@ const checks: Check[] = [];
     reviewedBy?: string;
   };
   type Guide = { slug: string; html: string; reviewedBy?: string };
+  type WeekText = { text: string };
+  type WeekObservationRow = { week: number; observation: WeekText };
+  type WeekStepsRow = { week: number; action: WeekText; question: WeekText; help: WeekText };
+  const weekSteps = new Map(
+    ((readJson("lib/seed/py/weekSteps.json") as { items?: WeekStepsRow[] }).items ?? []).map(
+      (row) => [row.week, row],
+    ),
+  );
   const items: ReviewableItem[] = [
+    // Wave 3 item 3.1: one reviewable unit per week, both halves together.
+    ...((readJson("lib/seed/shared/weekObservations.json") as { items?: WeekObservationRow[] })
+      .items ?? []).flatMap((row) => {
+      const stepsRow = weekSteps.get(row.week);
+      if (!stepsRow) return [];
+      return [
+        {
+          contentId: weekSampleContentId(row.week),
+          text: weekSampleClinicalText({
+            observation: row.observation?.text ?? "",
+            action: stepsRow.action?.text ?? "",
+            question: stepsRow.question?.text ?? "",
+            help: stepsRow.help?.text ?? "",
+          }),
+        },
+      ];
+    }),
     ...(readJson("lib/seed/obstetraNotes.json") as Note[]).map((n) => ({
       contentId: obstetraContentId(n.week),
       text: n.note,

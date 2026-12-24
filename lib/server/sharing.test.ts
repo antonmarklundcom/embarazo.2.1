@@ -5,6 +5,11 @@ import { join } from "node:path";
 import {
   CHEER_PAGE_SIZE,
   acceptInvite,
+  changeSharingLevels,
+  findInviteByCode,
+  inviteCodeDigest,
+  readSharingAuthority,
+  revokeInviteById,
   assignTask,
   createInvite,
   ensurePregnancyForOwner,
@@ -34,7 +39,7 @@ import {
   StoredTask,
 } from "./sharingBackend";
 import { buildSnapshot, type MemberRole } from "@/lib/sharing/fields";
-import { SHARING_DEFAULTS, emptyExtras } from "@/lib/sharing/levels";
+import { SHARING_DEFAULTS, emptyExtras, type SharedExtras, type SharingPreferences } from "@/lib/sharing/levels";
 
 // BUILD-PLAN V2 — what family sharing decides, asserted.
 //
@@ -58,17 +63,32 @@ interface MemoryRow extends StoredMembership {
   revokedAt: Date | null;
 }
 
+interface MemoryPregnancy {
+  id: string;
+  ownerUserId: string;
+  revision: number;
+  sharePeso: boolean;
+  sharePataditas: boolean;
+  shareFotos: boolean;
+}
+
 function memoryBackend(): SharingBackend & {
-  pregnancies: Map<string, { id: string; ownerUserId: string }>;
+  pregnancies: Map<string, MemoryPregnancy>;
   members: Map<string, MemoryRow>;
   invites: Map<string, StoredInvite>;
+  /** 0.7: rows the pre-0.7 code inserted after the backfill (plain code, no digest). */
+  legacy: Map<string, Omit<StoredInvite, "codeDigest" | "publicId">>;
+  /** 0.7: what went into the primary-key column, per digest. */
+  surrogates: Map<string, string>;
   snapshots: Map<string, StoredSnapshot>;
   tasks: Map<string, StoredTask & { pregnancyId: string }>;
   cheers: (StoredCheer & { pregnancyId: string; fromUserId: string })[];
 } {
-  const pregnancies = new Map<string, { id: string; ownerUserId: string }>();
+  const pregnancies = new Map<string, MemoryPregnancy>();
   const members = new Map<string, MemoryRow>();
   const invites = new Map<string, StoredInvite>();
+  const legacy = new Map<string, Omit<StoredInvite, "codeDigest" | "publicId">>();
+  const surrogates = new Map<string, string>();
   const snapshots = new Map<string, StoredSnapshot>();
   const tasks = new Map<string, StoredTask & { pregnancyId: string }>();
   const cheers: (StoredCheer & {
@@ -86,6 +106,8 @@ function memoryBackend(): SharingBackend & {
     pregnancies,
     members,
     invites,
+    legacy,
+    surrogates,
     snapshots,
     tasks,
     cheers,
@@ -106,7 +128,8 @@ function memoryBackend(): SharingBackend & {
           throw new DuplicatePregnancyError(row.ownerUserId);
         }
       }
-      pregnancies.set(row.id, { id: row.id, ownerUserId: row.ownerUserId });
+      // 0.7: the columns' defaults — revision 0, nothing shared.
+      pregnancies.set(row.id, { id: row.id, ownerUserId: row.ownerUserId, revision: 0, sharePeso: false, sharePataditas: false, shareFotos: false });
     },
 
     async findPregnancyOwner(pregnancyId) {
@@ -174,18 +197,35 @@ function memoryBackend(): SharingBackend & {
       if (row && live(row)) row.accompanyingAt = appointmentAt;
     },
 
+    // 0.7: keyed by digest, exactly as the SQL looks invitations up. `legacy`
+    // holds rows the pre-0.7 code inserted (plain code, no digest).
     async insertInvite(row) {
-      invites.set(row.code, {
-        ...row,
+      surrogates.set(row.codeDigest, row.code);
+      invites.set(row.codeDigest, {
+        codeDigest: row.codeDigest,
+        publicId: row.publicId,
+        pregnancyId: row.pregnancyId,
+        role: row.role,
+        expiresAt: row.expiresAt,
         acceptedAt: null,
         acceptedByUserId: null,
         revokedAt: null,
       });
     },
 
-    async findInvite(code) {
-      const row = invites.get(code);
+    async findInvite(codeDigest) {
+      const row = invites.get(codeDigest);
       return row ? { ...row } : null;
+    },
+
+    async adoptLegacyInvite(code, codeDigest, publicId, pregnancyId) {
+      const row = legacy.get(code);
+      if (!row) return false;
+      // Fix round 1 (finding 9): scoped like the UPDATE's WHERE.
+      if (pregnancyId !== undefined && row.pregnancyId !== pregnancyId) return false;
+      legacy.delete(code);
+      invites.set(codeDigest, { ...row, codeDigest, publicId });
+      return true;
     },
 
     async markInviteAccepted(code, userId, at) {
@@ -213,10 +253,32 @@ function memoryBackend(): SharingBackend & {
       }
     },
 
-    async revokeInvite(pregnancyId, code, at) {
-      const row = invites.get(code);
+    async revokeInvite(pregnancyId, key, at) {
+      const row = "codeDigest" in key
+        ? invites.get(key.codeDigest)
+        : [...invites.values()].find((value) => value.publicId === key.publicId);
       // Scoped to the pregnancy, so one owner cannot revoke another's code.
       if (row && row.pregnancyId === pregnancyId) row.revokedAt = at;
+    },
+
+    async findSharingAuthority(pregnancyId) {
+      const row = pregnancies.get(pregnancyId);
+      return row ? { revision: row.revision, sharePeso: row.sharePeso, sharePataditas: row.sharePataditas, shareFotos: row.shareFotos } : null;
+    },
+
+    async writeSharingAuthority(pregnancyId, expectedRevision, levels) {
+      const row = pregnancies.get(pregnancyId);
+      if (!row || row.revision !== expectedRevision) return false;
+      Object.assign(row, levels, { revision: row.revision + 1 });
+      return true;
+    },
+
+    async projectSnapshotLevels(pregnancyId, levels) {
+      const row = snapshots.get(pregnancyId);
+      if (!row) return;
+      Object.assign(row, levels);
+      if (!levels.sharePeso) Object.assign(row, { weightGrams: null, weightAt: null });
+      if (!levels.sharePataditas) Object.assign(row, { kickCount: null, kickAt: null });
     },
 
     async upsertSnapshot(row) {
@@ -309,6 +371,25 @@ const NOW = 1_760_000_000_000;
 
 type Backend = ReturnType<typeof memoryBackend>;
 
+/**
+ * 0.7: levels are no longer carried by a publish. What the older tests below
+ * meant by "publish with these levels" is now: change the levels from the
+ * current revision (the explicit action), then publish with the new revision.
+ */
+async function publishWithLevels(
+  backend: SharingBackend,
+  pregnancyId: string,
+  snapshot: Parameters<typeof publishSnapshot>[2],
+  levels: SharingPreferences,
+  extras?: SharedExtras,
+) {
+  const { revision } = await readSharingAuthority(backend, pregnancyId);
+  const change = await changeSharingLevels(backend, pregnancyId, revision, levels);
+  if (!change.ok) throw new Error("unexpected revision conflict");
+  const outcome = await publishSnapshot(backend, pregnancyId, snapshot, change.sharing.revision, extras);
+  if (!outcome.ok) throw new Error("unexpected revision conflict");
+}
+
 /** A pregnancy owned by OWNER, with whichever companions the test needs. */
 async function setUp(
   companions: Partial<Record<MemberRole, string>> = {},
@@ -345,6 +426,295 @@ const EXTRAS = {
   kickCount: 11,
   kickAt: NOW,
 };
+
+// ---------------------------------------------------------------------------
+// 0.7 (A07) — the server is the authority for the levels
+// ---------------------------------------------------------------------------
+
+const ON = { peso: true, pataditas: true, fotos: false };
+const PESO_OFF = { peso: false, pataditas: true, fotos: false };
+
+describe("0.7 — sharing levels have one authority and a revision", () => {
+  it("phone A switches peso off; phone B with the old levels publishes: peso stays off, no weight", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS); // revision 1, both on
+    const offOnA = await changeSharingLevels(backend, pregnancyId, 1, PESO_OFF);
+    expect(offOnA).toEqual({ ok: true, sharing: { revision: 2, levels: PESO_OFF } });
+
+    // Phone B still holds revision 1 and the weight.
+    const fromB = await publishSnapshot(backend, pregnancyId, SNAPSHOT, 1, EXTRAS);
+    expect(fromB).toEqual({ ok: false, reason: "revision-conflict", sharing: { revision: 2, levels: PESO_OFF } });
+    const seen = await readSnapshotFor(backend, PARTNER, pregnancyId);
+    expect(seen?.extras).toMatchObject({ weightGrams: null, weightAt: null, kickCount: 11 });
+  });
+
+  it("switching a level off clears its stored value and timestamp in the same change", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    await changeSharingLevels(backend, pregnancyId, 1, PESO_OFF);
+    expect(backend.snapshots.get(pregnancyId)).toMatchObject({ sharePeso: false, weightGrams: null, weightAt: null });
+    // OFF then ON never shows the old value without a fresh publish.
+    await changeSharingLevels(backend, pregnancyId, 2, ON);
+    expect((await readSnapshotFor(backend, PARTNER, pregnancyId))?.extras?.weightGrams).toBeNull();
+  });
+
+  it("a stale level change is refused with the current state", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await changeSharingLevels(backend, pregnancyId, 0, ON);
+    expect(await changeSharingLevels(backend, pregnancyId, 0, PESO_OFF)).toEqual({
+      ok: false, reason: "revision-conflict", sharing: { revision: 1, levels: ON },
+    });
+  });
+
+  it("a publish never turns a level on, even with the current revision", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    expect(await publishSnapshot(backend, pregnancyId, SNAPSHOT, 0, EXTRAS)).toMatchObject({ ok: true });
+    const seen = await readSnapshotFor(backend, PARTNER, pregnancyId);
+    expect(seen?.extras).toEqual(emptyExtras());
+    expect(backend.snapshots.get(pregnancyId)).toMatchObject({ sharePeso: false, weightGrams: null });
+  });
+
+  it("opposite: with the current revision, switching on and publishing shows the data as before; family never sees it", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER, family: FAMILY });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    expect((await readSnapshotFor(backend, PARTNER, pregnancyId))?.extras).toEqual(EXTRAS);
+    expect((await readSnapshotFor(backend, FAMILY, pregnancyId))?.extras).toBeNull();
+  });
+
+  it("an old client's publish (no revision): snapshot accepted, nothing switched on, no extras from it", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    const later = { ...SNAPSHOT, week: 25 };
+    expect(await publishSnapshot(backend, pregnancyId, later, undefined, EXTRAS)).toMatchObject({ ok: true });
+    const seen = await readSnapshotFor(backend, PARTNER, pregnancyId);
+    expect(seen?.snapshot?.week).toBe(25);
+    expect(seen?.extras).toEqual(emptyExtras());
+    expect(await readSharingAuthority(backend, pregnancyId)).toEqual({ revision: 0, levels: { peso: false, pataditas: false, fotos: false } });
+  });
+
+  it("an old client's publish keeps what a current client stored, still filtered by the server's levels", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined, { ...EXTRAS, weightGrams: 99_000 });
+    expect((await readSnapshotFor(backend, PARTNER, pregnancyId))?.extras?.weightGrams).toBe(68_400);
+  });
+
+  it("the read obeys the authority even when the snapshot row says on (a row an older build wrote)", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    backend.snapshots.set(pregnancyId, { pregnancyId, ...SNAPSHOT, sharePeso: true, sharePataditas: true, shareFotos: false, ...EXTRAS });
+    expect((await readSnapshotFor(backend, PARTNER, pregnancyId))?.extras).toEqual(emptyExtras());
+  });
+
+  it("review finding: a switch-off the pre-0.7 code wrote after the migration's copy is not undone", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    // The migration copied peso ON into the authority (revision 0) ...
+    Object.assign(backend.pregnancies.get(pregnancyId)!, { sharePeso: true, sharePataditas: true });
+    // ... then the old code switched peso off on the snapshot.
+    backend.snapshots.set(pregnancyId, { pregnancyId, ...SNAPSHOT, sharePeso: false, sharePataditas: true, shareFotos: false, ...EXTRAS, weightGrams: null, weightAt: null });
+    expect((await readSharingAuthority(backend, pregnancyId)).levels).toEqual({ peso: false, pataditas: true, fotos: false });
+    // The new client's next publish (revision 0) cannot switch it back on.
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, 0, EXTRAS);
+    expect(backend.snapshots.get(pregnancyId)).toMatchObject({ sharePeso: false, weightGrams: null });
+  });
+
+  it("the revision survives the last companion leaving; a re-invitation starts from the levels as she left them", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    await revokeMembership(backend, pregnancyId, PARTNER);
+    expect(backend.snapshots.size).toBe(0);
+    expect(await readSharingAuthority(backend, pregnancyId)).toEqual({ revision: 1, levels: ON });
+    // A phone still holding revision 0 cannot write through the now-empty snapshot.
+    expect(await publishSnapshot(backend, pregnancyId, SNAPSHOT, 0, EXTRAS)).toMatchObject({ ok: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 0.7 (A19) — invitation codes are stored as digests
+// ---------------------------------------------------------------------------
+
+describe("0.7 — codes are stored as digests, looked up by digest", () => {
+  it("never stores the code: the key column holds a non-redeemable surrogate", async () => {
+    const backend = memoryBackend();
+    const pregnancyId = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    const invite = await createInvite(backend, pregnancyId, OWNER, "partner", NOW);
+    const digest = inviteCodeDigest(invite.code);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(backend.surrogates.get(digest)).toBe(`#${invite.id}`);
+    expect(JSON.stringify([...backend.invites.values()])).not.toContain(invite.code);
+    expect(invite.id).toMatch(/^[0-9a-f]{24}$/);
+  });
+
+  it("matches the migration's SQL digest: SHA2(UPPER(code), 256)", () => {
+    // Known value: sha256 of the ASCII bytes "ABCDEFGHJK" in lower-case hex,
+    // which is what SHA2(UPPER('abcdefghjk'), 256) returns in MySQL.
+    const known = "f57cbf1e3e471b25db4b8ad0844df41b2dae9c7d1944944d128e49294d412f66";
+    expect(inviteCodeDigest("ABCDEFGHJK")).toBe(known);
+    expect(inviteCodeDigest(" abcdefghjk ")).toBe(known);
+  });
+
+  it("a code created before the migration (backfilled) still redeems once", async () => {
+    const backend = memoryBackend();
+    const pregnancyId = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    // What the migration's UPDATE produces for a row that existed before it.
+    const code = "OLDCODE234";
+    backend.invites.set(inviteCodeDigest(code), {
+      codeDigest: inviteCodeDigest(code), publicId: "a".repeat(24), pregnancyId, role: "partner",
+      expiresAt: new Date(NOW + 86_400_000), acceptedAt: null, acceptedByUserId: null, revokedAt: null,
+    });
+    expect(await acceptInvite(backend, code, PARTNER, NOW)).toEqual({ ok: true, pregnancyId, role: "partner" });
+    expect(await acceptInvite(backend, code, STRANGER, NOW)).toEqual({ ok: false, reason: "used" });
+  });
+
+  it("a row the pre-0.7 code inserted during the rollout is adopted once, then read by digest", async () => {
+    const backend = memoryBackend();
+    const pregnancyId = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    backend.legacy.set("ROLLOUT234", {
+      pregnancyId, role: "family", expiresAt: new Date(NOW + 86_400_000), acceptedAt: null, acceptedByUserId: null, revokedAt: null,
+    });
+    const found = await findInviteByCode(backend, "rollout234");
+    expect(found).toMatchObject({ pregnancyId, codeDigest: inviteCodeDigest("ROLLOUT234") });
+    expect(backend.legacy.size).toBe(0);
+    expect(await acceptInvite(backend, "ROLLOUT234", FAMILY, NOW)).toEqual({ ok: true, pregnancyId, role: "family" });
+  });
+
+  it("opposite: a wrong, used, expired and revoked code are refused as before", async () => {
+    const { backend, pregnancyId } = await setUp();
+    expect(await acceptInvite(backend, "NOSUCHCODE", PARTNER, NOW)).toEqual({ ok: false, reason: "not-found" });
+    const used = await createInvite(backend, pregnancyId, OWNER, "partner", NOW);
+    await acceptInvite(backend, used.code, PARTNER, NOW);
+    expect(await acceptInvite(backend, used.code, STRANGER, NOW)).toEqual({ ok: false, reason: "used" });
+    const expired = await createInvite(backend, pregnancyId, OWNER, "partner", NOW);
+    expect(await acceptInvite(backend, expired.code, STRANGER, NOW + 15 * 86_400_000)).toEqual({ ok: false, reason: "expired" });
+    const revoked = await createInvite(backend, pregnancyId, OWNER, "family", NOW);
+    await revokeInviteById(backend, pregnancyId, revoked.id);
+    expect(await acceptInvite(backend, revoked.code, STRANGER, NOW)).toEqual({ ok: false, reason: "revoked" });
+  });
+
+  it("a used invitation stays idempotent for the same person with a live membership", async () => {
+    const { backend, pregnancyId } = await setUp();
+    const invite = await createInvite(backend, pregnancyId, OWNER, "partner", NOW);
+    await acceptInvite(backend, invite.code, PARTNER, NOW);
+    expect(await acceptInvite(backend, invite.code, PARTNER, NOW + 1)).toEqual({ ok: true, pregnancyId, role: "partner" });
+  });
+
+  it("the owner's revoke by code also reaches a row the pre-0.7 code inserted during the rollout", async () => {
+    const backend = memoryBackend();
+    const pregnancyId = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    backend.legacy.set("ROLLOUT567", {
+      pregnancyId, role: "partner", expiresAt: new Date(NOW + 86_400_000), acceptedAt: null, acceptedByUserId: null, revokedAt: null,
+    });
+    await revokeInviteCode(backend, pregnancyId, "rollout567");
+    expect(await acceptInvite(backend, "ROLLOUT567", PARTNER, NOW)).toEqual({ ok: false, reason: "revoked" });
+  });
+
+  it("the owner's revoke by id is scoped to her pregnancy", async () => {
+    const backend = memoryBackend();
+    const mine = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    const theirs = await ensurePregnancyForOwner(backend, STRANGER, NOW);
+    const invite = await createInvite(backend, mine, OWNER, "partner", NOW);
+    await revokeInviteById(backend, theirs, invite.id);
+    expect(await acceptInvite(backend, invite.code, PARTNER, NOW)).toEqual({ ok: true, pregnancyId: mine, role: "partner" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 1 (read-only review of PR 200, 21 December)
+// ---------------------------------------------------------------------------
+
+describe("fix round 1 — finding 5: a rollout switch-off survives the last companion leaving", () => {
+  it("the combined levels are folded into the pregnancy before the snapshot goes; a re-invitation keeps peso off", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    // The migration copied peso ON (revision 0); the OLD code then switched
+    // peso off on the snapshot only.
+    Object.assign(backend.pregnancies.get(pregnancyId)!, { sharePeso: true, sharePataditas: true });
+    backend.snapshots.set(pregnancyId, { pregnancyId, ...SNAPSHOT, sharePeso: false, sharePataditas: true, shareFotos: false, ...EXTRAS, weightGrams: null, weightAt: null });
+    await revokeMembership(backend, pregnancyId, PARTNER);
+    expect(backend.snapshots.size).toBe(0);
+    expect((await readSharingAuthority(backend, pregnancyId)).levels).toEqual({ peso: false, pataditas: true, fotos: false });
+    // Re-invited: still off.
+    const invite = await createInvite(backend, pregnancyId, OWNER, "partner", NOW);
+    await acceptInvite(backend, invite.code, STRANGER, NOW);
+    expect((await readSharingAuthority(backend, pregnancyId)).levels.peso).toBe(false);
+  });
+
+  it("opposite: after an explicit change (revision > 0) leaving changes nothing", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    await revokeMembership(backend, pregnancyId, PARTNER);
+    expect(await readSharingAuthority(backend, pregnancyId)).toEqual({ revision: 1, levels: ON });
+  });
+});
+
+describe("fix round 1 — finding 6: an old phone's publish may switch a level OFF, never ON", () => {
+  it("a legacy publish (no revision) carrying peso OFF switches peso off and clears the stored weight", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    const outcome = await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined, EXTRAS, PESO_OFF);
+    expect(outcome).toMatchObject({ ok: true, sharing: { revision: 2, levels: PESO_OFF } });
+    expect(await readSharingAuthority(backend, pregnancyId)).toEqual({ revision: 2, levels: PESO_OFF });
+    expect(backend.snapshots.get(pregnancyId)).toMatchObject({ sharePeso: false, weightGrams: null, weightAt: null });
+  });
+
+  it("opposite: a legacy publish carrying a level ON never switches it on", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, PESO_OFF, EXTRAS);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined, EXTRAS, { peso: true, pataditas: true, fotos: true });
+    expect(await readSharingAuthority(backend, pregnancyId)).toEqual({ revision: 1, levels: PESO_OFF });
+    expect(backend.snapshots.get(pregnancyId)).toMatchObject({ sharePeso: false, weightGrams: null });
+  });
+
+  it("a legacy publish that agrees with the server writes no new revision", async () => {
+    const { backend, pregnancyId } = await setUp({ partner: PARTNER });
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, ON, EXTRAS);
+    await publishSnapshot(backend, pregnancyId, SNAPSHOT, undefined, EXTRAS, ON);
+    expect((await readSharingAuthority(backend, pregnancyId)).revision).toBe(1);
+  });
+});
+
+describe("fix round 1 — finding 9: concurrent adoption of a rollout invitation", () => {
+  /** The other request adopted the row between this one's read and its adoption. */
+  function adoptedMeanwhile(backend: Backend, code: string, pregnancyId: string) {
+    const digest = inviteCodeDigest(code);
+    backend.invites.set(digest, {
+      codeDigest: digest, publicId: "b".repeat(24), pregnancyId, role: "partner",
+      expiresAt: new Date(NOW + 86_400_000), acceptedAt: null, acceptedByUserId: null, revokedAt: null,
+    });
+    let first = true;
+    const read = backend.findInvite.bind(backend);
+    backend.findInvite = async (value) => {
+      if (first && value === digest) { first = false; return null; } // read before the other commit
+      return read(value);
+    };
+  }
+
+  it("an adoption that changed no row re-reads by digest: no false not-found", async () => {
+    const backend = memoryBackend();
+    const pregnancyId = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    adoptedMeanwhile(backend, "RACE234567", pregnancyId);
+    expect(await findInviteByCode(backend, "race234567")).toMatchObject({ pregnancyId });
+  });
+
+  it("a revocation racing an adoption still revokes", async () => {
+    const backend = memoryBackend();
+    const pregnancyId = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    adoptedMeanwhile(backend, "RACE765432", pregnancyId);
+    await revokeInviteCode(backend, pregnancyId, "RACE765432");
+    expect(await acceptInvite(backend, "RACE765432", PARTNER, NOW)).toEqual({ ok: false, reason: "revoked" });
+  });
+
+  it("an owner's revoke only adopts a rollout row of HER pregnancy", async () => {
+    const backend = memoryBackend();
+    const mine = await ensurePregnancyForOwner(backend, OWNER, NOW);
+    const theirs = await ensurePregnancyForOwner(backend, STRANGER, NOW);
+    backend.legacy.set("THEIRS2345", {
+      pregnancyId: theirs, role: "partner", expiresAt: new Date(NOW + 86_400_000), acceptedAt: null, acceptedByUserId: null, revokedAt: null,
+    });
+    await revokeInviteCode(backend, mine, "THEIRS2345");
+    expect(backend.legacy.has("THEIRS2345")).toBe(true);
+    // Opposite: its own owner's revoke adopts and revokes it.
+    await revokeInviteCode(backend, theirs, "THEIRS2345");
+    expect(await acceptInvite(backend, "THEIRS2345", PARTNER, NOW)).toEqual({ ok: false, reason: "revoked" });
+  });
+});
 
 // ---------------------------------------------------------------------------
 // The pregnancy, and who is in it
@@ -473,7 +843,7 @@ describe("an invite is single-use", () => {
     expect(first).toEqual({ ok: true, pregnancyId, role: "partner" });
     expect(second).toEqual({ ok: false, reason: "used" });
     expect(await liveMembership(backend, STRANGER, pregnancyId)).toBeNull();
-    expect(backend.invites.get(invite.code)?.acceptedByUserId).toBe(PARTNER);
+    expect(backend.invites.get(inviteCodeDigest(invite.code))?.acceptedByUserId).toBe(PARTNER);
   });
 
   it("hands the code back if the membership write fails after the claim", async () => {
@@ -493,7 +863,7 @@ describe("an invite is single-use", () => {
     await expect(
       acceptInvite(backend, invite.code, PARTNER, NOW + 10),
     ).rejects.toThrow();
-    expect(backend.invites.get(invite.code)?.acceptedAt).toBeNull();
+    expect(backend.invites.get(inviteCodeDigest(invite.code))?.acceptedAt).toBeNull();
 
     const retry = await acceptInvite(backend, invite.code, PARTNER, NOW + 20);
     expect(retry).toEqual({ ok: true, pregnancyId, role: "partner" });
@@ -687,7 +1057,7 @@ describe("an invite is single-use", () => {
 describe("revoking access is immediate, not eventual", () => {
   it("cuts the snapshot off on the very next read", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
     expect(await readSnapshotFor(backend, PARTNER, pregnancyId)).not.toBeNull();
 
     await revokeMembership(backend, pregnancyId, PARTNER);
@@ -698,7 +1068,7 @@ describe("revoking access is immediate, not eventual", () => {
 
   it("drops the snapshot row when the last companion goes", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
 
     await revokeMembership(backend, pregnancyId, PARTNER);
 
@@ -713,7 +1083,7 @@ describe("revoking access is immediate, not eventual", () => {
       partner: PARTNER,
       family: FAMILY,
     });
-    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
 
     await revokeMembership(backend, pregnancyId, PARTNER);
 
@@ -725,7 +1095,7 @@ describe("revoking access is immediate, not eventual", () => {
     // A pregnancy always has an owner. If she counted, the snapshot would
     // never be dropped and the rule would be dead code.
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
 
     await revokeMembership(backend, pregnancyId, PARTNER);
 
@@ -772,7 +1142,7 @@ describe("revoking access is immediate, not eventual", () => {
 describe("what a companion may read", () => {
   it("gives a partner the four E1 facts", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
 
     const view = await readSnapshotFor(backend, PARTNER, pregnancyId);
 
@@ -781,7 +1151,7 @@ describe("what a companion may read", () => {
 
   it("gives a stranger nothing at all", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, SHARING_DEFAULTS);
 
     expect(await readSnapshotFor(backend, STRANGER, pregnancyId)).toBeNull();
   });
@@ -803,7 +1173,7 @@ describe("what a companion may read", () => {
       partner: PARTNER,
       family: FAMILY,
     });
-    await publishSnapshot(
+    await publishWithLevels(
       backend,
       pregnancyId,
       SNAPSHOT,
@@ -821,7 +1191,7 @@ describe("what a companion may read", () => {
 
   it("hands the pareja exactly the levels the owner turned on", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(
+    await publishWithLevels(
       backend,
       pregnancyId,
       SNAPSHOT,
@@ -845,7 +1215,7 @@ describe("what a companion may read", () => {
     // share. The device applying the levels first is a courtesy; this is the rule.
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
 
-    await publishSnapshot(
+    await publishWithLevels(
       backend,
       pregnancyId,
       SNAPSHOT,
@@ -862,7 +1232,7 @@ describe("what a companion may read", () => {
     // served, even if a value somehow sits beside it — which is what makes
     // switching a level off take effect when her device never publishes again.
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(
+    await publishWithLevels(
       backend,
       pregnancyId,
       SNAPSHOT,
@@ -880,7 +1250,7 @@ describe("what a companion may read", () => {
 
   it("clears the values in the same write that records a level going off", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(
+    await publishWithLevels(
       backend,
       pregnancyId,
       SNAPSHOT,
@@ -888,7 +1258,7 @@ describe("what a companion may read", () => {
       EXTRAS,
     );
 
-    await publishSnapshot(
+    await publishWithLevels(
       backend,
       pregnancyId,
       SNAPSHOT,
@@ -907,7 +1277,7 @@ describe("what a companion may read", () => {
     // `canSeeSharingLevels` is "the pareja only, ever" — the owner reads her
     // own values from her own device, not from here.
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
-    await publishSnapshot(
+    await publishWithLevels(
       backend,
       pregnancyId,
       SNAPSHOT,
@@ -924,7 +1294,7 @@ describe("what a companion may read", () => {
   it("publishes an empty extras block when the caller passes none", async () => {
     const { backend, pregnancyId } = await setUp({ partner: PARTNER });
 
-    await publishSnapshot(backend, pregnancyId, SNAPSHOT, {
+    await publishWithLevels(backend, pregnancyId, SNAPSHOT, {
       peso: true,
       pataditas: true,
       fotos: true,
@@ -1316,6 +1686,12 @@ describe("the rules do not reach around the backend", () => {
     }
 
     expect(offenders, offenders.join("\n")).toEqual([]);
+  });
+
+  it("keeps sharing.ts free of Drizzle, and keeps the digest server-side", () => {
+    // 0.7: the digest helper lives here, never in a module the client bundles.
+    const fields = readFileSync(join(process.cwd(), "lib", "sharing", "fields.ts"), "utf8");
+    expect(fields).not.toContain("createHash");
   });
 
   it("keeps sharing.ts free of Drizzle entirely", () => {

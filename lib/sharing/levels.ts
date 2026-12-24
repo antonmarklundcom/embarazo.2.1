@@ -151,6 +151,29 @@ export function parsePreferences(value: unknown): SharingPreferences {
 }
 
 /**
+ * 0.7 (A07) — the phone's record of the server's levels and of any switch-off
+ * the server has not confirmed yet. Outside the synced profile, scoped to one
+ * account and pregnancy, never sent anywhere. Cleared by a device wipe and by
+ * an acknowledged account deletion (`clearSharingPendingState`).
+ */
+export const SHARING_PENDING_KEY = "mibebe.sharing.pending";
+
+export function clearSharingPendingState(): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(SHARING_PENDING_KEY);
+  } catch {
+    // Storage blocked: there is nothing stored to clear.
+  }
+}
+
+/** Levels with every pending switch-off applied: what the phone may still share. */
+export function withPendingOff(levels: SharingPreferences, pendingOff: readonly SharingLevel[]): SharingPreferences {
+  const out = { ...levels };
+  for (const level of pendingOff) out[level] = false;
+  return out;
+}
+
+/**
  * Fields the opt-in tier must never carry, whatever an owner turns on.
  *
  * E1's `FORBIDDEN_COMPANION_FIELDS` bans weight outright, which was correct

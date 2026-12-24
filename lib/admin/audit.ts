@@ -67,9 +67,13 @@ export const AUDIT_META_SCHEMAS = {
   // Reading a user's support page records who looked, not what they saw.
   user_viewed: z.object({}).strict(),
   user_deleted: z.object({ counts: DeletionCountsSchema }).strict(),
-  invite_revoked: z.object({ code: z.string().min(1).max(32) }).strict(),
+  // 0.7 (A19): the invitation's public id, never its code. Rows written before
+  // 0.7 hold `{ code }`; they are not rewritten here (an owner decision), and
+  // `recentAudit` never hands their `meta` to the support console
+  // (CODE_BEARING_AUDIT_ACTIONS).
+  invite_revoked: z.object({ inviteId: z.string().regex(/^[0-9a-f]{24}$/) }).strict(),
   invite_extended: z
-    .object({ code: z.string().min(1).max(32), days: z.number().int().positive() })
+    .object({ inviteId: z.string().regex(/^[0-9a-f]{24}$/), days: z.number().int().positive() })
     .strict(),
   // K20: the question's id and nothing else. Not the question text, not the
   // answer, not who asked — the row itself holds all three, and copying any of
@@ -111,6 +115,17 @@ export const AUDIT_META_SCHEMAS = {
   // above: this is the table deletion retains.
   draft_generated: z.object({ questionId: z.string().min(1).max(64) }).strict(),
 } as const satisfies Record<AdminAction, z.ZodType>;
+
+/**
+ * 0.7: the two actions whose rows written BEFORE 0.7 carry an invitation code
+ * in `meta`. Their `meta` is never read back for the support console.
+ */
+export const CODE_BEARING_AUDIT_ACTIONS: readonly AdminAction[] = ["invite_revoked", "invite_extended"];
+
+/** The `meta` support may read for an audit row: none for the code-bearing actions. */
+export function readableAuditMeta(action: string, meta: unknown): unknown {
+  return (CODE_BEARING_AUDIT_ACTIONS as readonly string[]).includes(action) ? null : meta;
+}
 
 /**
  * Keys that must never appear in an audit payload, whatever the action.

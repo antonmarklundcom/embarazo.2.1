@@ -12,10 +12,14 @@ import {
 import type { CheerId } from "./cheers";
 import {
   SHARING_DEFAULTS,
+  SHARING_LEVELS,
+  SHARING_PENDING_KEY,
   applyLevels,
   emptyExtras,
   parsePreferences,
+  withPendingOff,
   type SharedExtras,
+  type SharingLevel,
   type SharingPreferences,
 } from "./levels";
 
@@ -61,6 +65,8 @@ export interface SharedView {
    * `readSnapshotFor`.
    */
   extras?: SharedExtras;
+  /** 0.7. Owner view only: the server's levels and their revision. */
+  sharing?: { revision: number; levels: SharingPreferences };
 }
 
 /**
@@ -79,7 +85,21 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
     // is sent.
     const link = await ensureAccountLink();
     if (link.status !== "linked") return false;
+    // 0.7: a switch-off the server has not confirmed goes first, always.
+    await flushPendingSharing();
+    const first = await publishOnce(link.accountId);
+    if (first !== "conflict") return first === "ok";
+    // Stale revision: the 409 carried the server's levels (now stored), so
+    // republish once with what the CURRENT levels allow.
+    return (await publishOnce(link.accountId)) === "ok";
+  } catch {
+    // No account, offline, or sharing not configured. All ordinary.
+    return false;
+  }
+}
 
+async function publishOnce(accountId: string): Promise<"ok" | "conflict" | "failed"> {
+  {
     const profile = notDeleted(await db().profile.toArray())[0];
     const pregnancy = notDeleted(await db().pregnancy.toArray())[0];
 
@@ -91,29 +111,335 @@ export async function publishCompanionSnapshot(): Promise<boolean> {
       now: Date.now(),
     });
 
-    // K3. The device applies the levels too, so a value whose level is off
-    // never leaves the phone in the first place. The server applies them again
-    // on the way in — the two are the same pure function, and neither trusts
-    // the other.
-    const preferences = parsePreferences(profile?.sharing);
+    // K3, then 0.7. The device applies the levels too, so a value whose level
+    // is off never leaves the phone. The levels it applies are the SERVER's,
+    // as last confirmed, minus any switch-off still pending; with none known
+    // yet, nothing is shared. The publish carries only the revision: it never
+    // carries authority over the levels.
+    const known = readSharingState(accountId);
+    const state = known && known.revision !== UNKNOWN_REVISION ? known : null;
+    const preferences = state ? withPendingOff(state.levels, state.pendingOff) : { ...SHARING_DEFAULTS };
     const extras = applyLevels(preferences, await readShareableExtras());
 
     const res = await fetch(URL_PATH, {
       method: "POST",
-      headers: accountHeaders(link.accountId),
+      headers: accountHeaders(accountId),
       cache: "no-store",
       body: JSON.stringify({
         action: "publish",
         ...withoutUpdatedAt(snapshot),
-        sharing: preferences,
+        revision: state?.revision ?? 0,
         extras,
       }),
     });
-    return res.ok;
+    if (res.ok) {
+      await rememberServerLevels(accountId, await res.json(), state);
+      return "ok";
+    }
+    if (res.status === 409) {
+      const body = (await res.json().catch(() => null)) as { reason?: unknown } | null;
+      if (body?.reason === "revision-conflict") {
+        await rememberServerLevels(accountId, body, state);
+        return "conflict";
+      }
+    }
+    return "failed";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 0.7 (A07) — the levels: the server is the authority, a switch-off is a job
+// ---------------------------------------------------------------------------
+//
+// `mibebe.sharing.pending` (SHARING_PENDING_KEY) holds, for ONE account and
+// pregnancy: the server's last confirmed levels and revision, and the levels
+// she switched off that the server has not confirmed yet. It is not synced.
+//
+// `profile.sharing` stays where it is as the phone's display copy, written
+// from that state. A copy that arrives from another phone through sync is
+// never an instruction to the server: no request is ever built from it.
+
+/** The server's levels have not been seen yet on this phone: send nothing built from guesses. */
+const UNKNOWN_REVISION = -1;
+
+interface SharingState {
+  accountId: string;
+  pregnancyId: string | null;
+  revision: number;
+  levels: SharingPreferences;
+  pendingOff: SharingLevel[];
+}
+
+function readSharingState(accountId?: string): SharingState | null {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SHARING_PENDING_KEY) ?? "null") as Partial<SharingState> | null;
+    if (!parsed || typeof parsed.accountId !== "string" || typeof parsed.revision !== "number") return null;
+    if (accountId && parsed.accountId !== accountId) return null;
+    return {
+      accountId: parsed.accountId,
+      pregnancyId: typeof parsed.pregnancyId === "string" ? parsed.pregnancyId : null,
+      revision: parsed.revision,
+      levels: parsePreferences(parsed.levels),
+      pendingOff: Array.isArray(parsed.pendingOff)
+        ? SHARING_LEVELS.filter((level) => parsed.pendingOff!.includes(level))
+        : [],
+    };
   } catch {
-    // No account, offline, or sharing not configured. All ordinary.
+    return null;
+  }
+}
+
+function writeSharingState(state: SharingState): void {
+  try {
+    localStorage.setItem(SHARING_PENDING_KEY, JSON.stringify(state));
+  } catch {
+    // Storage blocked: the switch still applies to this publish.
+  }
+}
+
+/** The phone's display copy (profile.sharing), from what may be shared now. */
+async function writeDisplayCopy(levels: SharingPreferences): Promise<void> {
+  const first = (await db().profile.toArray())[0];
+  if (first?.id) await db().profile.update(first.id, { sharing: { ...levels } });
+}
+
+/** Is this phone still linked to `accountId`? A late answer after a wipe or account switch writes nothing. */
+async function stillLinkedTo(accountId: string): Promise<boolean> {
+  return (await db().syncState.get("default"))?.accountId === accountId;
+}
+
+function serverSharing(body: unknown): { pregnancyId: string | null; revision: number; levels: SharingPreferences } | null {
+  const value = body as { sharing?: { revision?: unknown; levels?: unknown }; pregnancyId?: unknown } | null;
+  const sharing = value?.sharing;
+  if (!sharing || typeof sharing.revision !== "number") return null;
+  return {
+    pregnancyId: typeof value?.pregnancyId === "string" ? value.pregnancyId : null,
+    revision: sharing.revision,
+    levels: parsePreferences(sharing.levels),
+  };
+}
+
+/**
+ * Store the server's levels. A pending switch-off for the same account and
+ * pregnancy is KEPT (only the server's confirmation clears it, in
+ * `flushPendingSharing`). `before` is the state the request started from: if
+ * it existed and is gone now (wiped, account deleted), nothing is recreated.
+ */
+async function rememberServerLevels(accountId: string, body: unknown, before: SharingState | null, pregnancyId?: string): Promise<void> {
+  const server = serverSharing(body);
+  if (!server) return;
+  if (!(await stillLinkedTo(accountId))) return;
+  const current = readSharingState(accountId);
+  if (before && !current) return;
+  const pregnancy = pregnancyId ?? server.pregnancyId ?? current?.pregnancyId ?? null;
+  const samePregnancy = current && (current.pregnancyId === null || pregnancy === null || current.pregnancyId === pregnancy);
+  const pendingOff = samePregnancy ? current.pendingOff : [];
+  writeSharingState({ accountId, pregnancyId: pregnancy, revision: server.revision, levels: server.levels, pendingOff });
+  await writeDisplayCopy(withPendingOff(server.levels, pendingOff));
+}
+
+export interface SharingLevelsView {
+  /** What the switches show: the server's levels with pending switch-offs applied. */
+  levels: SharingPreferences;
+  /** Switch-offs saved on this phone that the server has not confirmed yet. */
+  pendingOff: SharingLevel[];
+  /** Whether this phone has ever seen the server's levels (needed to switch ON). */
+  known: boolean;
+}
+
+/**
+ * What the switches show. From the stored state when there is one (so an
+ * owner who opens the app offline still sees, and can switch off, her
+ * levels); otherwise from the profile copy.
+ */
+export async function readSharingView(): Promise<SharingLevelsView> {
+  const accountId = (await db().syncState.get("default").catch(() => undefined))?.accountId;
+  const state = accountId ? readSharingState(accountId) : null;
+  if (state) {
+    return {
+      levels: withPendingOff(state.levels, state.pendingOff),
+      pendingOff: state.pendingOff,
+      known: state.revision !== UNKNOWN_REVISION,
+    };
+  }
+  return { levels: await readSharingPreferences(), pendingOff: [], known: false };
+}
+
+export type SharingLevelChange =
+  /** The server confirmed it. */
+  | "done"
+  /** OFF only: applied on this phone at once, retried until the server confirms. */
+  | "pending"
+  /** ON only: the levels changed on another phone; the switches now show the server's. */
+  | "conflict"
+  /** ON only: needs the server's yes, and there is no connection. */
+  | "needs-connection"
+  /** This phone's data belongs to another account: nothing was sent. */
+  | "account-mismatch"
+  | "failed";
+
+/**
+ * Switch one level. OFF never waits for the network: the phone stops sharing
+ * the value at once, the switch-off is stored, and it is retried on start, on
+ * `online` and before every publish until the server confirms. ON needs the
+ * server's yes first.
+ */
+export async function switchSharingLevel(level: SharingLevel, on: boolean): Promise<SharingLevelChange> {
+  const accountId = (await db().syncState.get("default"))?.accountId;
+  if (!on) {
+    if (!accountId) return "failed";
+    // With no stored state the server's levels are unknown: revision -1
+    // means "fetch them before sending anything". The synced profile copy is
+    // only what the switches show; it is never sent (review finding).
+    const state = readSharingState(accountId) ?? {
+      accountId, pregnancyId: null, revision: UNKNOWN_REVISION, levels: await readSharingPreferences(), pendingOff: [],
+    };
+    const next = { ...state, pendingOff: [...new Set([...state.pendingOff, level])] };
+    writeSharingState(next);
+    // Storage blocked: the switch-off cannot be kept or retried. Say so.
+    if (!readSharingState(accountId)?.pendingOff.includes(level)) return "failed";
+    await writeDisplayCopy(withPendingOff(next.levels, next.pendingOff));
+    return (await flushPendingSharing()) ? "done" : "pending";
+  }
+
+  const link = await ensureAccountLink();
+  if (link.status === "mismatch") return "account-mismatch";
+  if (link.status !== "linked") return "needs-connection";
+  const state = readSharingState(link.accountId);
+  if (!state || state.revision === UNKNOWN_REVISION) {
+    // Never saw the server's levels: learn them first (an owner view).
+    await fetchSharedViews();
+    const learned = readSharingState(link.accountId);
+    if (!learned || learned.revision === UNKNOWN_REVISION) return "needs-connection";
+    return switchSharingLevel(level, on);
+  }
+  const wanted = { ...withPendingOff(state.levels, state.pendingOff), [level]: true };
+  const result = await postLevels(link.accountId, state.revision, wanted);
+  if (result.kind === "ok") {
+    await settleLevels(link.accountId, result.body, state, wanted);
+    // She switched it back on and the server said yes: her earlier OFF for
+    // this level is superseded, not to be sent again (review finding).
+    const after = readSharingState(link.accountId);
+    if (after?.pendingOff.includes(level)) {
+      writeSharingState({ ...after, pendingOff: after.pendingOff.filter((pending) => pending !== level) });
+      await writeDisplayCopy(after.levels);
+    }
+    return "done";
+  }
+  if (result.kind === "conflict") {
+    await rememberServerLevels(link.accountId, result.body, state);
+    return "conflict";
+  }
+  if (result.kind === "mismatch") return "account-mismatch";
+  return result.kind === "offline" ? "needs-connection" : "failed";
+}
+
+type PostResult =
+  | { kind: "ok"; body: unknown }
+  | { kind: "conflict"; body: unknown }
+  | { kind: "mismatch" }
+  | { kind: "offline" }
+  | { kind: "failed" };
+
+async function postLevels(accountId: string, revision: number, levels: SharingPreferences): Promise<PostResult> {
+  let res: Response;
+  try {
+    res = await fetch(URL_PATH, {
+      method: "POST",
+      headers: accountHeaders(accountId),
+      cache: "no-store",
+      body: JSON.stringify({ action: "set-levels", revision, levels }),
+    });
+  } catch {
+    return { kind: "offline" };
+  }
+  const body = await res.json().catch(() => null) as { reason?: unknown } | null;
+  if (res.ok) return { kind: "ok", body };
+  // Two different 409s: a revision conflict carries the server's levels; an
+  // account mismatch (F01) means this phone must send nothing at all.
+  if (res.status === 409 && body?.reason === "revision-conflict") return { kind: "conflict", body };
+  if (res.status === 409) return { kind: "mismatch" };
+  return { kind: "failed" };
+}
+
+/**
+ * The server confirmed `sent`: store its answer and clear every pending
+ * switch-off it confirmed (a level the server now holds OFF). A switch-off
+ * made on this phone while the request was in flight stays pending.
+ */
+async function settleLevels(accountId: string, body: unknown, before: SharingState, sent: SharingPreferences): Promise<void> {
+  const server = serverSharing(body);
+  if (!server || !(await stillLinkedTo(accountId))) return;
+  const current = readSharingState(accountId);
+  if (!current) return; // wiped or deleted meanwhile: never recreate it
+  const pendingOff = current.pendingOff.filter((level) => server.levels[level] || sent[level]);
+  writeSharingState({
+    accountId,
+    pregnancyId: server.pregnancyId ?? current.pregnancyId ?? before.pregnancyId,
+    revision: server.revision,
+    levels: server.levels,
+    pendingOff,
+  });
+  await writeDisplayCopy(withPendingOff(server.levels, pendingOff));
+}
+
+let flushing: Promise<boolean> | null = null;
+
+/**
+ * Send any pending switch-off until the server confirms it. On a revision
+ * conflict the pending OFFs are applied on top of the server's CURRENT levels
+ * and sent again (never a stale ON). Returns true when nothing is pending.
+ */
+export function flushPendingSharing(): Promise<boolean> {
+  flushing ??= flushNow().finally(() => { flushing = null; });
+  return flushing;
+}
+
+async function flushNow(): Promise<boolean> {
+  try {
+    const accountId = (await db().syncState.get("default"))?.accountId;
+    if (!accountId) return true;
+    let state = readSharingState(accountId);
+    if (!state || state.pendingOff.length === 0) return true;
+    const link = await ensureAccountLink();
+    if (link.status !== "linked" || link.accountId !== accountId) return false;
+    if (state.revision === UNKNOWN_REVISION) {
+      // Learn the server's levels first; the pending OFFs are kept and then
+      // applied on top of them.
+      await fetchSharedViews();
+      state = readSharingState(accountId);
+      if (!state || state.revision === UNKNOWN_REVISION) return false;
+    }
+    for (let attempt = 0; attempt < 3 && state; attempt++) {
+      const sent = withPendingOff(state.levels, state.pendingOff);
+      const result = await postLevels(accountId, state.revision, sent);
+      if (result.kind === "ok") {
+        await settleLevels(accountId, result.body, state, sent);
+        return (readSharingState(accountId)?.pendingOff.length ?? 0) === 0;
+      }
+      if (result.kind !== "conflict") return false;
+      await rememberServerLevels(accountId, result.body, state);
+      state = readSharingState(accountId);
+    }
+    return false;
+  } catch {
     return false;
   }
+}
+
+let retryStarted = false;
+
+/** Retry a pending switch-off on start and whenever the connection returns. */
+export function startSharingRetry(): () => void {
+  if (typeof window === "undefined" || retryStarted) return () => {};
+  retryStarted = true;
+  const onOnline = () => void flushPendingSharing();
+  window.addEventListener("online", onOnline);
+  void flushPendingSharing();
+  return () => {
+    retryStarted = false;
+    window.removeEventListener("online", onOnline);
+  };
 }
 
 /**
@@ -159,25 +485,6 @@ export async function readSharingPreferences(): Promise<SharingPreferences> {
   }
 }
 
-/**
- * Store the levels and publish immediately.
- *
- * Publishing in the same call is what makes "turning one off removes it from
- * the partner view" true now rather than at the next app open. If the publish
- * fails (offline), the *flag* is already stored on the server from the last
- * successful publish or, failing that, the read path still obeys whatever flag
- * the server holds — and the next publish reconciles both.
- */
-export async function saveSharingPreferences(
-  preferences: SharingPreferences,
-): Promise<boolean> {
-  const rows = await db().profile.toArray();
-  const first = rows[0];
-  if (!first?.id) return false;
-  await db().profile.update(first.id, { sharing: { ...preferences } });
-  return publishCompanionSnapshot();
-}
-
 /** `updatedAt` is stamped by the server; sending it would be a 400. */
 function withoutUpdatedAt(snapshot: CompanionSnapshot) {
   return {
@@ -205,7 +512,16 @@ export async function fetchSharedViews(): Promise<SharedView[]> {
     const res = await fetch(URL_PATH, { cache: "no-store" });
     if (!res.ok) return [];
     const body = (await res.json()) as { views: SharedView[] };
-    return body.views ?? [];
+    const views = body.views ?? [];
+    // 0.7: the owner view carries the server's levels and revision. Store
+    // them (keeping any pending switch-off) so the switches show the server's
+    // state, and still work offline next time.
+    const owner = views.find((view) => view.role === "owner");
+    const accountId = (await db().syncState.get("default"))?.accountId;
+    if (owner?.sharing && accountId) {
+      await rememberServerLevels(accountId, { sharing: owner.sharing }, null, owner.pregnancyId);
+    }
+    return views;
   } catch {
     return [];
   }

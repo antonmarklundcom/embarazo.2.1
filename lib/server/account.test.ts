@@ -52,6 +52,7 @@ function memoryDb() {
     companionTasks: [],
     companionCheers: [],
     photoBlobs: [],
+    photoBackupConsent: [],
     contentStats: [],
     communityQuestions: [],
     adminAudit: [],
@@ -153,6 +154,9 @@ function memoryDb() {
         deletedObjects.push(row.objectKey as string);
       }
       return removeWhere("photoBlobs", (r) => r.userId === userId);
+    },
+    async deletePhotoBackupConsent(userId) {
+      return removeWhere("photoBackupConsent", (r) => r.userId === userId);
     },
     async deleteCommunityQuestions(userId) {
       return removeWhere("communityQuestions", (r) => r.askedByUserId === userId);
@@ -275,6 +279,12 @@ function seed(db: ReturnType<typeof memoryDb>) {
     },
   );
 
+  // 0.6. Her photo-backup switch and the bystander's.
+  tables.photoBackupConsent!.push(
+    { userId: VICTIM, enabled: true, generation: 2 },
+    { userId: BYSTANDER, enabled: false, generation: 1 },
+  );
+
   tables.aiGenerations!.push(
     { id: "g1", userId: VICTIM, status: "succeeded", costUsdMicros: 40_000 },
     { id: "g2", userId: BYSTANDER, status: "succeeded", costUsdMicros: 40_000 },
@@ -336,6 +346,16 @@ describe("K2 — tasks and cheers go with the account", () => {
     seed(db);
     await deleteAccountData(db.executor, VICTIM);
     expect(db.tables.companionCheers!.map((r) => r.id)).toEqual(["c3"]);
+  });
+});
+
+describe("0.6 — the photo-backup switch goes with the account", () => {
+  it("deletes her consent row and keeps the bystander's", async () => {
+    const db = memoryDb();
+    seed(db);
+    const counts = await deleteAccountData(db.executor, VICTIM);
+    expect(db.tables.photoBackupConsent!.map((r) => r.userId)).toEqual([BYSTANDER]);
+    expect(counts.photoBackupConsent).toBe(1);
   });
 });
 

@@ -11,12 +11,18 @@ const storage = vi.hoisted(() => ({
   throws: new Set<string>(),
   accounts: vi.fn(async () => 0),
   intents: vi.fn(async () => 0),
+  retired: vi.fn(async () => 0),
+  markers: vi.fn(async () => 0),
 }));
 vi.mock("./account", () => ({ finishMaintenanceDeletions: storage.accounts }));
 // Keep the other independent queue still; its retained rows must never consume
 // the ordinary orphan batch, even if it has more work than one tick can finish.
 vi.mock("./photoUploadIntents", () => ({
   retryUploadIntents: storage.intents,
+  // 0.6: the retired-generation queue and marker expiry are tested in
+  // photoUploadIntents.test.ts; still here, like the intent queue.
+  retryRetiredGenerations: storage.retired,
+  expireDeletionMarkers: storage.markers,
   isUploadIntentStore: (store: string) => store.startsWith("upload:"),
 }));
 vi.mock("./photoStorage", () => ({
@@ -112,12 +118,13 @@ describe("ordinary orphan-photo maintenance", () => {
 });
 
 describe("independent, redacted maintenance results", () => {
-  for (const step of ["deletionsCompleted", "expiredTokens", "uploadIntents", "orphanPhotosDeleted"] as const) {
+  for (const step of ["deletionsCompleted", "expiredTokens", "uploadIntents", "orphanPhotosDeleted", "retiredGenerations"] as const) {
     it("isolates a failure of " + step, async () => {
       const { database } = fixture(2);
       const error = new Error("private details");
       if (step === "deletionsCompleted") storage.accounts.mockRejectedValueOnce(error);
       if (step === "uploadIntents") storage.intents.mockRejectedValueOnce(error);
+      if (step === "retiredGenerations") storage.retired.mockRejectedValueOnce(error);
       if (step === "expiredTokens") vi.spyOn(database, "delete").mockImplementationOnce(() => { throw error; });
       if (step === "orphanPhotosDeleted") storage.throws.add("fotos/erased-owner/photoEntries/orphan-0");
       const result = await runMaintenance(database, NOW);
@@ -126,12 +133,32 @@ describe("independent, redacted maintenance results", () => {
         expiredTokens: { ok: true, count: 0 },
         uploadIntents: { ok: true, count: 0 },
         orphanPhotosDeleted: { ok: true, count: 2 },
+        retiredGenerations: { ok: true, count: 0 },
         [step]: { ok: false, step },
       });
+      // 0.6: deletion markers expire on every run, even when the retired
+      // queue fails (merge with PR 191).
+      expect(storage.markers).toHaveBeenCalledWith(database, NOW);
       expect(storage.deleted.at(-1)).toContain("orphan-1");
       expect(storage.accounts).toHaveBeenCalledWith(database, new Date(NOW - 600_000), expect.any(Number));
     });
   }
+
+  it("0.6 merge: a retired-generation call that settles after the cutoff starts no marker DELETE", async () => {
+    let settle: (() => void) | undefined;
+    storage.retired.mockImplementationOnce(() => new Promise<number>((resolve) => { settle = () => resolve(0); }));
+    storage.markers.mockClear();
+    const database = fixture(0).database;
+    // The step rotation puts retiredGenerations right after the token sweep.
+    const at = 3 * 15 * 60_000;
+    const result = await runMaintenance(database, at, performance.now() + 1_000);
+    expect(result.retiredGenerations).toEqual({ ok: false, step: "retiredGenerations" });
+    // The step started (so the check below is not vacuous), then timed out.
+    expect(settle).toBeDefined();
+    settle!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(storage.markers).not.toHaveBeenCalled();
+  });
 
   it("returns within the budget even on a stuck query", async () => {
     storage.accounts.mockImplementationOnce(() => new Promise<number>(() => {}));

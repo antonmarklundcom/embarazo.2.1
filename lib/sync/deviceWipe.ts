@@ -1,5 +1,6 @@
 import { db, wipeAllData } from "@/lib/db";
 import { clearPin } from "@/lib/crypto";
+import { clearSharingPendingState } from "@/lib/sharing/levels";
 import { clearOnboardingDraft } from "@/lib/onboarding/draftStorage";
 import { purgePrivateCaches } from "@/lib/sw/privateCaches";
 import { AUTH_STATUS_PATH } from "@/lib/auth/status";
@@ -33,6 +34,7 @@ export async function wipeSignedOutDevice(signOut: () => Promise<unknown>): Prom
     }
     await purgePrivateCaches();
     await wipeAllData({ expectedAccountId });
+    clearSharingPendingState();
     clearPin();
     clearOnboardingDraft();
     // Keep coordinators stopped until the caller's full-page navigation.
@@ -59,6 +61,8 @@ export async function wipeMismatchedDevice(expectedAccountId: string): Promise<v
     // Compare-and-clear first. Even consent and caches must stay intact if a
     // different tab replaced the owner while we were checking the session.
     await wipeAllData({ expectedAccountId });
+    // 0.7: the previous account's pending sharing switch-offs (merge review).
+    clearSharingPendingState();
     clearPin();
     clearOnboardingDraft();
     await endPushForSignOut();

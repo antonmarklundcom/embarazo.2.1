@@ -173,6 +173,19 @@ export const pregnancies = mysqlTable(
       .notNull(),
     updatedAt: bigint("updatedAt", { mode: "number" }).notNull(),
     deletedAt: bigint("deletedAt", { mode: "number" }),
+
+    // Wave 0 item 0.7 — the AUTHORITY for the pareja's sharing levels, and
+    // its revision. On the pregnancy, not on `companionSnapshots`: the
+    // snapshot row is deleted when the last companion goes, and a revision
+    // stored there would reset with it and let a stale write back in. The
+    // snapshot's own share* columns stay as a projection the read path obeys,
+    // written from these in the same transaction. A re-invitation starts from
+    // the levels as she left them. All defaulted, so a row written by code
+    // that predates the migration means "not shared, revision 0".
+    sharingRevision: int("sharingRevision").default(0).notNull(),
+    sharePeso: boolean("sharePeso").default(false).notNull(),
+    sharePataditas: boolean("sharePataditas").default(false).notNull(),
+    shareFotos: boolean("shareFotos").default(false).notNull(),
   },
   (table) => ({
     // K14 — UNIQUE, not a plain index.
@@ -232,9 +245,22 @@ export const pregnancyMembers = mysqlTable(
 export const invites = mysqlTable(
   "invites",
   {
-    // The shareable code itself — short, random, and the primary key so a
-    // lookup is a single indexed read.
+    // Before 0.7: the shareable code itself, and the primary key. Wave 0 item
+    // 0.7 keeps it the primary key (no key change in this migration) but no
+    // code reads it any more except to backfill a legacy row: rows created by
+    // 0.7 store a unique, non-redeemable surrogate here (`#` + the public id,
+    // which no valid code can match), and the code itself exists only in the
+    // creating mother's response and link. Dropping this column's plain values
+    // is a second, later migration.
     code: varchar("code", { length: 32 }).primaryKey(),
+    /**
+     * 0.7 — SHA-256 (hex) of the normalised (upper-case) code. Every lookup by
+     * code goes through this. Nullable only for rows the pre-0.7 code inserts
+     * during the rollout; the new code fills it when it meets one.
+     */
+    codeDigest: varchar("codeDigest", { length: 64 }),
+    /** 0.7 — the public id support sees and acts on. Never the code. */
+    publicId: varchar("publicId", { length: 32 }),
     pregnancyId: varchar("pregnancyId", { length: 64 }).notNull(),
     role: mysqlEnum("role", MEMBER_ROLES).notNull(),
     createdByUserId: varchar("createdByUserId", { length: 255 }).notNull(),
@@ -248,6 +274,8 @@ export const invites = mysqlTable(
   },
   (table) => ({
     pregnancyIdx: index("invites_pregnancy_idx").on(table.pregnancyId),
+    codeDigestUnique: uniqueIndex("invites_code_digest_unique").on(table.codeDigest),
+    publicIdUnique: uniqueIndex("invites_public_id_unique").on(table.publicId),
   }),
 );
 
@@ -422,6 +450,29 @@ export const photoBlobs = mysqlTable(
     byUser: index("photoBlobs_user_idx").on(table.userId, table.serverUpdatedAt),
   }),
 );
+
+/**
+ * Wave 0 item 0.6 — "off means off" for photo backup, held by the SERVER.
+ *
+ * One row per account, created lazily under the account write lock the first
+ * time a photo action needs it (lib/server/photos.ts `ensurePhotoConsent`).
+ * `enabled` is whether uploads are accepted at all; `generation` goes up by one
+ * every time backup is switched off, and every signed upload and confirm must
+ * name the current one. An upload that started before a switch-off, or a phone
+ * that still believes an older setting, therefore names an old generation and
+ * is refused.
+ *
+ * A table of its own rather than columns on `users`, deliberately: password
+ * sign-in selects every `users` column, so code deployed before the migration
+ * would have broken login. A missing table here only disables signing and
+ * confirming uploads. No payload, no health data: two numbers and a flag.
+ */
+export const photoBackupConsent = mysqlTable("photoBackupConsent", {
+  userId: varchar("userId", { length: 255 }).primaryKey(),
+  enabled: boolean("enabled").default(false).notNull(),
+  generation: int("generation").default(0).notNull(),
+  updatedAt: bigint("updatedAt", { mode: "number" }).notNull(),
+});
 
 // ---------------------------------------------------------------------------
 // Sync (A3)
@@ -817,6 +868,7 @@ export const schema = {
   companionTasks,
   companionCheers,
   photoBlobs,
+  photoBackupConsent,
   syncRecords,
   pushSubscriptions,
   pushReminders,

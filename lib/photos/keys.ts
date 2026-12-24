@@ -75,11 +75,30 @@ export function objectKeyFor(
   userId: string,
   store: PhotoStore,
   recordId: string,
+  generation = 0,
 ): string | null {
   if (!isValidRecordId(userId)) return null;
   if (!isPhotoStore(store)) return null;
   if (!isValidRecordId(recordId)) return null;
-  return `fotos/${userId}/${store}/${recordId}`;
+  if (!isBackupGeneration(generation)) return null;
+  // Wave 0 item 0.6: a key belongs to ONE backup generation. Generation 0 keeps
+  // the key every photo uploaded before 0.6 already has; every later
+  // generation adds `.g<N>`, which a record id can never contain. So a refused
+  // upload from an old generation can be deleted without any chance of
+  // deleting the copy a newer generation stored for the same record.
+  const base = `fotos/${userId}/${store}/${recordId}`;
+  return generation === 0 ? base : `${base}.g${generation}`;
+}
+
+/** A backup generation: 0 for everything before 0.6, then +1 per switch-off. */
+export function isBackupGeneration(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** The generation an object key was issued for (0 for a pre-0.6 key). */
+export function generationOfKey(key: string): number {
+  const match = /\.g(\d{1,15})$/.exec(key);
+  return match ? Number(match[1]) : 0;
 }
 
 /** Everything belonging to one account, for deletion. */

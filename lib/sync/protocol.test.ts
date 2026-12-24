@@ -11,7 +11,9 @@ import {
   SyncRecordSchema,
   decodeCursor,
   encodeCursor,
+  payloadBytes,
   pullSince,
+  rejectionKind,
 } from "./protocol";
 
 // BUILD-PLAN A3, standing rule 4: new API surface gets a zod whitelist and
@@ -66,6 +68,25 @@ describe("push whitelist", () => {
     expect(SyncRecordSchema.safeParse(record({ payload: big })).success).toBe(
       false,
     );
+  });
+
+  it("measures the payload in UTF-8 bytes, not characters (0.9)", () => {
+    expect(payloadBytes({ n: "é" })).toBe(JSON.stringify({ n: "x" }).length + 1);
+    expect(payloadBytes({ n: "🙂" })).toBe(JSON.stringify({ n: "x" }).length + 3);
+    expect(payloadBytes(null)).toBe(0);
+    // An emoji body: 21,846 emoji are 43,692 characters but 87,384 bytes.
+    const emoji = { note: "🙂".repeat(21_846) };
+    expect(JSON.stringify(emoji).length).toBeLessThan(MAX_PAYLOAD_BYTES);
+    expect(SyncRecordSchema.safeParse(record({ payload: emoji })).success).toBe(false);
+  });
+
+  it("reads the reason kind, also from a server that sends none (0.9)", () => {
+    expect(rejectionKind({ reasonKind: "too_large" })).toBe("too_large");
+    expect(rejectionKind({ reason: "la fecha del dispositivo está muy adelantada" })).toBe("clock");
+    expect(rejectionKind({ reason: "registro inválido" })).toBe("invalid");
+    expect(rejectionKind({})).toBe("invalid");
+    // A kind this phone does not know yet (a newer server) is not trusted.
+    expect(rejectionKind({ reasonKind: "quota" as never })).toBe("invalid");
   });
 
   it("accepts a null payload — that is how a deletion travels", () => {

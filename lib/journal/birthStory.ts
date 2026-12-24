@@ -1,7 +1,8 @@
 "use client";
 
 import { encryptNote, isPinSet, isUnlocked } from "@/lib/crypto";
-import { db, notDeleted, softDelete, type JournalEntry } from "@/lib/db";
+import { db, notDeleted, softDelete, type ConflictRow, type JournalEntry } from "@/lib/db";
+import { unresolvedConflicts } from "@/lib/sync/client";
 
 // Plan item 4.3 — "La historia del nacimiento".
 //
@@ -29,6 +30,16 @@ export type StoryEntry = JournalEntry & { kind?: string };
 
 export function isBirthStory(entry: object | null | undefined): boolean {
   return !!entry && (entry as { kind?: unknown }).kind === BIRTH_STORY_KIND;
+}
+
+/**
+ * The kept copies (sync conflicts) for one page: the story page when
+ * `birthStory`, the diary and symptom log otherwise. A kept copy carries the
+ * row's whole body, `kind` included (`localBodyOf`, lib/sync/merge.ts).
+ * `unresolvedConflicts` already leaves out a copy a later deletion superseded.
+ */
+export async function unresolvedConflictsFor(birthStory: boolean): Promise<ConflictRow[]> {
+  return (await unresolvedConflicts()).filter((conflict) => isBirthStory(conflict.localPayload) === birthStory);
 }
 
 /** Her story: the most recently written one, if two devices each started one. */

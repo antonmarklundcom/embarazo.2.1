@@ -54,6 +54,31 @@ test("failed sync requires an explicit local-only backup and never claims remote
   await signedIn(context);
   await page.goto("/ajustes");
   await expect(page.getByRole("button", { name: "Descargar mis datos", exact: true })).toBeVisible();
+  // Let the page's own start-up sync finish against the healthy server first.
+  // A backup that joins that run reports what it found, a complete copy, and
+  // the outage below would never be seen (0.9: an edit made during a run gets
+  // one more pass, so wait until `lastSyncAt` stops moving).
+  const lastSyncAt = () => page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("mibebe");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const row = await new Promise<{ lastSyncAt?: number } | undefined>((resolve, reject) => {
+      const request = database.transaction("syncState").objectStore("syncState").get("default");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    database.close();
+    return row?.lastSyncAt ?? 0;
+  });
+  let settled = 0;
+  await expect.poll(async () => {
+    const seen = await lastSyncAt();
+    const steady = seen > 0 && seen === settled;
+    settled = seen;
+    return steady;
+  }, { intervals: [500] }).toBe(true);
   await context.route("**/api/v1/sync**", route => route.fulfill({ status: 503, json: { error: "synthetic outage" } }));
   let downloads = 0;
   page.on("download", () => { downloads += 1; });

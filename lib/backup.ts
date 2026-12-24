@@ -1,4 +1,6 @@
 import { db } from "./db";
+import { minimalTombstone, type LocalRow } from "./sync/merge";
+import { isSyncedStore } from "./sync/stores";
 import { isObject, needsPin, validPin, validRow } from "./backup/records";
 import { preserveLegacyPhotoDeletionOwner } from "./sync/photoDeletions";
 import { pauseSyncForDeviceWipe, resumeSyncAfterFailedWipe } from "./sync/client";
@@ -113,7 +115,12 @@ export async function exportBackup(): Promise<Blob> {
   // Do Blob work afterwards: IndexedDB cannot wait for arrayBuffer().
   const file = await instance.transaction("r", instance.tables, async (): Promise<BackupFile> => {
     const tables = {} as BackupFile["tables"];
-    for (const name of BACKUP_TABLES) tables[name] = await instance.table(name).toArray();
+    for (const name of BACKUP_TABLES) {
+      const rows = await instance.table(name).toArray();
+      tables[name] = isSyncedStore(name)
+        ? rows.map((row: LocalRow) => row.deletedAt ? minimalTombstone(name, row) : row)
+        : rows;
+    }
     tables.conflicts = await instance.conflicts.where("resolved").equals(0).toArray();
     const sync = await instance.syncState.get("default");
     // A missing or inaccessible localStorage must not strand IndexedDB data.

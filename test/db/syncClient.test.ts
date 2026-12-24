@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { db } from "@/lib/db";
+import { db, notDeleted, wipeAllData } from "@/lib/db";
+import { encryptNote, setPin } from "@/lib/crypto";
+import { removePinSafely } from "@/lib/journal/pinRemoval";
 import { resetSyncAvailability, syncNow } from "@/lib/sync/client";
 import { exportCompleteness } from "@/lib/sync/status";
 import { pullRecords, pushRecords, type StoredRecord, type SyncBackend } from "@/lib/server/sync";
-import { PullQuerySchema, PushBatchSchema, partitionRecords } from "@/lib/sync/protocol";
+import { MAX_PAYLOAD_BYTES, PullQuerySchema, PushBatchSchema, partitionRecords } from "@/lib/sync/protocol";
 
 // The REAL device half of sync (lib/sync/client.ts) against the REAL server
 // rules (lib/server/sync.ts), with a fetch that routes between them and a Map
@@ -51,10 +53,16 @@ function memoryBackend(): SyncBackend & { rows: Map<string, StoredRecord> } {
 
 let backend: ReturnType<typeof memoryBackend>;
 let pushedRecords: number;
+// The server's clock. It follows `Date.now` (and its mocks) unless a test sets
+// the phone's clock wrong on purpose (0.9) and keeps the server on `realNow`,
+// captured before any `vi.spyOn(Date, "now")` replaces it.
+const realNow = Date.now;
+let serverNow: () => number;
 
 beforeEach(() => {
   backend = memoryBackend();
   pushedRecords = 0;
+  serverNow = () => Date.now();
   resetSyncAvailability();
   vi.stubGlobal("location", { origin: "http://app.test" });
   vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
@@ -64,7 +72,7 @@ beforeEach(() => {
       const body = PushBatchSchema.parse(JSON.parse(String(init.body)));
       pushedRecords += body.records.length;
       const { valid, rejected } = partitionRecords(body.records);
-      const result = await pushRecords(backend, USER, valid, Date.now());
+      const result = await pushRecords(backend, USER, valid, serverNow());
       return Response.json({ ...result, results: [...result.results, ...rejected] });
     }
     const query = PullQuerySchema.parse({
@@ -72,12 +80,152 @@ beforeEach(() => {
       limit: url.searchParams.get("limit") ?? undefined,
       cursor: url.searchParams.get("cursor") ?? undefined,
     });
-    return Response.json(await pullRecords(backend, USER, query, Date.now()));
+    return Response.json(await pullRecords(backend, USER, query, serverNow()));
   });
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("PIN removal across phones", () => {
+  async function convertOnA() {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    });
+    const pin = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, "0");
+    await setPin(pin);
+    const at = Date.now() - 100_000;
+    for (const uid of ["gone", "live"]) {
+      await db().journalEntries.add({
+        uid, updatedAt: at, week: 10, symptoms: [], createdAt: at,
+        note: await encryptNote(uid), noteEncrypted: true,
+      });
+    }
+    expect((await syncNow()).outcome).toBe("ok");
+    // B deletes one note while A is offline. The server has never seen its text.
+    await pushRecords(backend, USER, [{
+      store: "journalEntries", recordId: "gone", updatedAt: at + 1000, deletedAt: at + 1000, payload: null,
+    }], Date.now());
+    expect(await removePinSafely(pin)).toEqual({ ok: true, decrypted: 2 });
+    const posted: { recordId: string; payload: Record<string, unknown> | null }[] = [];
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") posted.push(...JSON.parse(String(init.body)).records);
+      return server(url, init);
+    });
+    return { at, posted };
+  }
+
+  it("ordinary push failure still sends conversions", async () => {
+    const { posted } = await convertOnA();
+    const weight = await db().weightEntries.add({ date: 1, kg: 60 });
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const { records } = JSON.parse(String(init.body));
+        if (records.some((row: { store: string }) => row.store === "weightEntries")) {
+          return new Response(null, { status: 503 });
+        }
+      }
+      return server(url, init);
+    });
+    expect((await syncNow()).outcome).toBe("error");
+    expect((await db().syncState.get("default"))?.lastError).toContain("503");
+    expect((await db().weightEntries.get(weight))?.dirty).toBe(1);
+    expect(posted.map((row) => row.recordId)).toEqual(["live"]);
+    expect(backend.rows.get(`${USER}|journalEntries|live`)?.payload?.note).toBe("live");
+    expect((await db().journalEntries.get({ uid: "live" }))?.dirty).toBe(0);
+    expect((await syncNow()).outcome).toBe("error");
+    expect(posted).toHaveLength(1);
+  });
+
+  it("newer remote text keeps the converted plaintext as a conflict", async () => {
+    const { posted, at } = await convertOnA();
+    const remoteAt = at + 2000;
+    expect(remoteAt).toBeLessThan((await db().journalEntries.get({ uid: "live" }))!.updatedAt!);
+    await pushRecords(backend, USER, [{
+      store: "journalEntries", recordId: "live", updatedAt: remoteAt, deletedAt: null,
+      payload: { week: 11, symptoms: [], createdAt: at, note: "other phone" },
+    }], Date.now());
+    expect(await syncNow()).toMatchObject({ outcome: "ok", conflicts: 1 });
+    expect(posted).toHaveLength(0);
+    expect(backend.rows.get(`${USER}|journalEntries|live`)?.payload?.note).toBe("other phone");
+    expect(await db().journalEntries.get({ uid: "live" })).toMatchObject({ note: "other phone", dirty: 0 });
+    const [conflict] = await db().conflicts.toArray();
+    expect(conflict).toMatchObject({ recordId: "live", resolved: 0, localUpdatedAt: at, remoteUpdatedAt: remoteAt });
+    expect(conflict?.localPayload).toEqual({
+      week: 10, symptoms: [], createdAt: at, note: "live", noteEncrypted: false,
+    });
+  });
+
+  it("a user edit after conversion follows ordinary last-write-wins", async () => {
+    const { posted } = await convertOnA();
+    // B deleted this entry, then A edited it herself after removing the PIN.
+    const row = await db().journalEntries.get({ uid: "gone" });
+    const editedAt = row!.updatedAt! + 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(editedAt);
+    try {
+      await db().journalEntries.update(row!.id!, { note: "edited on A" });
+      expect((await syncNow()).outcome).toBe("ok");
+      expect(posted.map((item) => item.recordId)).toEqual(["gone", "live"]);
+      expect(backend.rows.get(`${USER}|journalEntries|gone`)).toMatchObject({
+        updatedAt: editedAt, deletedAt: null, payload: { note: "edited on A" },
+      });
+      expect(await db().conflicts.count()).toBe(0);
+      expect(await db().journalEntries.get(row!.id!)).not.toHaveProperty("pinConversion");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("PIN removal respects B's deletion", async () => {
+    const { posted, at } = await convertOnA();
+    expect((await syncNow()).outcome).toBe("ok");
+    expect.soft(posted.some((row) => row.recordId === "gone" && row.payload !== null)).toBe(false);
+    expect.soft(backend.rows.get(`${USER}|journalEntries|gone`)?.deletedAt).toBe(at + 1000);
+    expect.soft(notDeleted(await db().journalEntries.toArray()).map((row) => row.uid)).toEqual(["live"]);
+    expect(await db().conflicts.count()).toBe(0);
+    expect(posted.find((row) => row.recordId === "live")?.payload).toEqual({
+      week: 10, symptoms: [], createdAt: at, note: "live", noteEncrypted: false,
+    });
+    // Read the same account into a separate, empty IndexedDB on B.
+    await wipeAllData();
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(notDeleted(await db().journalEntries.toArray()).map((row) => row.note)).toEqual(["live"]);
+  });
+
+  it("failed pull leaves PIN conversions private until retry", async () => {
+    const { posted } = await convertOnA();
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST" && !new URL(url, "http://app.test").searchParams.has("limit")) {
+        return new Response(null, { status: 503 });
+      }
+      return server(url, init);
+    });
+    expect((await syncNow()).outcome).toBe("error");
+    expect(posted).toHaveLength(0);
+    expect(await db().journalEntries.where("dirty").equals(1).count()).toBe(2);
+    vi.stubGlobal("fetch", server);
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(posted.map((row) => row.recordId)).toEqual(["live"]);
+  });
+
+  it("a newer withheld update still receives the surviving text", async () => {
+    const { posted, at } = await convertOnA();
+    await pushRecords(backend, USER, [{
+      store: "journalEntries", recordId: "live", updatedAt: at + 2000, deletedAt: null,
+      payload: { week: 11, symptoms: [], createdAt: at, noteEncrypted: true, noteWithheld: true },
+    }], Date.now());
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(posted.find((row) => row.recordId === "live")?.payload).toEqual({
+      week: 11, symptoms: [], createdAt: at, note: "live", noteEncrypted: false,
+    });
+  });
 });
 
 /** What another phone does: push its own edit with its own timestamp. */
@@ -367,5 +515,217 @@ describe("bounded pulls never confirm an incomplete account copy", () => {
     expect(await db().syncState.get("default")).toMatchObject({
       lastPulledAt: cursors.length * 60_000, lastSyncAt: 987, lastError: expect.stringContaining("incompleta"),
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 0.9 — sync leaves nothing behind (A14, A15)
+// ---------------------------------------------------------------------------
+
+/** Wrap the fake server so the first POST waits until the test releases it. */
+function holdFirstPush() {
+  const server = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let reached!: () => void;
+  const arrived = new Promise<void>((resolve) => { reached = resolve; });
+  let held = false;
+  const calls = { posts: 0, pulls: 0 };
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://app.test");
+    if (init?.method === "POST") {
+      calls.posts += 1;
+      if (!held) { held = true; reached(); await gate; }
+    } else if (url.searchParams.get("since") !== String(Number.MAX_SAFE_INTEGER)) {
+      calls.pulls += 1;
+    }
+    return server(input, init);
+  });
+  return { arrived, release, calls };
+}
+
+describe("an edit made during a running sync (A14)", () => {
+  it("is on the server after the run settles, with no further trigger", async () => {
+    const id = await db().weightEntries.add({ uid: "w-edit", date: 1, kg: 60 } as never);
+    const hold = holdFirstPush();
+    const run = syncNow();
+    await hold.arrived;
+    // While the push is in flight: one edit to the row being sent, one new row.
+    const before = (await db().weightEntries.get(id))!.updatedAt!;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(before + 5);
+    try {
+      await db().weightEntries.update(id, { kg: 61 });
+      await db().weightEntries.add({ uid: "w-new", date: 2, kg: 62 } as never);
+    } finally {
+      clock.mockRestore();
+    }
+    hold.release();
+    expect((await run).outcome).toBe("ok");
+
+    expect(backend.rows.get(`${USER}|weightEntries|w-edit`)?.payload).toMatchObject({ kg: 61 });
+    expect(backend.rows.get(`${USER}|weightEntries|w-new`)?.payload).toMatchObject({ kg: 62 });
+    expect(await db().weightEntries.where("dirty").equals(1).count()).toBe(0);
+    expect(hold.calls.posts).toBe(2); // exactly one more pass
+  });
+
+  it("does not start another pass when nothing changed while it ran (opposite failure)", async () => {
+    await db().weightEntries.add({ uid: "w-once", date: 1, kg: 60 } as never);
+    const hold = holdFirstPush();
+    const run = syncNow();
+    await hold.arrived;
+    hold.release();
+    expect((await run).outcome).toBe("ok");
+    expect(hold.calls).toEqual({ posts: 1, pulls: 1 });
+  });
+
+  it("a record refused again is not a change, so a partial sync does not loop", async () => {
+    await db().journalEntries.add({ uid: "huge", week: 1, symptoms: [], note: "x".repeat(70_000), createdAt: 5 } as never);
+    await db().weightEntries.add({ uid: "fine", date: 4, kg: 59 } as never);
+    const hold = holdFirstPush();
+    const run = syncNow();
+    await hold.arrived;
+    hold.release();
+    expect((await run).outcome).toBe("partial");
+    expect(hold.calls).toEqual({ posts: 1, pulls: 1 });
+    expect((await syncNow()).outcome).toBe("partial");
+    expect(hold.calls).toEqual({ posts: 1, pulls: 2 }); // nothing left to send, no loop
+  });
+});
+
+describe("rejected records make the sync partial (A15)", () => {
+  it("a 200 with one rejected record gives partial, count 1 and the reason kind; the rest are clean", async () => {
+    const future = Date.now() + 2 * 24 * 60 * 60 * 1000;
+    await db().weightEntries.add({ uid: "ahead", date: 1, kg: 60, updatedAt: future, dirty: 1, deletedAt: null } as never);
+    await db().weightEntries.add({ uid: "fine-1", date: 2, kg: 61 } as never);
+    await db().weightEntries.add({ uid: "fine-2", date: 3, kg: 62 } as never);
+
+    const summary = await syncNow();
+    expect(summary).toMatchObject({ outcome: "partial", pushed: 2, rejected: { count: 1, byKind: { clock: 1 } } });
+    expect(exportCompleteness(summary.outcome)).toBe("partial");
+    expect((await db().weightEntries.where("uid").equals("fine-1").first())?.dirty).toBe(0);
+    expect((await db().weightEntries.where("uid").equals("fine-2").first())?.dirty).toBe(0);
+    // Not deleted, not re-stamped: it waits for her next edit.
+    expect(await db().weightEntries.where("uid").equals("ahead").first()).toMatchObject({ dirty: 1, updatedAt: future, kg: 60 });
+    expect(await db().syncState.get("default")).toMatchObject({
+      rejected: { count: 1, byKind: { clock: 1 } }, lastError: undefined,
+    });
+  });
+
+  it("a clean sync clears the count again (opposite failure)", async () => {
+    const future = Date.now() + 2 * 24 * 60 * 60 * 1000;
+    const id = await db().weightEntries.add({ uid: "ahead", date: 1, kg: 60, updatedAt: future, dirty: 1, deletedAt: null } as never);
+    expect((await syncNow()).outcome).toBe("partial");
+    await db().weightEntries.update(id, { kg: 60.5 }); // her next edit, clock now right
+    const summary = await syncNow();
+    expect(summary.outcome).toBe("ok");
+    expect(summary.rejected).toBeUndefined();
+    expect(exportCompleteness(summary.outcome)).toBe("complete");
+    expect(await db().syncState.get("default")).not.toHaveProperty("rejected");
+  });
+
+  it("an old-shape response with no reason kind still parses", async () => {
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (init?.method !== "POST") return server(input, init);
+      const { records } = JSON.parse(String(init.body)) as { records: { store: string; recordId: string }[] };
+      // Exactly what a server built before 0.9 answers: `reason`, no `reasonKind`.
+      return Response.json({
+        serverTime: Date.now(), accountId: USER,
+        results: records.map((r, i) => ({
+          store: r.store, recordId: r.recordId, outcome: "rejected",
+          reason: i === 0 ? "la fecha del dispositivo está muy adelantada" : "registro inválido",
+        })),
+      });
+    });
+    await db().weightEntries.add({ uid: "a", date: 1, kg: 60 } as never);
+    await db().weightEntries.add({ uid: "b", date: 2, kg: 61 } as never);
+    expect(await syncNow()).toMatchObject({ outcome: "partial", rejected: { count: 2, byKind: { clock: 1, invalid: 1 } } });
+  });
+});
+
+describe("payload size is counted in bytes (0.9)", () => {
+  async function posted(): Promise<string[]> {
+    const ids: string[] = [];
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (init?.method === "POST") ids.push(...JSON.parse(String(init.body)).records.map((r: { recordId: string }) => r.recordId));
+      return server(input, init);
+    });
+    return ids;
+  }
+
+  it("a note under the limit in characters and over it in bytes is not sent, kept, and counted", async () => {
+    const ids = await posted();
+    const note = "é".repeat(40_000); // 40,000 characters, 80,000 bytes
+    expect(note.length).toBeLessThan(MAX_PAYLOAD_BYTES);
+    await db().journalEntries.add({ uid: "accents", week: 1, symptoms: [], note, createdAt: 5 } as never);
+    expect(await syncNow()).toMatchObject({ outcome: "partial", rejected: { count: 1, byKind: { too_large: 1 } } });
+    expect(ids).not.toContain("accents");
+    expect(backend.rows.has(`${USER}|journalEntries|accents`)).toBe(false);
+    expect(await db().journalEntries.where("uid").equals("accents").first()).toMatchObject({ note, dirty: 1 });
+    // And the server refuses it too, should an older phone send it.
+    const { rejected } = partitionRecords([{ store: "journalEntries", recordId: "accents", updatedAt: 5, payload: { note } }]);
+    expect(rejected[0]?.reasonKind).toBe("too_large");
+  });
+
+  it("an accented note just under the limit in bytes is sent and accepted (opposite failure)", async () => {
+    const ids = await posted();
+    const note = "ñ".repeat(32_000); // 64,000 bytes plus the other fields, under 65,536
+    await db().journalEntries.add({ uid: "fits", week: 1, symptoms: [], note, createdAt: 5 } as never);
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(ids).toContain("fits");
+    expect(backend.rows.get(`${USER}|journalEntries|fits`)?.payload?.note).toBe(note);
+  });
+
+  it("a too-large record is sent once she edits it under the limit", async () => {
+    const ids = await posted();
+    const id = await db().journalEntries.add({ uid: "trim", week: 1, symptoms: [], note: "😊".repeat(20_000), createdAt: 5 } as never);
+    expect((await syncNow()).outcome).toBe("partial");
+    expect((await syncNow()).outcome).toBe("partial");
+    expect(ids).not.toContain("trim");
+    await db().journalEntries.update(id, { note: "😊 más corto" });
+    expect((await syncNow()).outcome).toBe("ok");
+    expect(ids).toEqual(["trim"]);
+  });
+});
+
+describe("convergence with the phone's clock two days ahead (1.7)", () => {
+  it("is refused without a silent re-stamp, and converges after her next edit with the clock fixed", async () => {
+    const start = realNow();
+    const twoDays = 2 * 24 * 60 * 60 * 1000;
+    serverNow = () => realNow();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      // The other phone (right clock) wrote the record; this phone pulls it.
+      await otherDevicePushes(start - 10_000, 60);
+      clock.mockReturnValue(start + twoDays);
+      expect((await syncNow()).outcome).toBe("ok");
+      const row = (await db().weightEntries.where("uid").equals("w1").first())!;
+
+      // Edited with the clock two days fast: refused, kept, said.
+      await db().weightEntries.update(row.id!, { kg: 61 });
+      expect(await syncNow()).toMatchObject({ outcome: "partial", rejected: { byKind: { clock: 1 } } });
+      expect(backend.rows.get(`${USER}|weightEntries|w1`)?.payload).toMatchObject({ kg: 60 });
+      expect(await db().weightEntries.get(row.id!)).toMatchObject({ kg: 61, dirty: 1, updatedAt: start + twoDays });
+
+      // A retry with the clock still wrong changes nothing on either side.
+      expect((await syncNow()).outcome).toBe("partial");
+      expect((await db().weightEntries.get(row.id!))?.updatedAt).toBe(start + twoDays);
+
+      // She fixes the clock and edits again: the edit is stamped right and wins.
+      clock.mockReturnValue(start + 1_000);
+      await db().weightEntries.update(row.id!, { kg: 62 });
+      expect((await syncNow()).outcome).toBe("ok");
+    } finally {
+      clock.mockRestore();
+    }
+    const local = await db().weightEntries.where("uid").equals("w1").first();
+    const remote = backend.rows.get(`${USER}|weightEntries|w1`);
+    expect(remote?.payload).toMatchObject({ kg: 62 });
+    expect(local).toMatchObject({ kg: 62, dirty: 0, updatedAt: remote?.updatedAt });
+    // A second phone reading the account gets the same value.
+    const fresh = await pullRecords(backend, USER, { since: 0 }, realNow());
+    expect(fresh.records.find((r) => r.recordId === "w1")?.payload).toMatchObject({ kg: 62 });
+    expect(await db().syncState.get("default")).not.toHaveProperty("rejected");
   });
 });

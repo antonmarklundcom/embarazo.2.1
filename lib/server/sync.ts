@@ -98,6 +98,7 @@ export async function pushRecords(
         recordId: record.recordId,
         outcome: "rejected",
         reason: "la fecha del dispositivo está muy adelantada",
+        reasonKind: "clock",
       });
       continue;
     }
